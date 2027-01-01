@@ -57,8 +57,8 @@ function Search({ m }: { m: Extract<NonNullable<Modal>, { k: 'search' }> }) {
     const text = q.includes(':') ? q.split(':').pop()! : q
     enter.current = false
     if (!text.trim() && src !== 'SIM') { setRes([]); setFailed([]); setBusy(false); setMade(`${src}|${q}`); return }
-    setBusy(true)
-    const t = setTimeout(() => { searchSymbols(text.trim(), src || undefined).then(r => { if (off) return; setRes(r.results); setFailed(r.failed.map(f => f.error.message)); setHi(0); setBusy(false); setMade(`${src}|${q}`); if (enter.current && r.results[0]) pickRef.current(r.results[0].id) }) }, 180)
+    // Not at once: an update from here for every key would reach React's limit of 50 nested updates on a slow device.
+    const t = setTimeout(() => { setBusy(true); searchSymbols(text.trim(), src || undefined).then(r => { if (off) return; setRes(r.results); setFailed(r.failed.map(f => f.error.message)); setHi(0); setBusy(false); setMade(`${src}|${q}`); if (enter.current && r.results[0]) pickRef.current(r.results[0].id) }) }, 180)
     return () => { off = true; clearTimeout(t) }
   }, [q, src])
   const pick = (id: string) => {
@@ -90,7 +90,7 @@ function Search({ m }: { m: Extract<NonNullable<Modal>, { k: 'search' }> }) {
     {direct && <button type="button" className="sres on" onClick={() => pick(direct)}><Icon n="candles" /><span><b>{label(direct)}</b><small>Open {direct}</small></span></button>}
     {req && <div className="askr"><button type="button" className={cx('sres', hi === 0 && 'on')} disabled={!req.go} onPointerMove={() => { if (hi) setHi(0) }} onClick={act}><Icon n="spark" /><span><b>{req.title}</b>{req.lines.map((l, k) => <small key={k}>{l}</small>)}</span>{req.go && <em>Enter</em>}</button>{req.note && <p className="note warn" role="status">{req.note}</p>}</div>}
     <div className="sl" ref={list} role="listbox" aria-label="Results">{rows.map((r, k) => <button type="button" role="option" aria-selected={k + off === hi} key={r.id} className={cx('sres', k + off === hi && 'on')} onPointerMove={() => { if (hi !== k + off) setHi(k + off) }} onClick={() => pick(r.id)}><span><b>{label(r.id)}</b><small>{r.name}</small></span><em>{r.kind}{r.kind && r.exchange ? ', ' : ''}{r.exchange}</em></button>)}</div>
-    {!busy && !rows.length && !formula && !direct && !off && (q || src === 'SIM') && !failed.length && <Empty title="No match">{failed.length ? null : hourly() && src === 'STOCK' ? 'This site collects the 500 largest US companies and the main funds and indices.' : 'Try fewer letters, or choose another source.'}</Empty>}
+    {!busy && made === `${src}|${q}` && !rows.length && !formula && !direct && !off && (q || src === 'SIM') && !failed.length && <Empty title="No match">{failed.length ? null : hourly() && src === 'STOCK' ? 'This site collects the 500 largest US companies and the main funds and indices.' : 'Try fewer letters, or choose another source.'}</Empty>}
     {failed.length > 0 && <p className="note warn">{failed[0]}</p>}
     {!q && m.for === 'symbol' && <div className="exs"><h3>Or say what you want</h3>{EXAMPLES.map(x => <button type="button" key={x} className="sres" onClick={() => { setQ(x); setHi(0); ref.current?.focus() }}><Icon n="spark" size={15} /><span>{x}</span></button>)}</div>}
     {!q && !DEMO && <p className="note">Formulas work too: <code>STOCK:AAPL / STOCK:MSFT</code>. Put spaces around a minus sign.</p>}

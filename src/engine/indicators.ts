@@ -181,6 +181,10 @@ add({
   },
 })
 add({
+  id: 'prior', name: 'Previous High & Low', short: 'Previous', group: 'Trend', overlay: true, desc: 'Highest high and lowest low of the N bars before this one, so a close can be above or below them.', params: [int('len', 'Length', 20)], plots: [{ k: 'up', label: 'High', color: C.green, width: 1 }, { k: 'dn', label: 'Low', color: C.red, width: 1 }],
+  calc(x, p) { const l = N(p, 'len'); return { plots: [{ k: 'up', v: ta.shift(ta.highest(x.h, l), 1) }, { k: 'dn', v: ta.shift(ta.lowest(x.l, l), 1) }] } },
+})
+add({
   id: 'zigzag', name: 'ZigZag', short: 'ZigZag', group: 'Trend', overlay: true, desc: 'Swing legs filtered by ATR, with move size and bar count.', params: [flt('mult', 'Reversal (ATR)', 4, 0.5, 30, 0.5), bool('labels', 'Show labels')], plots: [{ k: 'v', label: 'ZigZag', color: C.blue, type: 'none' }], heavy: true,
   calc(x, p) {
     const { pts, forming } = zigzag(x.h, x.l, x.c, N(p, 'mult'))

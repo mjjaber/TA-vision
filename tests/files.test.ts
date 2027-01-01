@@ -1,3 +1,4 @@
+import { fits } from '../src/data/names'
 import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -173,5 +174,10 @@ describe('collecting', () => {
   it('says so when nothing has been collected yet', async () => {
     setHourly(true); setFiles('http://site.test/'); vi.stubGlobal('fetch', serve())
     await expect(yahooProvider.quotes(['AAA'])).rejects.toThrow('still being collected')
+  })
+  it('tells a company that was named from a mere guess', () => {
+    const r = (id: string, name: string, alias?: boolean) => ({ id: `STOCK:${id}`, name, ...(alias ? { alias } : {}) })
+    for (const [said, x] of [['apple', r('AAPL', 'Apple Inc.')], ["apple's", r('AAPL', 'Apple Inc.')], ['aapl', r('AAPL', 'Apple Inc.')], ['amazon', r('AMZN', 'Amazon.com, Inc.')], ['jp morgan', r('JPM', 'JPMorgan Chase & Co.')], ["mcdonald's", r('MCD', "McDonald's Corporation")], ['johnson and johnson', r('JNJ', 'Johnson & Johnson')], ['att', r('T', 'AT&T Inc.')], ['estee lauder', r('EL', 'The Estée Lauder Companies Inc.')], ['brk.b', r('BRK-B', 'Berkshire Hathaway Inc.')], ['google', r('GOOGL', 'Alphabet Inc.', true)]] as const) expect([said, fits(said, x)]).toEqual([said, true])
+    for (const [said, x] of [['trade desk', r('ADSK', 'Autodesk, Inc.')], ['american airlines', r('UAL', 'United Airlines Holdings, Inc.')], ['work', r('WDAY', 'Workday, Inc.')], ['hp', r('HPE', 'Hewlett Packard Enterprise Company')], ['sell', r('DB', 'Deutsche Bank Aktiengesellschaft')]] as const) expect([said, fits(said, x)]).toEqual([said, false])
   })
 })

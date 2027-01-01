@@ -22,11 +22,11 @@ Open <http://localhost:8080>. For development, run `npm run dev` and `npm start 
 
 | Usually paid for | Here |
 |---|---|
-| More indicators per chart | 107 built in, as many at once as you like, also on a higher timeframe or on another indicator |
+| More indicators per chart | 108 built in, as many at once as you like, also on a higher timeframe or on another indicator |
 | Automatic analysis | Support and resistance, trendlines, chart patterns with targets, candlestick patterns, divergences, market structure, Fibonacci, anchored VWAP, signals, ratings, regime and the expected range |
-| Tested signals | 48 chart signals, each tested on the past prices of about 500 companies against the average company, with the result shown even when it is “no better than chance” |
+| Tested signals | 48 chart signals, each tested on the past prices of about 500 companies against the average company, 5, 20 and 60 days later. The result is shown even when there is “no clear difference” |
 | Market page | A written briefing for the day, breadth, sectors, unusual moves, strength ranks, and every signal of the day with its record |
-| Requests in plain English | `tech stocks above the 200-day average with RSI below 40`, `alert me when Apple closes above 350`, `buy the golden cross and sell the death cross on SPY`. Press Ctrl + K. No AI service is involved, and words it does not know are named |
+| Requests in plain English | `tech stocks above the 200-day average with RSI below 40`, `alert me when Apple closes above 350`, `buy SPY when it breaks above the 20-day high, sell when it breaks below the 10-day low`. Press Ctrl + K. It shows how it read your words before anything happens. No AI service is involved |
 | Multi-chart layouts | 14 grids, 1 to 16 charts, with linked symbol, interval, crosshair and time |
 | Custom intervals | Such as `7m` or `3h`. The site on GitHub Pages starts at 5 minutes, your own server at 1 |
 | Advanced chart types | Renko, Kagi, line break, point and figure, range bars, volume footprint, Heikin Ashi and more |
@@ -62,7 +62,9 @@ If a source fails, the chart says so. It never swaps in simulated prices.
 - **There is no order book and no list of single trades.** Exchanges charge for both.
 - **Your data stays in your browser.** Clearing site data removes it, so use Settings to save a backup.
 - **There is no live trading**, and no social network, news or company accounts.
-- **Most signals do not help.** The signal test measures it. Companies that failed are missing from it, because the list holds today’s largest, and costs and dividends are left out.
+- **Most signals do not help.** The signal test measures it, and with the prices up to the end of 2026 none of the 48 clearly did what it promises. Companies that failed are missing from it, because the list holds today’s largest, and costs and dividends are left out.
+- **The expected range is about the size of moves, not their direction.** It held about 8 of 10 past moves. News can take a price far outside it.
+- **Plain-English requests know a fixed set of words.** Look at the reading before you press Enter. Words it does not know are named, and a request with “or” or “not” is usually refused, because leaving the word out would turn the meaning round.
 - Patterns, ratings and signals are calculations on past prices. They are not financial advice.
 
 ## Put it online
@@ -71,7 +73,7 @@ If a source fails, the chart says so. It never swaps in simulated prices.
 
 **Cloudflare, free, one step:** in the Cloudflare dashboard open Workers & Pages, create an application, import this repository and deploy it. `wrangler.jsonc` holds all the settings. The address you get is the complete site with stock prices.
 
-**GitHub Pages, free:** in the repository settings, set Pages to use GitHub Actions. `.github/workflows/pages.yml` then publishes the site on every push to `main`, and again about once an hour while the US market is open, with new prices. Nothing else is needed.
+**GitHub Pages, free:** in the repository settings, set Pages to use GitHub Actions. `.github/workflows/pages.yml` then publishes the site on every push to `main`, and again about once an hour while the US market is open, if there are new prices. If the tests fail or most prices are missing, nothing is published and the last good version stays. Nothing else is needed.
 
 - `tools/symbols.json` holds the number of companies and the extra symbols to collect. Any Yahoo symbol works, such as `VOD.L`.
 - GitHub may start a scheduled run late or leave one out. In a public repository it stops the schedule after 60 days without a commit. The Actions tab has a button to turn it on again, and one to run it by hand.

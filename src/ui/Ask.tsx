@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { available, label, searchSymbols } from '../data/feed'
-import { nameOf } from '../data/names'
+import { fits, nameOf } from '../data/names'
 import { hourly, markets, SECTORS } from '../data/stocks'
 import { ask, tell, tellAlso, tellStudy, type Ask, type Study } from '../engine/ask'
 import { iv } from '../engine/intervals'
@@ -23,17 +23,34 @@ function study(c: Cell, inds: Study[]): Cell['inds'] {
 
 const size = (k: string) => `On ${{ '1D': 'daily', '1W': 'weekly', '1M': 'monthly', '1h': 'hourly' }[k] ?? iv(k).label} bars`
 
+/** The symbol a name stands for, and whether that is only a guess. */
+async function find(said: string, src: string): Promise<{ said: string; id?: string; guess?: string; why?: string }[]> {
+  let why = ''
+  const look = async (q: string) => { const r = await searchSymbols(q, src); if (!r.results.length && r.failed[0]) why = r.failed[0].error.message; return r.results[0] }
+  const r = (await look(said)) ?? (/['’]s$/.test(said) ? await look(said.slice(0, -2)) : undefined)
+  if (r) return [{ said, id: r.id, ...(fits(said, r) ? {} : { guess: r.name || label(r.id) }) }]
+  // "AAPL MSFT NVDA"
+  return /^[A-Z.]+(?: [A-Z.]+)+$/.test(said) && !why ? (await Promise.all(said.split(' ').map(w => find(w, src)))).flat() : [{ said, why }]
+}
+
 async function prepare(a: Ask, src: string): Promise<Ready> {
   const S = useStore.getState(), cur = activeCell(S), notes: string[] = [], said = a.k === 'screen' ? [] : a.names.slice(0, a.k === 'chart' ? 4 : 6)
-  const found = await Promise.all(said.map(async n => ({ n, id: (await searchSymbols(n, src)).results[0]?.id }))), ids = [...new Set(found.flatMap(f => f.id ?? []))], lost = found.filter(f => !f.id).map(f => `“${f.n}”`)
-  if (lost.length) notes.push(`No symbol found for ${list(lost)}.`)
+  const found = (await Promise.all(said.map(n => find(n, src)))).flat(), ids = [...new Set(found.flatMap(f => f.id ?? []))].slice(0, a.k === 'chart' ? 4 : 6), lost = found.filter(f => !f.id).map(f => `“${f.said}”`), why = found.find(f => f.why)?.why
+  for (const f of found) if (f.guess && !found.some(g => g.id === f.id && !g.guess)) notes.push(`“${f.said}” is taken for ${f.guess.replace(/\.$/, '')}.`)
+  if (a.mixed) notes.push('One bar size is used for everything, so days, weeks and hours are counted in those bars.')
+  const two = a.k === 'test' && ids.length > 1
+  if (two) notes.push(`A test looks at one symbol, so the rules cannot be about both ${list(ids.map(label))}.`)
+  if (lost.length) notes.push(why ? `${list(lost)} could not be looked up. ${why}` : `No symbol found for ${list(lost)}.`)
   if (a.k !== 'screen' && a.names.length > said.length) notes.push(`Only the first ${said.length} are used.`)
   if (a.unread.length) notes.push(`Not understood and left out: ${list(a.unread.map(u => `“${u}”`))}.`)
+  if (a.turned) notes.push('That changes the meaning, so please say it another way.')
   const sym = ids[0] ?? cur.symbol, here = a.k !== 'screen' && !a.names.length, blocked = lost.length > 0 && !ids.length
   let bars = a.interval
   if (bars && !available(a.k === 'screen' ? (DEMO ? 'SIM:QUARTZ' : 'STOCK:AAPL') : sym, bars)) { notes.push(`There are no prices for ${iv(bars).label} here.`); bars = undefined }
   const who = (id: string) => (blocked ? list(lost) : nameOf(id) ? `${label(id)}, ${nameOf(id)}` : label(id)), on = bars ? [size(bars)] : [], charts = () => S.set({ view: 'charts' })
-  const done = (title: string, lines: string[], go: (() => void) | undefined): Ready => ({ title, lines, note: notes.join(' '), go: blocked ? undefined : go })
+  const apart = a.k === 'alert' && a.apart
+  if (apart) notes.push('One alert has the same rule for all its symbols, so please ask for them one at a time.')
+  const done = (title: string, lines: string[], go: (() => void) | undefined): Ready => ({ title, lines, note: notes.join(' '), go: blocked || a.turned || apart || two ? undefined : go })
   switch (a.k) {
     case 'screen': {
       const sector = SECTORS.find(s => s.label === a.src), market = markets().find(m => m.id === a.src), named = DEMO ? undefined : sector ?? market
@@ -41,7 +58,7 @@ async function prepare(a: Ask, src: string): Promise<Ready> {
       if (!DEMO && !hourly() && a.also.some(x => x.k === 'strength')) notes.push('Strength needs the collected prices of all companies.')
       const some = a.conds.length || a.also.length || named
       if (!some) notes.push('Say what to look for, such as “RSI below 30” or “above the 200-day average”.')
-      return done(sector && named ? `Find ${sector.label.toLowerCase()} stocks` : named ? `Find stocks: ${named.label.toLowerCase()}` : 'Find stocks', [...a.conds.map(tell), ...a.also.map(tellAlso), ...(some ? [size(bars ?? '1D')] : [])], some ? () => S.set({ view: 'screener', screen: { ...S.screen, src: DEMO ? 'SIM' : named?.id ?? 'all', n: hourly() ? 500 : 100, i: bars ?? '1D', conds: a.conds, also: a.also, pre: 0 } }) : undefined)
+      return done(sector && named ? `Find ${sector.label.toLowerCase()} stocks` : named ? `Find stocks: ${named.label.toLowerCase()}` : 'Find stocks', [...a.conds.map(tell), ...a.also.map(tellAlso), ...(some ? [size(bars ?? '1D')] : [])], some ? () => S.set({ view: 'screener', screen: { ...S.screen, src: DEMO || src === 'SIM' ? 'SIM' : named?.id ?? 'all', n: hourly() ? 500 : 100, i: bars ?? '1D', conds: a.conds, also: a.also, pre: 0 } }) : undefined)
     }
     case 'alert': {
       if (!a.conds.length) notes.push('Say when, such as “closes above 350” or “RSI falls below 30”.')
@@ -54,7 +71,7 @@ async function prepare(a: Ask, src: string): Promise<Ready> {
         charts()
         if (n > 1) setGrid({ 2: '2h', 3: '3l', 4: '4' }[n]!)
         const at = n > 1 ? 0 : useStore.getState().active
-        S.edit(l => ({ ...l, sync: n > 1 ? { ...l.sync, symbol: false } : l.sync, cells: l.cells.map((c, k) => (n > 1 || k === at || (l.sync.symbol && ids.length > 0) ? { ...c, symbol: ids.length ? ids[n > 1 ? k : 0] : c.symbol, interval: bars ?? c.interval, inds: n > 1 || k === at ? study(c, a.inds) : c.inds, ...(n > 1 && c.compares.length ? { compares: [], mode: 'linear' as const } : {}) } : c)) }))
+        S.edit(l => ({ ...l, sync: n > 1 ? { ...l.sync, symbol: false } : l.sync, cells: l.cells.map((c, k) => (n > 1 || k === at || (l.sync.symbol && ids.length > 0) || (l.sync.interval && bars) ? { ...c, symbol: ids.length && (n > 1 || k === at || l.sync.symbol) ? ids[n > 1 ? k : 0] : c.symbol, interval: bars && (n > 1 || k === at || l.sync.interval) ? bars : c.interval, inds: n > 1 || k === at ? study(c, a.inds) : c.inds, ...(n > 1 && c.mode === 'pct' ? { compares: [], mode: 'linear' as const } : {}) } : c)) }))
       })
     }
     case 'compare': {
@@ -65,14 +82,14 @@ async function prepare(a: Ask, src: string): Promise<Ready> {
     }
     case 'test': {
       if (!a.buy.length) notes.push('Say when to enter, such as “buy when RSI crosses above 30”.')
-      else if (!a.sell.length && !a.stop && !a.target) notes.push('Without a rule for leaving, the trade stays open until the end.')
+      else if (!a.sell.length && !a.stop && !a.target && !a.trail) notes.push('Without a rule for leaving, the trade stays open until the end.')
       const [enter, leave] = a.short ? ['Sell short', 'Buy back'] : ['Buy', 'Sell']
-      return done(`Test a strategy on ${who(sym)}`, [...(a.buy.length ? [`${enter} when: ${a.buy.map(tell).join(' and ')}`] : []), ...(a.sell.length ? [`${leave} when: ${a.sell.map(tell).join(' and ')}`] : []), ...(a.stop ? [`Stop loss ${a.stop}%`] : []), ...(a.target ? [`Profit target ${a.target}%`] : []), size(bars ?? cur.interval)], a.buy.length ? () => {
+      return done(`Test a strategy on ${who(sym)}`, [...(a.buy.length ? [`${enter} when: ${a.buy.map(tell).join(' and ')}`] : []), ...(a.sell.length ? [`${leave} when: ${a.sell.map(tell).join(' and ')}`] : []), ...(a.stop ? [`Stop loss ${a.stop}%`] : []), ...(a.target ? [`Profit target ${a.target}%`] : []), ...(a.trail ? [`Trailing stop ${a.trail}%`] : []), size(bars ?? cur.interval)], a.buy.length ? () => {
         charts()
         if (sym !== cur.symbol) S.setSymbol(sym)
         if (bars) S.setInterval(bars)
         const t = useStore.getState().tester
-        S.set({ dock: 'tester', tester: { ...t, mode: 'rules', rules: a.short ? { long: [], exitLong: [], short: a.buy, exitShort: a.sell } : { long: a.buy, exitLong: a.sell, short: [], exitShort: [] }, settings: { ...t.settings, side: a.short ? 'short' : 'long', sl: a.stop ?? 0, tp: a.target ?? 0 } } })
+        S.set({ dock: 'tester', tester: { ...t, mode: 'rules', rules: a.short ? { long: [], exitLong: [], short: a.buy, exitShort: a.sell } : { long: a.buy, exitLong: a.sell, short: [], exitShort: [] }, settings: { ...t.settings, side: a.short ? 'short' : 'long', sl: a.stop ?? 0, tp: a.target ?? 0, trail: a.trail ?? 0 } } })
       } : undefined)
     }
   }

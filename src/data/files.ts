@@ -5,6 +5,7 @@
 import { deflateSync, inflateSync, strFromU8, strToU8 } from 'fflate'
 import type { Market } from '../engine/study'
 import type { Bar } from '../engine/types'
+import { plain, starts } from './names'
 import { FeedError, jitter, loop, type Provider, type Quote, type SymbolInfo, type Ticker } from './provider'
 
 /* ------------------------------------------------------------ format */
@@ -98,11 +99,10 @@ const bars = async (q: Row, part: Part) => (await file(q, part)).bars
 const moved = (was: Bar[], now: Bar[]) => { const by = new Map(now.slice(-400).map(b => [b.t, b.c])); return was.slice(-20, -1).some(b => { const c = by.get(b.t); return c !== undefined && Math.abs(c / b.c - 1) > 0.02 }) }
 let study: { u: string; p: Promise<Market> } | null = null
 /** "The Coca-Cola Company" and "coca cola" are the same to someone who searches. */
-const plain = (s: string) => s.toUpperCase().replace(/['’.]/g, '').replace(/[^A-Z0-9&]+/g, ' ').trim().replace(/^THE /, '')
 /** Names people use that are not the official ones. */
 const ALSO: Record<string, string[]> = {
-  '^GSPC': ['S&P', 'SPX'], '^IXIC': ['NASDAQ'], '^NDX': ['NASDAQ 100'], '^DJI': ['DOW', 'DOW JONES'], '^RUT': ['RUSSELL', 'RUSSELL 2000'], '^VIX': ['VIX', 'FEAR INDEX'], '^TNX': ['TREASURY YIELD', 'INTEREST RATE'],
-  GOOGL: ['GOOGLE', 'YOUTUBE'], META: ['FACEBOOK', 'INSTAGRAM', 'WHATSAPP'], GLD: ['GOLD'], SLV: ['SILVER'], USO: ['OIL'], TLT: ['BONDS', 'TREASURY BONDS'], QQQ: ['NASDAQ 100 ETF'],
+  '^GSPC': ['S&P', 'S&P 500', 'SPX', 'SP500', 'MARKET', 'STOCK MARKET'], '^IXIC': ['NASDAQ'], '^NDX': ['NASDAQ 100'], '^DJI': ['DOW', 'DOW JONES'], '^RUT': ['RUSSELL', 'RUSSELL 2000'], '^VIX': ['VIX', 'FEAR INDEX'], '^TNX': ['TREASURY YIELD', 'INTEREST RATE'],
+  GOOGL: ['GOOGLE', 'YOUTUBE'], META: ['FACEBOOK', 'INSTAGRAM', 'WHATSAPP'], GLD: ['GOLD'], SLV: ['SILVER'], USO: ['OIL'], TLT: ['BONDS', 'TREASURY BONDS'], QQQ: ['NASDAQ 100 ETF'], KO: ['COKE'], PEP: ['PEPSI'], C: ['CITI', 'CITIBANK'], MCD: ['MCDONALDS'], PRU: ['PRUDENTIAL'],
 }
 const quote = (q: Row): Ticker => ({ symbol: `STOCK:${q.s}`, name: q.n, price: q.p, chg: q.g, vol: q.v, high: q.h, low: q.l, t: q.t, cap: q.m, sector: q.c })
 
@@ -139,13 +139,16 @@ export const collected: Omit<Provider, 'id' | 'name'> & { list(id: string, n: nu
     const q = text.trim().toUpperCase(), w = plain(text), ws = w.split(' '), { index: x } = await index()
     if (!q) return []
     const score = (r: Row) => {
-      const s = r.s.replace('^', ''), names = [plain(r.n), ...(ALSO[r.s] ?? [])]
-      if (r.s === q || s === q) return 8
+      const s = r.s.replace('^', ''), full = plain(r.n), also = ALSO[r.s]
+      if (r.s === q || s === q || s === q.replace('.', '-')) return 8
       if (!w) return 0
-      const k = Math.max(...names.map(n => (n === w ? 7 : n.startsWith(`${w} `) ? 5 : n.startsWith(w) ? 4 : n.includes(` ${w}`) ? 3 : ws.length > 1 && ws.every(y => n.split(' ').some(v => v.startsWith(y))) ? 2 : n.includes(w) ? 1 : 0)))
+      if (also?.includes(w)) return 7.5
+      // "Visa Inc." is called Visa.
+      const short = full.replace(/(?: (?:INC|INCORPORATED|CORP|CORPORATION|COMPANY|CO|PLC|LTD|LIMITED|HOLDINGS?|GROUP|NV|SA|AG|SE))+$/, '')
+      const k = Math.max(...[full, short, ...(also ?? [])].map(n => { const k = starts(n, w); return k && k === n.split(' ').length ? 7 : k ? 5 : n.startsWith(w) ? 4 : n.includes(` ${w}`) ? 3 : ws.length > 1 && ws.every(y => n.split(' ').some(v => v.startsWith(y))) ? 2 : n.includes(w) ? 1 : 0 }))
       return Math.max(k, s.startsWith(q) ? 6 : 0)
     }
-    return x.rows.map(r => ({ r, k: score(r) })).filter(z => z.k).sort((a, b) => b.k - a.k || (b.r.m ?? 0) - (a.r.m ?? 0)).slice(0, 20).map(({ r }): SymbolInfo => ({ id: `STOCK:${r.s}`, name: r.n, kind: r.k, exchange: r.c ?? '' }))
+    return x.rows.map(r => ({ r, k: score(r) })).filter(z => z.k).sort((a, b) => b.k - a.k || (b.r.m ?? 0) - (a.r.m ?? 0)).slice(0, 20).map(({ r }): SymbolInfo => ({ id: `STOCK:${r.s}`, name: r.n, kind: r.k, exchange: r.c ?? '', ...(ALSO[r.s]?.includes(w) ? { alias: true } : {}) }))
   },
   async list(id, n) {
     const rows = (await index()).index.rows, stocks = rows.filter(r => r.k === 'Stock'), down = (f: (r: Row) => number) => (a: Row, b: Row) => f(b) - f(a)

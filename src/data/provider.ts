@@ -1,7 +1,7 @@
 import type { Bar } from '../engine/types'
 import type { Interval } from '../engine/intervals'
 
-export interface SymbolInfo { id: string; name: string; kind: string; exchange: string }
+export interface SymbolInfo { id: string; name: string; kind: string; exchange: string; /** found under another name people use */ alias?: boolean }
 export interface Quote { symbol: string; price: number; /** percent since the previous close */ chg: number; /** units traded in the current session */ vol?: number; high?: number; low?: number; t: number; name?: string }
 /** One row of a market list. */
 export interface Ticker extends Quote { cap?: number; sector?: string }
