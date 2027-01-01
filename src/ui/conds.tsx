@@ -34,6 +34,8 @@ function OperandPick({ o, onChange, price }: { o: Operand; onChange: (o: Operand
 function CondRow({ c, onChange, onRemove, price }: { c: Cond; onChange: (c: Cond) => void; onRemove?: () => void; price: number }) {
   const scripts = useStore(s => s.scripts)
   const sig = useMemo(() => [...indicatorById.values()].filter(d => d.signals?.length), [scripts])
+  // Which signal it is has its own field here, so only what changes the signal itself is left for the gear.
+  const d = c.k === 'signal' ? indicatorById.get(c.id) : undefined, own = d?.params.filter(p => !p.options?.some(o => d.signals?.some(s => s.k === o.v))) ?? []
   const unary = c.k === 'cmp' && OPS.find(o => o.v === c.op)?.unary
   return <div className="cond">
     <select className="in kind" aria-label="Kind of condition" value={c.k} onChange={e => onChange(e.target.value === 'cmp' ? defCond(price) : { k: 'signal', id: sig[0].id, p: {}, sig: sig[0].signals![0].k })}><option value="cmp">Compare</option><option value="signal">Signal</option></select>
@@ -43,7 +45,7 @@ function CondRow({ c, onChange, onRemove, price }: { c: Cond; onChange: (c: Cond
       {unary ? <Num label="Number of bars" value={c.b.k === 'num' ? c.b.v : 3} min={1} max={50} step={1} onChange={v => onChange({ ...c, b: { k: 'num', v: Math.round(v) } })} /> : <OperandPick o={c.b} price={price} onChange={b => onChange({ ...c, b })} />}
     </> : <>
       <select className="in" aria-label="Signal" value={`${c.id}|${c.sig}`} onChange={e => { const [id, s] = e.target.value.split('|'); onChange({ k: 'signal', id, p: id === c.id ? c.p : {}, sig: s }) }}>{sig.map(d => <optgroup key={d.id} label={d.name}>{d.signals!.map(s => <option key={s.k} value={`${d.id}|${s.k}`}>{d.short}: {s.label}</option>)}</optgroup>)}</select>
-      {(indicatorById.get(c.id)?.params.length ?? 0) > 0 && <Pop label="Signal inputs" className="ib" trigger={<Icon n="gear" size={15} />} cls="pad"><ParamFields defs={indicatorById.get(c.id)!.params} value={{ ...defaults(indicatorById.get(c.id)!), ...c.p }} onChange={p => onChange({ ...c, p })} /></Pop>}
+      {d && own.length > 0 && <Pop label="Signal inputs" className="ib" trigger={<Icon n="gear" size={15} />} cls="pad"><ParamFields defs={own} value={{ ...defaults(d), ...c.p }} onChange={p => onChange({ ...c, p })} /></Pop>}
     </>}
     {onRemove && <IconBtn n="x" size={15} label={`Remove: ${describe(c)}`} onClick={onRemove} />}
   </div>

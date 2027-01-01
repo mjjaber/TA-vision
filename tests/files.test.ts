@@ -36,7 +36,7 @@ describe('price files', () => {
 
 /** A small Yahoo: two companies, a fund, and a switch for everything that can go wrong. */
 function yahoo() {
-  const w = { now: T, split: 1, down: new Set<string>(), status: 200, asked: [] as string[], more: [] as string[], lists: true, capless: new Set<string>(), hollow: new Set<string>(), wait: 0 }
+  const w = { now: T, split: 1, down: new Set<string>(), status: 200, asked: [] as string[], more: [] as string[], lists: true, capless: new Set<string>(), hollow: new Set<string>(), wait: 0, close: Infinity, echo: 1 }
   const price = (t: number) => Math.round((100 + 10 * Math.sin(t / (30 * DAY))) * 100) / 100 / w.split
   const get = async (path: string) => {
     w.asked.push(path)
@@ -44,11 +44,11 @@ function yahoo() {
     const u = new URL(path, 'http://x'), q = u.searchParams, ok = (o: unknown) => ({ status: 200, body: JSON.stringify(o) })
     if (w.status !== 200) return { status: w.status, body: '{}' }
     if (path.includes('/screener/')) return ok({ finance: { result: [{ quotes: w.lists && q.get('scrIds') === 'ms_technology' ? ['AAA', 'BBB', ...w.more].map((symbol, k) => ({ symbol, quoteType: 'EQUITY', marketCap: w.capless.has(symbol) ? undefined : 1000 - k })) : [] }] } })
-    if (path.includes('/spark')) return ok({ spark: { result: q.get('symbols')!.split(',').filter(s => !w.down.has(s)).map(symbol => ({ symbol, response: [{ meta: { symbol, instrumentType: symbol === 'SPY' ? 'ETF' : 'EQUITY', regularMarketPrice: price(w.now), regularMarketChangePercent: 1.5, regularMarketTime: w.now / 1000, longName: `${symbol} Inc.` } }] })) } })
+    if (path.includes('/spark')) return ok({ spark: { result: q.get('symbols')!.split(',').filter(s => !w.down.has(s)).map(symbol => ({ symbol, response: [{ meta: { symbol, instrumentType: symbol === 'SPY' ? 'ETF' : 'EQUITY', regularMarketPrice: price(Math.min(w.now, w.close)) * w.echo, regularMarketChangePercent: 1.5, regularMarketTime: w.now / 1000, longName: `${symbol} Inc.` } }] })) } })
     const sym = decodeURIComponent(u.pathname.split('/').pop()!), ms = { '5m': 3e5, '60m': H, '1d': DAY }[q.get('interval')!]!, a = Math.max(+q.get('period1')! * 1000, w.now - (ms === DAY ? 1500 : 20) * DAY), ts: number[] = []
     if (w.down.has(sym + q.get('interval'))) return { status: 502, body: '{}' }
     if (w.hollow.has(sym)) return ok({ chart: { result: [{ meta: { instrumentType: 'EQUITY' }, indicators: { quote: [{}] } }] } })
-    for (let t = Math.ceil(a / ms) * ms; t <= Math.min(w.now, +q.get('period2')! * 1000); t += ms) ts.push(t)
+    for (let t = Math.ceil(a / ms) * ms; t <= Math.min(w.now, w.close, +q.get('period2')! * 1000); t += ms) ts.push(t)
     const c = ts.map(price)
     return ok({ chart: { result: [{ meta: { instrumentType: 'EQUITY', gmtoffset: 0, priceHint: 2, regularMarketTime: w.now / 1000 }, timestamp: ts.map(t => t / 1000), indicators: { quote: [{ open: c, high: c.map(x => x + 1), low: c.map(x => x - 1), close: c, volume: c.map(() => 10) }] } }] } })
   }
@@ -110,6 +110,11 @@ describe('collecting', () => {
   it('does not take preferred shares for companies', async () => { const y = yahoo(); y.w.more = ['WFC-PC', 'PBR-A']; await go(y, { largest: 9 }); expect(index().rows.map(r => r.s)).toEqual(['AAA', 'BBB', 'PBR-A', 'SPY']) })
   it('does not put a new price above an old chart', async () => {
     const y = yahoo(); await go(y); const was = index().rows[0]; y.w.now += H; y.w.hollow.add('AAA'); expect(await go(y)).toMatchObject({ updated: 2, failed: ['AAA'] }); expect(index().rows[0]).toEqual(was)
+  })
+  it('accepts a closing price that an exchange reports again an hour later, and no other', async () => {
+    const again = () => { const x = index(); for (const r of x.rows) delete r.e; writeFileSync(join(out, 'index.json'), JSON.stringify(x)) }
+    const y = yahoo(); y.w.close = y.w.now; await go(y); again(); y.w.now += 57 * 6e4
+    expect(await go(y)).toMatchObject({ updated: 3, failed: [] }); again(); y.w.now += 6e4; y.w.echo = 1.02; expect((await go(y)).failed).toEqual(['AAA', 'BBB', 'SPY'])
   })
   it('measures the change of the day by the closing prices of the chart', async () => {
     const y = yahoo(); await go(y); const d = file('AAA', '1D'), r = index().rows[0]; expect(r.g).toBeCloseTo((r.p / d.at(-2)!.c - 1) * 100, 2); expect(r.g).not.toBe(1.5)

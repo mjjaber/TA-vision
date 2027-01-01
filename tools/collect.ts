@@ -94,7 +94,13 @@ export async function collect(o: Options): Promise<Result> {
   const rows = new Map<string, Row>(), failed: string[] = []
   let updated = 0
   /** Is the trade that the price comes from in these bars as well? */
-  const reaches = (q: Row, d: Bar[], m: Bar[], was?: Bar[]) => q.k === 'Index' || (q.t - d[d.length - 1].t < 30 * 36e5 && (!was?.length || !m.length || q.t - m[m.length - 1].t < 45 * 6e4 || m[m.length - 1].t > was[was.length - 1].t))
+  const reaches = (q: Row, d: Bar[], m: Bar[], was?: Bar[]) => {
+    const e = m[m.length - 1]
+    if (q.k === 'Index') return true
+    if (q.t - d[d.length - 1].t >= 30 * 36e5) return false
+    // Some exchanges report the closing price again up to an hour after the close. Then the bars have that price already.
+    return !was?.length || !e || q.t - e.t < 45 * 6e4 || e.t > was[was.length - 1].t || Math.abs(e.c / q.p - 1) < 5e-4
+  }
   const load = async (s: string, i: keyof typeof SPAN, days: number): Promise<Bar[] | null> => {
     const x = (await yahoo('/api/yahoo/chart', { symbol: s, interval: SPAN[i].wire, period1: Math.max(0, Math.floor((now - days * DAY) / 1000)), period2: Math.floor(now / 1000) + 60 }))?.chart?.result?.[0]
     return x ? yahooBars(x, iv(i as string)) : null

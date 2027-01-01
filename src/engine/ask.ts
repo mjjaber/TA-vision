@@ -62,10 +62,12 @@ const WHOLE = new Map<string, RegExp>()
 
 class Reader {
   conds: Cond[] = []; also: Also[] = []; inds: Study[] = []; names: string[][] = [[]]; unread: string[] = []; interval?: string; src?: string; close = false; mixed = false; /** two symbols, each with a condition of its own */ apart = false
-  private s: string; private last: Left | null = null; private hint?: string; /** an unknown word was just read */ private odd = false; /** the right side of what was just read, for "price > SMA 50 > SMA 200" */ private chain: { at: number; o: Operand } | null = null; /** conditions read before a further name */ private told = 0
+  private s: string; private last: Left | null = null; private hint?: string; /** an unknown word was just read */ private odd = false; /** the right side of what was just read, for "price > SMA 50 > SMA 200" */ private chain: { at: number; o: Operand } | null = null; /** conditions read before a further name */ private told = 0; /** what the other half compared, for "sell when it is below again" */ private was: Cond | null = null
   /** `after` is the part read before, so that "sell when it goes above 70" still means the RSI. */
   constructor(private raw: string, private want: Ask['k'] | '', after?: Reader) {
-    this.last = after?.last ?? null
+    this.last = after?.last ?? null; const w = after?.conds.length === 1 ? after.conds[0] : null
+    // "Sell when the price falls below" says nothing about an RSI.
+    this.was = w?.k === 'cmp' && (w.a.k === 'price' || !/\b(?:price|closes?|stock|shares?)\b/i.test(raw)) ? w : null
     // "200-day" and "one-year" are two words each. "Coca-Cola" stays one.
     this.raw = raw.replace(/[‘’]/g, "'").replace(/(\d)-(?=[a-z])/gi, '$1 ').replace(new RegExp(`\\b(${PARTS})-(?=[a-z])`, 'gi'), '$1 ').replace(new RegExp(`-(?=(?:${PARTS})\\b)`, 'gi'), ' ').replace(/:(?=\s|$)/g, ' ,').replace(/,? s\.a\.b\. de c\.v\.?| \(publ\)/gi, '').replace(/([<>]=?)/g, ' $1 ').replace(/\b([A-Z])\. (?=[A-Z]\b|[A-Z][a-z])/g, '$1 ').replace(/,? (?:co\.?)?,? (?=ltd\b)/gi, ' ').replace(/, (?=(?:inc|ltd|corp|llc|plc|pbc|lp|l\.p|s\.a|n\.v)\b)/gi, ' ').replace(/(?: &| and) co(?:mpany|\.)?(?=[ ,]|$)/gi, '').replace(/\s+/g, ' ').trim()
     // "the 50-day and 200-day moving averages" are two averages.
@@ -206,7 +208,13 @@ class Reader {
       return this.put(l, op, b)
     }
     const n = /^\d+ ?(?:days?|weeks?|months?|years?|bars?)\b/.test(this.s) ? null : this.number()
-    if (!n) { undo(); return alone() }
+    if (!n) {
+      const w = this.was
+      if (w?.k === 'cmp' && op !== 'btw' && !['rise', 'fall'].includes(w.op) && (!left || (left.k === 'price' && w.a.k === 'price') || (left.k === 'ind' && w.a.k === 'ind' && left.id === w.a.id)) && this.sign(/^(?:(?:it|that|this|them|there|the (?:line|average|level))\b ?)?(?:again ?)?(?=$|[,;.]|and\b)/)) return this.put(w.a, op, w.b)
+      // "falls below" and then nothing: no company is called that.
+      if (!left && (op === 'xup' || op === 'xdn') && /^(?:$|[,;.])/.test(this.s)) { this.unread.push(back[0].slice(0, back[0].length - this.raw.length).trim()); this.close = shut; return true }
+      undo(); return alone()
+    }
     // "PE below 15": the number belongs to a word that is not known, not to the price.
     if (!left && odd && this.want === 'screen' && !n.money) { this.unread.push(back[0].slice(0, back[0].length - this.raw.length).trim()); return true }
     // "over 5 million volume", "over 10 billion market cap", "over 10 billion"
@@ -338,13 +346,13 @@ class Reader {
     }
   }
   private cut() { if (this.names.at(-1)!.length) this.names.push([]) }
-  get said() { return this.names.filter(n => n.length).map(n => n.join(' ')) }
+  get said() { return this.names.filter(n => n.length).map(n => n.join(' ').replace(/^\$(?=[a-z])/i, '')) }
 }
 /** Written in capitals just as often, and not tickers in such a sentence. */
 const KNOWN = new Set(['rsi', 'macd', 'adx', 'ema', 'sma', 'wma', 'hma', 'vwma', 'atr', 'cci', 'mfi', 'obv', 'vwap', 'sar', 'psar', 'bb', 'etf', 'etfs', 'us', 'ytd', 'rvol', 'dma', 'and', 'or', 'not'])
 
 const ALERT = /^(?:please )?(?:(?:can you |could you )?(?:alert|notify|tell|warn|ping|remind|message|text|email|let) me(?: know)?|(?:set|create|make|add)(?: up)?(?: me)?(?: an?)?(?: price)? alert|alert)(?: (?:when|whenever|if|once|as soon as|each time|every time|for|on|that))?(?= |$)/i
-const TEST = /^(?:please )?(?:(?:back ?)?test(?: (?:a |the )?strategy)?:?(?: (?:that|to|of|for|on))? ?)?(?:(.*?) )?(buy(?:ing|s)?|(?:go(?:ing)? )?long(?![ -]term)|(?:sell(?:ing)? |go(?:ing)? )?short(?:ing)?(?! (?:interest|term|float|ratio|squeeze)))(?:(?: (?:it|when|whenever|if|on|at|after|a|an|the))+ |((?: (?!when|if|sell)\S+){1,8}?)? (?:(?:when|whenever|if) |(?=(?:rsi|macd|close|price|above|below|oversold|overbought)\b)))/i
+const TEST = /^(?:please )?(?:(?:back ?)?test(?: (?:a |the )?strategy)?:?(?: (?:that|to|of|for|on))? ?)?(?:(.*?) )?(buy(?:ing|s)?|(?:go(?:ing)? )?long(?![ -]term)|(?:sell(?:ing)? |go(?:ing)? )?short(?:ing)?(?! (?:interest|term|float|ratio|squeeze)))(?:(?: (?:it|when|whenever|if|on|at|after|a|an|the))+ |((?: (?!when|if|sell)\S+){1,8}?)? (?:(?:when|whenever|if|(?:on|at|after)(?: (?:an?|the))?) |(?=(?:rsi|macd|close|price|above|below|oversold|overbought)\b)))/i
 const SELL = /[,;]? ?(?:\b(?:and|then) )*\b(?:sell(?:ing|s)?|exit(?:ing|s)?|cover(?:ing)?|get out|clos(?:e|ing) (?:it|the trade|the position))(?: (?:it|when|if|on|at|after|the|a|an))* /i
 const SCREEN = new RegExp(`^(?:please )?(?:screen|scan)\\b|\\b(?:${WORDS}|etfs|gainers|losers|risers|fallers|large ?caps?)\\b|^(?:which|what)\\b`, 'i')
 const COMPARE = /^(?:please )?compare\b|\b(?:vs\.?|versus|against|compared (?:with|to))\b/i
@@ -372,12 +380,15 @@ const gain = (text: string, short: boolean) => text
   .replace(new RegExp(`(?:^|(?<= ))(?:it(?:'s| is| has)? )?(up|gains?|rises?|down|drops?|falls?|loses?)(?: by)? ${PCT}(?! (?:in|over|within|today|this|from|on)\\b)`, 'gi'), (_, w, n) => `${/^(?:up|g|r)/i.test(w) !== short ? 'target' : 'stop'} ${n}%`)
   .replace(new RegExp(`${PCT} (?:profit|gain)`, 'gi'), '$1% target').replace(new RegExp(`${PCT} loss`, 'gi'), '$1% stop').replace(/(%(?: (?:stop|target))?) or (?=(?:stop|target|\d))/gi, '$1 ')
 
+const MACD = /\b(?:an? )?macd cross(?:over|es|ing)?(?= ?(?:$|[,;]| (?:and|with|stop|target|or)\b))/gi, macd = (up: boolean) => `macd crosses ${up ? 'above' : 'below'} macd signal`
 /** "buy when ..., sell when ..." in either order. */
 function trade(text: string): Ask | null {
   const t = text.replace(/([<>]=?)/g, ' $1 ').replace(/ +/g, ' '), m = TEST.exec(t)
   if (!m) return null
-  const short = /short/i.test(m[2]), after = t.slice(m[0].length), before = m[1] ?? '', cut = SELL.exec(after), first = !cut && !short && /^(?:sell|exit)\b/i.test(before) ? SELL.exec(`${before} `) : null
-  const enter = exits(cut ? after.slice(0, cut.index) : after), leave = exits(gain(cut ? after.slice(cut.index + cut[0].length) : first ? before.slice(first[0].length).replace(/[,;]? ?(?:and|then)?$/, '') : '', short))
+  const short = /short/i.test(m[2]), after = t.slice(m[0].length), before = (m[1] ?? '').replace(/(?:^| )(?:go|going|sell|selling)$/i, ''), cut = SELL.exec(after), first = !cut && !short && /^(?:sell|exit)\b/i.test(before) ? SELL.exec(`${before} `) : null
+  // "Buy on a MACD cross, sell on a MACD cross": each side has its own direction.
+  const sided = (s: string, up: boolean) => s.replace(MACD, macd(up))
+  const enter = exits(sided(cut ? after.slice(0, cut.index) : after, !short)), leave = exits(gain(sided(cut ? after.slice(cut.index + cut[0].length) : first ? before.slice(first[0].length).replace(/[,;]? ?(?:and|then)?$/, '') : '', short), short))
   // What leaves may speak of what entered: "sell when it goes above 70".
   const x = new Reader(enter.text, 'test'), y = new Reader(leave.text, 'test', x), who = new Reader(first ? '' : [before, m[3]].filter(Boolean).join(' , '), 'chart'), rs = [who, x, y]
   if (!x.conds.length && !cut) return null
@@ -390,9 +401,13 @@ const screen = (r: Reader): Ask => ({ k: 'screen', src: r.src, conds: r.conds, a
 /** What a request asks for, or null if it is no request but, say, the name of a company. */
 export function ask(text: string): Ask | null {
   const t = text.trim().slice(0, 300).replace(/^(?:please )?(?:switch|change|go|move)(?: (?:it|this|the chart|this chart))?(?: (?:in)?to)?(?= (?:an? |the )?(?:daily|weekly|monthly|hourly|\d+ ?(?:m|mins?|minutes?|h|hours?|d|days?|w|weeks?))\b)/i, 'chart')
+    .replace(/\b(?:an? )?(?:(bullish|bearish) (?:macd cross(?:over|ing)?|cross(?:over|ing)? (?:of|in|on) (?:the )?macd)|macd (bullish|bearish) cross(?:over|ing)?|macd cross(?:es|ed|ing)? (up|down)(?:wards?)?(?! (?:through|above|below|past|to)\b))(?= |[,;.]|$)/gi, (_, a, b, c) => macd(/^(?:bull|up)/i.test(a ?? b ?? c)))
     // Companies whose tickers are common words.
+    .replace(/\bon semi(?:conductors?)?\b/gi, 'ON').replace(/(?<![$:])\bON\b/g, s => (/[a-z]/.test(text) ? `$${s}` : s))
     .replace(/\b(when|if) (now|all|be|a) (?=(?:goes|falls|rises|drops|is|crosses|closes|hits|reaches|breaks)\b)/i, (_, w, s) => `${w} ${s.toUpperCase()} `)
   if (t.length < 3 || !/[a-z]/i.test(t)) return null
+  // A whole sentence in capitals says nothing about which words are tickers.
+  if (!/[a-z]/.test(t) && /\b(?:WHEN|IF|ME|THE|ABOVE|BELOW|STOCKS|WITH|SHOW|BUY|SELL|CROSS|[A-Z]+ ON [A-Z]+)\b/.test(t)) return ask(t.replace(/\b[A-Z']+\b/g, w => w.toLowerCase()))
   const al = ALERT.exec(t), test = al ? null : trade(t)
   if (test) return test
   if (al) return alert(new Reader(t.slice(al[0].length), 'alert'))

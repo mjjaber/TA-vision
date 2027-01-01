@@ -59,6 +59,19 @@ describe('requests in words', () => {
     ['buy aapl when rsi is below 30 and sell when rsi is above 70', 'test · aapl · RSI 14 is below 30 · then · RSI 14 is above 70'], ['sell when rsi is above 70, buy when rsi is below 30', 'test · RSI 14 is below 30 · then · RSI 14 is above 70'],
     ['buy rsi<30 sell rsi>70', 'test · RSI 14 is below 30 · then · RSI 14 is above 70'], ['tesla: buy when rsi is below 30, sell when rsi is above 70', 'test · tesla · RSI 14 is below 30 · then · RSI 14 is above 70'],
   ]))
+  it('reads the usual ways to name a cross', () => all([
+    ['buy SPY on a golden cross and sell on a death cross', 'test · SPY · Golden cross · then · Death cross'], ['buy SPY at the golden cross', 'test · SPY · Golden cross · then'], ['go long SPY on a golden cross and exit on a death cross', 'test · SPY · Golden cross · then · Death cross'],
+    ['buy apple after a bullish macd cross and sell at a bearish macd cross', 'test · apple · MACD crosses above MACD Signal · then · MACD crosses below MACD Signal'], ['short TSLA on a macd cross, cover on a macd cross', 'test · TSLA · short · MACD crosses below MACD Signal · then · MACD crosses above MACD Signal'],
+    ['stocks with macd crossing up', 'screen · MACD crosses above MACD Signal'], ['buy AAPL when macd crosses above zero', 'test · AAPL · MACD crosses above 0 · then'], ['alert me on a bearish macd crossover on TSLA', 'alert · TSLA · MACD crosses below MACD Signal'], ['buy Apple on Monday', 'search'],
+  ]))
+  it('repeats the line of the first half when the second only says below', () => all([
+    ['buy AAPL when it is above the 200 day average, sell when it is below', 'test · 1D · AAPL · Close is above SMA 200 · then · Close is below SMA 200'], ['buy when rsi crosses above 30, sell when it falls back below', 'test · RSI 14 crosses above 30 · then · RSI 14 crosses below 30'],
+    ['buy when rsi is above 50, sell when price falls below', 'test · RSI 14 is above 50 · then · ?falls below'],
+  ]))
+  it('takes capitals and dollar signs as people use them', () => all([
+    ['alert me when $AAPL falls below 50', 'alert · AAPL · Close crosses below 50'], ['$NVDA vs $AMD', 'compare · NVDA|AMD'], ['buy ON when rsi is below 30', 'test · ON · RSI 14 is below 30 · then'], ['BUY SPY WHEN GOLDEN CROSS, SELL WHEN DEATH CROSS', 'test · spy · Golden cross · then · Death cross'],
+    ['RSI ON AAPL', 'chart · aapl · Relative Strength Index'], ['STOCKS WITH VOLUME ABOVE 5M', 'screen · Volume is above 5 million'], ['AAPL MSFT NVDA', 'search'],
+  ]))
   it('takes a gain or a loss in percent as one since the purchase', () => all([
     ['buy when rsi below 30, sell when up 10% or down 5%', 'test · RSI 14 is below 30 · then · stop 5 · target 10'], ['buy when rsi below 30, trailing stop 5%', 'test · RSI 14 is below 30 · then · trail 5'],
     ['short when rsi above 70, cover when down 10%', 'test · short · RSI 14 is above 70 · then · target 10'], ['buy when price drops 5% in a day, sell when it rises 5%', 'test · 1D · Change over 1 bar is below -5% · then · target 5'],

@@ -632,7 +632,7 @@ export function analyze(bars: Bar[], fmt: (p: number) => string): Analysis | nul
   const sw = strength > 40 ? 'very strong' : strength > 25 ? 'strong' : strength > 18 ? 'moderate' : 'weak'
   const trendText = trend === 0 ? 'No clear trend' : `${sw[0].toUpperCase() + sw.slice(1)} ${trend === 1 ? 'uptrend' : 'downtrend'}`
   notes.push({ bias: trend, text: `${trendText}. ADX ${strength.toFixed(0)}, ${plus[i] > minus[i] ? 'buyers' : 'sellers'} in control of directional movement.` })
-  if (lastBreak && i - lastBreak.i <= 30) notes.push({ bias: lastBreak.dir, text: `${lastBreak.type === 'BOS' ? 'Break of structure' : 'Change of character'} ${lastBreak.dir === 1 ? 'up' : 'down'} through ${fmt(lastBreak.p)}, ${i - lastBreak.i || 'this'} bar${i - lastBreak.i === 1 ? '' : 's'}${i - lastBreak.i ? ' ago' : ''}.` })
+  if (lastBreak && i - lastBreak.i <= 30) notes.push({ bias: lastBreak.dir, text: `${lastBreak.type === 'BOS' ? 'Break of structure' : 'Change of character'} ${lastBreak.dir === 1 ? 'up' : 'down'} through ${fmt(lastBreak.p)}, ${i === lastBreak.i ? 'this bar' : `${i - lastBreak.i} bar${i - lastBreak.i === 1 ? '' : 's'} ago`}.` })
   if (rsi[i] > 70) notes.push({ bias: -1, text: `RSI ${rsi[i].toFixed(0)} is overbought.` })
   else if (rsi[i] < 30) notes.push({ bias: 1, text: `RSI ${rsi[i].toFixed(0)} is oversold.` })
   for (const p of livePats.slice(-2)) {

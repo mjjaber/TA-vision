@@ -21,7 +21,7 @@ function study(c: Cell, inds: Study[]): Cell['inds'] {
   return out
 }
 
-const size = (k: string) => `On ${{ '1D': 'daily', '1W': 'weekly', '1M': 'monthly', '1h': 'hourly' }[k] ?? iv(k).label} bars`
+const size = (k: string) => `On ${{ '1D': 'daily', '1W': 'weekly', '1M': 'monthly', '1h': 'hourly' }[k] ?? iv(k).label.replace(/^(\d+) (\w+?)s?$/, '$1-$2')} bars`
 
 /** The symbol a name stands for, and whether that is only a guess. */
 async function find(said: string, src: string): Promise<{ said: string; id?: string; guess?: string; why?: string }[]> {
