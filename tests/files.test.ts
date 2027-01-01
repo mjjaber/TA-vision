@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -10,6 +10,7 @@ import { restore } from '../src/state/store'
 import symbols from '../tools/symbols.json'
 import type { Bar } from '../src/engine/types'
 import { collect, join2, type Options } from '../tools/collect'
+import { publishing } from '../tools/publishing'
 
 const DAY = 864e5, H = 36e5, T = Date.UTC(2026, 11, 31, 20, 20)
 const mk = (t: number, c: number, v = 100): Bar => ({ t, o: c, h: c + 1, l: c - 1, c, v })
@@ -34,16 +35,18 @@ describe('price files', () => {
 
 /** A small Yahoo: two companies, a fund, and a switch for everything that can go wrong. */
 function yahoo() {
-  const w = { now: T, split: 1, down: new Set<string>(), status: 200, asked: [] as string[], more: [] as string[] }
+  const w = { now: T, split: 1, down: new Set<string>(), status: 200, asked: [] as string[], more: [] as string[], lists: true, capless: new Set<string>(), hollow: new Set<string>(), wait: 0 }
   const price = (t: number) => Math.round((100 + 10 * Math.sin(t / (30 * DAY))) * 100) / 100 / w.split
   const get = async (path: string) => {
     w.asked.push(path)
+    if (w.wait) await new Promise(r => setTimeout(r, w.wait))
     const u = new URL(path, 'http://x'), q = u.searchParams, ok = (o: unknown) => ({ status: 200, body: JSON.stringify(o) })
     if (w.status !== 200) return { status: w.status, body: '{}' }
-    if (path.includes('/screener/')) return ok({ finance: { result: [{ quotes: q.get('scrIds') === 'ms_technology' ? ['AAA', 'BBB', ...w.more].map((symbol, k) => ({ symbol, quoteType: 'EQUITY', marketCap: 1000 - k })) : [] }] } })
+    if (path.includes('/screener/')) return ok({ finance: { result: [{ quotes: w.lists && q.get('scrIds') === 'ms_technology' ? ['AAA', 'BBB', ...w.more].map((symbol, k) => ({ symbol, quoteType: 'EQUITY', marketCap: w.capless.has(symbol) ? undefined : 1000 - k })) : [] }] } })
     if (path.includes('/spark')) return ok({ spark: { result: q.get('symbols')!.split(',').filter(s => !w.down.has(s)).map(symbol => ({ symbol, response: [{ meta: { symbol, instrumentType: symbol === 'SPY' ? 'ETF' : 'EQUITY', regularMarketPrice: price(w.now), regularMarketChangePercent: 1.5, regularMarketTime: w.now / 1000, longName: `${symbol} Inc.` } }] })) } })
     const sym = decodeURIComponent(u.pathname.split('/').pop()!), ms = { '5m': 3e5, '60m': H, '1d': DAY }[q.get('interval')!]!, a = Math.max(+q.get('period1')! * 1000, w.now - (ms === DAY ? 1500 : 20) * DAY), ts: number[] = []
     if (w.down.has(sym + q.get('interval'))) return { status: 502, body: '{}' }
+    if (w.hollow.has(sym)) return ok({ chart: { result: [{ meta: { instrumentType: 'EQUITY' }, indicators: { quote: [{}] } }] } })
     for (let t = Math.ceil(a / ms) * ms; t <= Math.min(w.now, +q.get('period2')! * 1000); t += ms) ts.push(t)
     const c = ts.map(price)
     return ok({ chart: { result: [{ meta: { instrumentType: 'EQUITY', gmtoffset: 0, priceHint: 2, regularMarketTime: w.now / 1000 }, timestamp: ts.map(t => t / 1000), indicators: { quote: [{ open: c, high: c.map(x => x + 1), low: c.map(x => x - 1), close: c, volume: c.map(() => 10) }] } }] } })
@@ -95,6 +98,38 @@ describe('collecting', () => {
     expect(readdirSync(join(out, 'd')).sort()).toEqual(['AAA.bin', 'BBB.bin', 'SPY.bin'])
   })
 
+  it('loses nothing when a list comes back empty or a company is missing for a moment', async () => {
+    const y = yahoo(); await go(y); y.w.now += H; y.w.lists = false
+    expect(await go(y)).toMatchObject({ updated: 3, symbols: 3 }); expect(index().rows.map(r => [r.s, r.c, r.m])).toEqual([['AAA', 'Technology', 1000], ['BBB', 'Technology', 999], ['SPY', undefined, undefined]])
+    y.w.lists = true; y.w.capless.add('BBB')
+    for (let d = 0; d < 2; d++) { y.w.now += DAY; expect(await go(y)).toMatchObject({ symbols: 3 }) }
+    // It is back in the list, and then it is gone for good.
+    y.w.capless.clear(); y.w.now += DAY; await go(y); expect(index().rows[1].u).toBeUndefined(); y.w.capless.add('BBB'); y.w.now += 2 * DAY; await go(y); expect(index().rows).toHaveLength(3); y.w.now += 4 * DAY; await go(y); expect(index().rows.map(r => r.s)).toEqual(['AAA', 'SPY'])
+  })
+  it('does not take preferred shares for companies', async () => { const y = yahoo(); y.w.more = ['WFC-PC', 'PBR-A']; await go(y, { largest: 9 }); expect(index().rows.map(r => r.s)).toEqual(['AAA', 'BBB', 'PBR-A', 'SPY']) })
+  it('does not put a new price above an old chart', async () => {
+    const y = yahoo(); await go(y); const was = index().rows[0]; y.w.now += H; y.w.hollow.add('AAA'); expect(await go(y)).toMatchObject({ updated: 2, failed: ['AAA'] }); expect(index().rows[0]).toEqual(was)
+  })
+  it('measures the change of the day by the closing prices of the chart', async () => {
+    const y = yahoo(); await go(y); const d = file('AAA', '1D'), r = index().rows[0]; expect(r.g).toBeCloseTo((r.p / d.at(-2)!.c - 1) * 100, 2); expect(r.g).not.toBe(1.5)
+  })
+  it('collects everything anew when prices are read in another way', async () => {
+    const y = yahoo(); await go(y); const x = index(); for (const r of x.rows) delete r.e; writeFileSync(join(out, 'index.json'), JSON.stringify(x)); y.w.asked.length = 0
+    expect(await go(y)).toMatchObject({ updated: 3 }); expect(y.w.asked.filter(p => p.includes('interval=1d&period1=0')).length).toBe(3); expect(await go(y)).toMatchObject({ updated: 0 })
+  })
+  it('stops in time and keeps what has arrived', async () => {
+    const y = yahoo(); await go(y); y.w.now += H; y.w.wait = 20
+    expect(await go(y, { limit: 1 })).toMatchObject({ updated: 0, symbols: 3 }); expect(index().rows).toHaveLength(3)
+    const z = yahoo(); z.w.status = 502; z.w.more = Array.from({ length: 40 }, (_, k) => `M${k}`); await go(z, { largest: 50 }); expect(z.w.asked.length).toBeLessThan(40)
+  })
+  it('publishes what is newer than the site, and never a part of it', () => {
+    const live = (at: number, n: number) => ({ at, rows: Array(n) }), got = (symbols: number, at: number, changed = true) => ({ symbols, at, changed })
+    expect(publishing(got(559, 20), live(10, 559), 559)).toEqual({ enough: true, newer: true }); expect(publishing(got(559, 20, false), live(20, 559), 559)).toEqual({ enough: true, newer: false })
+    // Collected, but the last upload failed. Then a collection that broke off, and a shorter list on purpose.
+    expect(publishing(got(559, 20, false), live(10, 559), 559).newer).toBe(true); expect(publishing(got(28, 20), live(10, 559), 559).enough).toBe(false); expect(publishing(got(259, 20), live(10, 559), 259).enough).toBe(true)
+    expect(publishing(got(28, 20), null, 559).enough).toBe(true); expect(publishing(got(28, 20), undefined, 559).enough).toBe(false); expect(publishing(got(559, 20, false), undefined, 559).newer).toBe(false)
+  })
+
   const serve = () => vi.fn(async (u: string) => { const p = new URL(u).pathname.slice(1); try { return new Response(readFileSync(join(out, p))) } catch { return new Response('<html>', { status: 404 }) } })
   it('gives the site charts, quotes, lists and search without any server', async () => {
     const y = yahoo(); await go(y); setHourly(true); setFiles('http://site.test/'); const f = serve(); vi.stubGlobal('fetch', f)
@@ -102,7 +137,7 @@ describe('collecting', () => {
     expect(await yahooProvider.history('AAA', iv('1D'), { limit: 500 })).toEqual(file('AAA', '1D').slice(-500)); expect(f).toHaveBeenCalledTimes(2)
     const all = [...file('AAA', 'old'), ...file('AAA', '1D')], a = await yahooProvider.history('AAA', iv('1D'), { limit: 1000 }), b = await yahooProvider.history('AAA', iv('1D'), { limit: 1000, end: a[0].t })
     expect([...b, ...a]).toEqual(all); expect(await yahooProvider.history('AAA', iv('1D'), { limit: 1000, end: all[0].t })).toEqual([])
-    expect(await yahooProvider.quotes(['AAA', 'NOPE'])).toMatchObject([{ symbol: 'STOCK:AAA', chg: 1.5, name: 'AAA Inc.', t: T }]); expect(asOf('STOCK:AAA / STOCK:SPY')).toBe(T)
+    expect(await yahooProvider.quotes(['AAA', 'NOPE'])).toMatchObject([{ symbol: 'STOCK:AAA', chg: index().rows[0].g, name: 'AAA Inc.', t: T }]); expect(asOf('STOCK:AAA / STOCK:SPY')).toBe(T)
     await expect(yahooProvider.history('NOPE', iv('1D'), { limit: 5 })).rejects.toThrow('not one of the 3')
     expect((await yahooProvider.search('bb')).map(r => r.id)).toEqual(['STOCK:BBB']); expect((await yahooProvider.search('inc'))).toHaveLength(3)
     expect((await marketMap(50)).map(r => r.symbol)).toEqual(['STOCK:AAA', 'STOCK:BBB']); expect(await marketList('ms_energy', 5)).toEqual([]); expect((await marketList('ms_technology', 1))[0].symbol).toBe('STOCK:AAA')
@@ -117,6 +152,23 @@ describe('collecting', () => {
     y.w.now += H; vi.useRealTimers(); await go(y); vi.useFakeTimers({ now: T + 21 * 6e4 }); stop()
     const s2 = collected.stream('AAA', iv('5m'), h.at(-1)!.t, b => got.push(b), () => {}, () => true); await vi.advanceTimersByTimeAsync(12 * 6e4); s2()
     expect(got.map(b => b.t)).toEqual(Array.from({ length: 13 }, (_, k) => h.at(-1)!.t + k * 3e5))
+  })
+  it('loads an open chart again after a share split, and only then', async () => {
+    const y = yahoo(), was = mkdtempSync(join(tmpdir(), 'before-')); await go(y); cpSync(out, was, { recursive: true }); y.w.now += H
+    for (const split of [1, 4]) {
+      y.w.split = split; await go(y)
+      let from = was; setHourly(true); setFiles('http://site.test/'); vi.stubGlobal('fetch', vi.fn(async (u: string) => new Response(readFileSync(join(from, new URL(u).pathname.slice(1)))))); vi.useFakeTimers({ now: T })
+      const h = await collected.history('AAA', iv('1h'), { limit: 300 }), got: Bar[] = [], redo = vi.fn(), stop = collected.stream('AAA', iv('1h'), h.at(-1)!.t, b => got.push(b), () => {}, () => true, redo)
+      await vi.advanceTimersByTimeAsync(11 * 6e4); expect(got).toEqual([]); from = out; await vi.advanceTimersByTimeAsync(11 * 6e4); stop(); vi.useRealTimers()
+      if (split === 1) { expect(redo).not.toHaveBeenCalled(); expect(got.length).toBeGreaterThan(1); y.w.now += H } else { expect(redo).toHaveBeenCalled(); expect(got).toEqual([]) }
+    }
+    rmSync(was, { recursive: true })
+  })
+  it('asks again when the host still sends the file before', async () => {
+    const y = yahoo(); await go(y); const before = readFileSync(join(out, fileOf('AAA', '5m'))), n = unpack(new Uint8Array(before)).length; y.w.now += H; await go(y)
+    setHourly(true); setFiles('http://site.test/'); let old = true; const f = vi.fn(async (u: string) => { const p = new URL(u).pathname.slice(1); return new Response(old && p === 'm/AAA.bin' ? before : readFileSync(join(out, p))) }); vi.stubGlobal('fetch', f)
+    expect(await collected.history('AAA', iv('5m'), { limit: 9000 })).toHaveLength(n); old = false; expect(await collected.history('AAA', iv('5m'), { limit: 9000 })).toHaveLength(n + 12); expect(f.mock.lastCall![1 as never]).toMatchObject({ cache: 'reload' })
+    const k = f.mock.calls.length; await collected.history('AAA', iv('5m'), { limit: 9000 }); expect(f).toHaveBeenCalledTimes(k)
   })
   it('says so when nothing has been collected yet', async () => {
     setHourly(true); setFiles('http://site.test/'); vi.stubGlobal('fetch', serve())

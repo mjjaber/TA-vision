@@ -10,7 +10,7 @@ import { FeedError, jitter, loop, type Provider, type Quote, type SymbolInfo, ty
 /* ------------------------------------------------------------ format */
 
 /** One line of data/index.json. Times are in milliseconds. */
-export interface Row { s: string; n: string; /** Stock, Fund or Index */ k: string; /** sector */ c?: string; /** market value */ m?: number; p: number; /** percent since the previous close */ g: number; v?: number; h?: number; l?: number; /** last trade */ t: number; /** the session is over, so the newest bar is final */ z?: 1; /** history last collected in full */ f: number }
+export interface Row { s: string; n: string; /** Stock, Fund or Index */ k: string; /** sector */ c?: string; /** market value */ m?: number; p: number; /** percent since the previous close */ g: number; v?: number; h?: number; l?: number; /** last trade */ t: number; /** the session is over, so the newest bar is final */ z?: 1; /** history last collected in full */ f: number; /** these files were written at this time */ w?: number; /** edition of the format and of the way prices are read */ e?: number; /** last seen in the list of its sector, if it is missing there now */ u?: number }
 export interface Index { at: number; rows: Row[] }
 /** Which file holds which bars. Long daily histories are split, because most charts only need the recent part. */
 export const FILES = { '5m': 'm', '1h': 'h', '1D': 'd', old: 'y' } as const
@@ -19,8 +19,8 @@ export const RECENT = 800
 export const fileOf = (sym: string, part: Part) => `${FILES[part]}/${sym.replace(/[^A-Z0-9.-]/g, c => `_${c.charCodeAt(0).toString(16)}`)}.bin`
 
 const decimals = (bars: Bar[]) => { let d = 0; for (const b of bars) for (const x of [b.o, b.h, b.l, b.c]) while (d < 8 && Math.abs(x * 10 ** d - Math.round(x * 10 ** d)) > 1e-4) d++; return d }
-/** Bars as whole numbers, each stored as its difference from the one before, then compressed. */
-export function pack(bars: Bar[]): Uint8Array {
+/** Bars as whole numbers, each stored as its difference from the one before, then compressed. `w` is the time of writing. */
+export function pack(bars: Bar[], w?: number): Uint8Array {
   const d = decimals(bars), k = 10 ** d, t: number[] = [], o: number[] = [], h: number[] = [], l: number[] = [], c: number[] = [], v: number[] = []
   let pt = 0, pc = 0
   for (const b of bars) {
@@ -28,12 +28,14 @@ export function pack(bars: Bar[]): Uint8Array {
     t.push(s - pt); o.push(O - pc); c.push(C - O); h.push(Math.round(b.h * k) - Math.max(O, C)); l.push(Math.min(O, C) - Math.round(b.l * k)); v.push(Math.round(b.v))
     pt = s; pc = C
   }
-  return deflateSync(strToU8(JSON.stringify({ d, t, o, h, l, c, v })), { level: 9 })
+  return deflateSync(strToU8(JSON.stringify({ d, t, o, h, l, c, v, w })), { level: 9 })
 }
-export function unpack(data: Uint8Array): Bar[] {
-  const x = JSON.parse(strFromU8(inflateSync(data))) as Record<'t' | 'o' | 'h' | 'l' | 'c' | 'v', number[]> & { d: number }, k = 10 ** x.d
+export const unpack = (data: Uint8Array): Bar[] => open(data).bars
+function open(data: Uint8Array): { bars: Bar[]; w?: number } {
+  const x = JSON.parse(strFromU8(inflateSync(data))) as Record<'t' | 'o' | 'h' | 'l' | 'c' | 'v', number[]> & { d: number; w?: number }, k = 10 ** x.d
   let s = 0, pc = 0
-  return x.t.map((dt, i) => { s += dt; const O = pc + x.o[i], C = O + x.c[i]; pc = C; return { t: s * 1000, o: O / k, h: (Math.max(O, C) + x.h[i]) / k, l: (Math.min(O, C) - x.l[i]) / k, c: C / k, v: x.v[i] } })
+  const bars = x.t.map((dt, i) => { s += dt; const O = pc + x.o[i], C = O + x.c[i]; pc = C; return { t: s * 1000, o: O / k, h: (Math.max(O, C) + x.h[i]) / k, l: (Math.min(O, C) - x.l[i]) / k, c: C / k, v: x.v[i] } })
+  return { bars, w: x.w }
 }
 
 /* ------------------------------------------------------------ reading */
@@ -41,8 +43,11 @@ export function unpack(data: Uint8Array): Bar[] {
 const REFRESH = 5 * 6e4
 let base = ''
 /** Where the files are. Empty means the folder of this page. */
-export const setFiles = (u: string) => { base = u; got = null; asking = null; study = null; kept.clear() }
+export const setFiles = (u: string) => { base = u; got = null; asking = null; study = null; kept.clear(); late.clear() }
 const at = (f: string) => base + (base ? '' : new URL('data/', location.href).href) + f
+
+/** An answer that says no is not a problem of the visitor's connection. */
+const failed = (what: string, e: unknown) => new FeedError(/^HTTP /.test((e as Error)?.message) ? `${what} did not load (${(e as Error).message}). Please try again in a few minutes.` : `${what} did not load. Check your internet connection, then try again.`)
 
 interface Got { index: Index; by: Map<string, Row>; when: number }
 let got: Got | null = null, asking: Promise<Got> | null = null
@@ -58,7 +63,7 @@ async function index(): Promise<Got> {
       return (got = { index: x, by: new Map(x.rows.map(q => [q.s, q])), when: Date.now() })
     } catch (e) {
       if (got) return got
-      throw e instanceof FeedError ? e : new FeedError('The prices of this site did not load. Check your internet connection, then try again.')
+      throw e instanceof FeedError ? e : failed('The prices of this site', e)
     } finally { asking = null }
   })()
   return asking
@@ -68,20 +73,29 @@ async function row(sym: string) {
   if (!q) throw new FeedError(`${sym} is not one of the ${x.by.size} stocks, funds and indices that this site collects.`, 'symbol')
   return q
 }
-const kept = new Map<string, Promise<Bar[]>>()
-/** One file of bars. The address changes with the last trade, so an old copy is never mistaken for a new one. */
-function bars(q: Row, part: Part): Promise<Bar[]> {
-  const u = `${at(fileOf(q.s, part))}?t=${Math.round(q.t / 1000)}`, hit = kept.get(u)
+interface File { bars: Bar[]; /** older than the list says. It is asked for again at the next round. */ late: boolean }
+const kept = new Map<string, Promise<File>>(), late = new Set<string>(), stamp = (q: Row) => q.w ?? q.t
+/**
+ * One file of bars. Its address changes each time it is written. Pages ignores that part of the address, so for a moment it
+ * can still send the file before: that one is used, but not remembered as the new one.
+ */
+function file(q: Row, part: Part): Promise<File> {
+  const u = `${at(fileOf(q.s, part))}?t=${Math.round(stamp(q) / 1000)}`, hit = kept.get(u)
   if (hit) return hit
-  const p = fetch(u, { signal: AbortSignal.timeout(20000) }).then(async r => {
-    if (r.status === 404) return []
+  const p = fetch(u, { signal: AbortSignal.timeout(20000), ...(late.has(u) ? { cache: 'reload' as const } : {}) }).then(async (r): Promise<File> => {
+    if (r.status === 404) return { bars: [], late: false }
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
-    return unpack(new Uint8Array(await r.arrayBuffer()))
-  }).catch(e => { kept.delete(u); throw e instanceof FeedError ? e : new FeedError('This chart did not load. Check your internet connection, then try again.') })
+    const x = open(new Uint8Array(await r.arrayBuffer())), old = !!q.w && (x.w ?? 0) < q.w
+    if (old) { late.add(u); kept.delete(u) } else late.delete(u)
+    return { bars: x.bars, late: old }
+  }).catch(e => { kept.delete(u); throw e instanceof FeedError ? e : failed('This chart', e) })
   kept.set(u, p)
   if (kept.size > 40) kept.delete(kept.keys().next().value!)
   return p
 }
+const bars = async (q: Row, part: Part) => (await file(q, part)).bars
+/** Has the past changed, as after a share split? Small corrections do not count. */
+const moved = (was: Bar[], now: Bar[]) => { const by = new Map(now.slice(-400).map(b => [b.t, b.c])); return was.slice(-20, -1).some(b => { const c = by.get(b.t); return c !== undefined && Math.abs(c / b.c - 1) > 0.02 }) }
 let study: { u: string; p: Promise<Market> } | null = null
 /** "The Coca-Cola Company" and "coca cola" are the same to someone who searches. */
 const plain = (s: string) => s.toUpperCase().replace(/['’.]/g, '').replace(/[^A-Z0-9&]+/g, ' ').trim().replace(/^THE /, '')
@@ -100,13 +114,19 @@ export const collected: Omit<Provider, 'id' | 'name'> & { list(id: string, n: nu
     if (i.key !== '1D' || now.length >= limit) return now.slice(-limit)
     return [...(await bars(q, 'old')).filter(b => b.t < Math.min(end, now[0]?.t ?? end)), ...now].slice(-limit)
   },
-  stream(sym, i, from, cb, st, keep) {
+  stream(sym, i, from, cb, st, keep, redo) {
     st(true)
-    let seen = from, t = got?.by.get(sym)?.t ?? 0
+    const part = i.key as Part, first = got?.by.get(sym)
+    let seen = from, t = first ? stamp(first) : 0, was = first && kept.has(`${at(fileOf(sym, part))}?t=${Math.round(t / 1000)}`) ? file(first, part) : null
     return loop(async () => {
       try {
         const q = await row(sym)
-        if (q.t > t) { for (const b of await bars(q, i.key as Part)) if (b.t >= seen) { cb(b); seen = b.t } t = q.t }
+        if (stamp(q) > t) {
+          const x = await file(q, part), old = await was?.catch(() => null)
+          if (redo && old && moved(old.bars, x.bars)) { redo(); return jitter(REFRESH) }
+          for (const b of x.bars) if (b.t >= seen) { cb(b); seen = b.t }
+          if (!x.late) { t = stamp(q); was = Promise.resolve(x) }
+        }
         st(true)
       } catch { st(false) }
       return jitter(REFRESH)
@@ -136,8 +156,11 @@ export const collected: Omit<Provider, 'id' | 'name'> & { list(id: string, n: nu
   async everything() { return (await index()).index.rows.map(quote) },
   async market() {
     const { index: x } = await index(), u = `${at('market.json')}?t=${x.at}`
-    if (study?.u !== u) { const p = fetch(u, { signal: AbortSignal.timeout(20000) }).then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() as Promise<Market> }); study = { u, p }; p.catch(() => { if (study?.p === p) study = null }) }
-    return study.p.catch(() => { throw new FeedError('The market study did not load. Check your internet connection, then try again.') })
+    if (study?.u !== u) { const p = fetch(u, { signal: AbortSignal.timeout(20000), ...(late.has(u) ? { cache: 'reload' as const } : {}) }).then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() as Promise<Market> }); study = { u, p }; const drop = () => { if (study?.p === p) study = null }; p.then(m => { if (m.at < x.at) { late.add(u); drop() } }, drop) }
+    const m = await study.p.catch(e => { throw failed('The market study', e) })
+    // The page is newer than the published study, which the next collection replaces.
+    if (m.v !== 2) { study = null; throw new FeedError('The market study is being updated. Please look again in a few minutes.') }
+    return m
   },
   async map(n) { return (await index()).index.rows.filter(r => r.m && r.c).sort((a, b) => b.m! - a.m!).slice(0, n).map(quote) },
 }

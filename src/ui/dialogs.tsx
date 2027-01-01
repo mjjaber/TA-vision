@@ -151,7 +151,7 @@ function IndSettings({ uid: u }: { uid: string }) {
     <Seg label="Section" value={tab} onChange={setTab} options={[{ v: 'inputs', label: 'Inputs' }, { v: 'style', label: 'Style' }]} />
     {tab === 'inputs' ? <>
       <ParamFields defs={d.params} sources={sources} value={{ ...defaults(d), ...i.params }} onChange={params => S.ind(u, { params })} />
-      {!d.viewDependent && <div className="params">
+      {!d.viewDependent && !d.own && <div className="params">
         <Field label="Timeframe"><select className="in" value={i.tf ?? ''} onChange={e => S.ind(u, { tf: e.target.value || undefined })}><option value="">Same as chart</option>{higher.map(k => <option key={k} value={k}>{iv(k).label}</option>)}</select></Field>
         {i.tf && <Toggle on={i.wait ?? true} onChange={wait => S.ind(u, { wait })} hint="Off shows the unfinished bar, so past values can look better than they were.">Wait for the higher bar to close</Toggle>}
       </div>}

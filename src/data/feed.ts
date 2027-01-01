@@ -162,7 +162,7 @@ export class Series {
       this.tries = 0
       this.epoch++
       this.emit('history')
-      this.stop = p.stream(this.sym, this.base, raw[raw.length - 1].t, b => this.tick(b), live => this.setLive(live), () => this.awake > 0)
+      this.stop = p.stream(this.sym, this.base, raw[raw.length - 1].t, b => this.tick(b), live => this.setLive(live), () => this.awake > 0, () => { if (!this.dropped) this.retry() })
     } catch (e) { if (!this.dropped) this.fail(e) }
   }
   private setLive(live: boolean) {
@@ -276,6 +276,9 @@ export async function fetchBars(symbol: string, interval: string, limit: number)
   const raw = await p.history(ticker(symbol), b, { limit: Math.min(1000, Math.ceil((limit * i.ms) / b.ms)) })
   return (b.key === i.key ? raw : aggregate(raw, i, p.session)).slice(-limit)
 }
+
+/** Every daily bar there is, apart from the charts, which only hold the recent ones. */
+export const allDays = (symbol: string): Promise<Bar[]> => { const p = isFormula(symbol) ? null : providerOf(symbol); return p ? p.history(ticker(symbol), iv('1D'), { limit: 1e5 }) : Promise.reject(new FeedError(`No data for ${symbol}`, 'symbol')) }
 
 /* ------------------------------------------------------------ quotes */
 

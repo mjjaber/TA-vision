@@ -203,7 +203,7 @@ export function chartPatterns(h: Arr, l: Arr, c: Arr, opt: { sens?: number; look
   const push = (name: string, seq: Pivot[], lines: ChartPattern['lines'], opts: Resolve[], bias: Dir, wait?: number) => {
     const e = seq[seq.length - 1]
     const span = e.i - seq[0].i
-    const r = resolve(c, h, l, Math.max(e.i + 1, e.conf === n - 1 ? e.i + 1 : e.conf), wait ?? Math.max(20, span), opts)
+    const r = resolve(c, h, l, Math.max(e.i + 1, !all && e.conf === n - 1 ? e.i + 1 : e.conf), wait ?? Math.max(20, span), opts)
     if (!r && e.i + 1 < n) return
     const o = r?.o ?? opts[0]
     out.push({

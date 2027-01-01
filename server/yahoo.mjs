@@ -60,12 +60,14 @@ export function shared(max = 500) {
   }
 }
 
+/** The host to ask first. One that does not answer at all goes to the back, so that not every question waits for it. */
+let front = 0
 /** Ask Yahoo, trying again on the second host if the first one fails. Returns { status, body }, and `brief` for an answer not worth keeping. */
 export async function ask(url, fetcher = fetch) {
   let last = { status: 502, body: JSON.stringify({ error: 'Yahoo Finance did not answer' }) }, none = null
-  for (const h of HOSTS) {
+  for (const k of [front, 1 - front]) {
     try {
-      const r = await fetcher(h + url, { headers: { 'user-agent': 'Mozilla/5.0', accept: 'application/json' }, signal: AbortSignal.timeout(10000) })
+      const r = await fetcher(HOSTS[k] + url, { headers: { 'user-agent': 'Mozilla/5.0', accept: 'application/json' }, signal: AbortSignal.timeout(10000) })
       const body = await r.text()
       // Yahoo sometimes wraps a passing fault in a normal answer.
       if (r.ok) { 
@@ -78,7 +80,7 @@ export async function ask(url, fetcher = fetch) {
       try { const j = JSON.parse(body); msg = j?.chart?.error?.description ?? '' } catch { /* not JSON */ }
       last = { status: r.status === 404 || r.status === 400 || r.status === 422 ? 404 : r.status === 429 ? 429 : 502, body: JSON.stringify({ error: msg || (r.status === 429 ? 'Yahoo Finance is limiting requests' : r.status === 404 ? 'Yahoo Finance does not list this symbol' : 'Yahoo Finance did not answer') }) }
       if (last.status === 404) return last
-    } catch { /* try the next host */ }
+    } catch { if (k === front) front = 1 - k }
   }
   return none ?? last
 }

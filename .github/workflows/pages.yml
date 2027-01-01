@@ -26,19 +26,22 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - run: npm ci
-      - if: github.event_name != 'schedule'
-        run: npm test
+      # Also on a schedule, because that takes the newest commit, even one whose own run has failed.
+      - run: npm test
       # What earlier runs collected. Each run only adds the newest prices to it.
       - uses: actions/cache/restore@v4
         with: { path: prices, key: 'prices-${{ github.run_id }}-${{ github.run_attempt }}', restore-keys: prices- }
       - id: prices
-        run: npm run prices
+        run: npm run prices -- --live "https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/"
       - if: steps.prices.outputs.changed == 'true'
         uses: actions/cache/save@v4
         with: { path: prices, key: 'prices-${{ github.run_id }}-${{ github.run_attempt }}' }
+      # New code must not replace a full site with a part of it. Scheduled runs skip that quietly and try again later.
+      - if: github.event_name != 'schedule' && steps.prices.outputs.enough != 'true'
+        run: echo '::error::Too few prices were collected to publish. Run this again later.' && exit 1
       # A scheduled run without new prices, such as on a holiday, has nothing to publish.
       - id: go
-        if: github.event_name != 'schedule' || steps.prices.outputs.changed == 'true'
+        if: github.event_name != 'schedule' || (steps.prices.outputs.newer == 'true' && steps.prices.outputs.enough == 'true')
         run: |
           npm run build
           if [ -d prices ]; then cp -r prices dist/data; fi

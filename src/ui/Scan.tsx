@@ -53,12 +53,16 @@ const COLS: { k: Key; t: string; tip?: string; r: (r: ScanRow) => React.ReactNod
 ]
 /** Only the collected prices cover enough companies to rank them. */
 const ranked = (src: string) => !DEMO && hourly() && src !== 'SIM'
+type State = { done: number; total: number; fail: number; err?: FeedError; why?: string; at?: number }
+/** The last complete scan, so that coming back from a chart shows it at once. */
+let last: { cfg: string; key: string; rows: ScanRow[]; st: State } | null = null
 export function Screener() {
   const { src, n, i, conds, also, pre, sort } = useStore(s => s.screen), put = (p: Partial<Screen>) => useStore.setState(s => ({ screen: { ...s.screen, ...p } }))
   const setSrc = (src: string) => put({ src }), setN = (n: number) => put({ n }), setI = (i: string) => put({ i }), setConds = (conds: Cond[]) => put({ conds }), setPre = (pre: number) => put({ pre }), setSort = (sort: Screen['sort']) => put({ sort })
   const [auto, setAuto] = useState(0), [q, setQ] = useState('')
-  const [rows, setRows] = useState<ScanRow[]>([]), [st, setSt] = useState<{ done: number; total: number; fail: number; err?: FeedError; why?: string; at?: number } | null>(null), run = useRef(0)
-  const newest = useRef(''), working = useRef(false)
+  const ck = JSON.stringify(conds), cfg = `${src}|${n}|${i}|${ck}`, old = last?.cfg === cfg ? last : null
+  const [rows, setRows] = useState<ScanRow[]>(old?.rows ?? []), [st, setSt] = useState<State | null>(old?.st ?? null), run = useRef(0)
+  const newest = useRef(old?.key ?? ''), working = useRef(false)
   /** `quiet` is the automatic refresh. It does nothing while no price has changed, so that a closed market costs no requests. */
   const go = async (quiet = false) => {
     const id = ++run.current
@@ -69,7 +73,7 @@ export function Screener() {
       // Strength comes from the study of all collected prices. Without it the other columns still work.
       const marks = hourly() && src !== 'SIM' ? (await loadStudy(false).catch(() => null))?.marks : undefined
       if (marks) list = list.map(x => ({ ...x, strength: marks.get(x.symbol)?.k }))
-      const key = `${src}|${n}|${i}|${JSON.stringify(conds)}|${Math.max(...list.map(x => (x as Ticker).t ?? NaN))}`, same = key === newest.current && !key.endsWith('NaN')
+      const key = `${cfg}|${Math.max(...list.map(x => (x as Ticker).t ?? NaN))}`, same = key === newest.current && !key.endsWith('NaN')
       if (quiet && same) return
       newest.current = key
     } catch (e) { if (id === run.current) { setSt({ done: 0, total: 0, fail: 0, err: e as FeedError }); setRows([]) } return }
@@ -84,13 +88,15 @@ export function Screener() {
     }
     working.current = true
     await Promise.all(Array.from({ length: 6 }, work))
-    if (id === run.current) working.current = false
+    if (id === run.current) { working.current = false; if (list.length) last = { cfg, key: newest.current, rows: [...out], st: { done, total: list.length, fail, why, at: Date.now() } } }
     if (!list.length && id === run.current) { setRows([]); setSt({ done: 0, total: 0, fail: 0, at: Date.now() }) }
   }
-  const ck = JSON.stringify(conds), rules = conds.length + also.length, cols = COLS.filter(c => c.k !== 'strength' || ranked(src)), fits = (p: (typeof PRE)[number]) => ranked(src) || !/^(Strong|Weak) stocks$/.test(p.name)
+  const rules = conds.length + also.length, cols = COLS.filter(c => c.k !== 'strength' || ranked(src)), fits = (p: (typeof PRE)[number]) => ranked(src) || !/^(Strong|Weak) stocks$/.test(p.name)
   useEffect(() => { if (!fits(PRE[pre])) setPre(0) }, [src])
-  useEffect(() => { const t = setTimeout(() => void go(), 250); return () => { clearTimeout(t); run.current++ } }, [src, n, i, ck])
+  useEffect(() => { const t = setTimeout(() => void go(last?.cfg === cfg), 250); return () => { clearTimeout(t); run.current++ } }, [src, n, i, ck])
   useEffect(() => { if (!auto) return; const t = setInterval(() => { if (!document.hidden && !working.current) void go(true) }, auto * 1000); return () => clearInterval(t) }, [auto, src, n, i, ck])
+  // Without the market study nothing has a strength.
+  const blind = (/^(Strong|Weak) stocks$/.test(PRE[pre].name) || also.some(a => a.k === 'strength')) && rows.length > 0 && rows.every(r => Number.isNaN(r.strength))
   const busy = !!st && !st.err && st.at === undefined
   const view = useMemo(() => rows.filter(r => r.hit && (PRE[pre].f?.(r) ?? true) && also.every(a => (a.op === '>' ? r[a.k] > a.v : r[a.k] < a.v)) && (!q || `${label(r.symbol)} ${r.name}`.toUpperCase().includes(q.toUpperCase()))).sort((a, b) => { const k = sort.k as Key, x = a[k], y = b[k]; return typeof x === 'string' ? (!x || !y ? +!x - +!y : x === y ? 0 : (x < (y as string) ? 1 : -1) * sort.d) : Number.isNaN(x) || Number.isNaN(y) ? +Number.isNaN(x) - +Number.isNaN(y as number) : ((x as number) - (y as number)) * sort.d }), [rows, pre, sort, q, also])
   return <main className="view">
@@ -111,7 +117,7 @@ export function Screener() {
     {st?.err ? <Problem err={st.err} retry={() => void go()} sim={() => setSrc('SIM')} />
     : <div className="scroll"><table className="tb hov scr"><thead><tr><th>Symbol</th>{cols.map(c => <th key={c.k} className={cx(!['signal', 'pattern', 'candle'].includes(c.k) && 'r')} aria-sort={sort.k === c.k ? (sort.d === 1 ? 'ascending' : 'descending') : undefined}><button type="button" title={c.tip} className={cx(sort.k === c.k && 'on')} onClick={() => setSort({ k: c.k, d: sort.k === c.k ? (-sort.d as 1 | -1) : -1 })}>{c.t}{sort.k === c.k && <Icon n={sort.d === 1 ? 'up' : 'down'} size={12} />}</button></th>)}</tr></thead>
       <tbody>{view.map(r => <tr key={r.symbol} onClick={() => open(r.symbol)}><td><button type="button" className="lnk"><b>{label(r.symbol)}</b>{r.name && <small>{r.name}</small>}</button></td>{cols.map(c => <td key={c.k} className={cx(!['signal', 'pattern', 'candle'].includes(c.k) && 'r', c.c?.(r))}>{c.r(r)}</td>)}</tr>)}</tbody></table>
-      {!busy && st?.at && !view.length && <Empty title="Nothing matches right now">{rows.length ? 'Try another filter or interval.' : st.why || (st.total ? 'These symbols do not have enough history at this interval.' : 'This list is empty.')}</Empty>}</div>}
+      {!busy && st?.at && !view.length && <Empty title="Nothing matches right now">{blind ? 'The strength of stocks is not available right now, because the market study did not load. Try again in a few minutes.' : rows.length ? 'Try another filter or interval.' : st.why || (st.total ? 'These symbols do not have enough history at this interval.' : 'This list is empty.')}</Empty>}</div>}
   </main>
 }
 

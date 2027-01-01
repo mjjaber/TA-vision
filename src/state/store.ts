@@ -50,6 +50,7 @@ export interface Persisted {
 export interface Replay { on: boolean; picking: boolean; now: number; playing: boolean; speed: number; trades: { dir: 1 | -1; p: number; t: number }[]; pos: number; avg: number; pnl: number }
 export type Modal = null | { k: 'search'; seed?: string; for: 'symbol' | 'compare' | 'watch' } | { k: 'indicators' } | { k: 'indicator'; uid: string } | { k: 'alert'; alert?: Alert; preset?: Partial<Alert> } | { k: 'settings' } | { k: 'layouts' } | { k: 'drawing'; id: string } | { k: 'goto' } | { k: 'share' } | { k: 'help' } | { k: 'interval'; seed?: string }
 /** What the screener is set to. Kept while the page is open. */
+export interface MarketView { tab: 'today' | 'signals' | 'test'; rule: string; when: '0' | '2'; dir: 'all' | 'up' | 'dn'; sector: string; sort: 'rec' | 'str' | 'chg' | 'hi' }
 export interface Screen { src: string; n: number; i: string; conds: Cond[]; also: Also[]; pre: number; sort: { k: string; d: 1 | -1 } }
 export interface Toast { id: string; text: string; kind: 'info' | 'alert' | 'error' }
 
@@ -59,6 +60,8 @@ export interface State extends Persisted {
   modal: Modal
   toasts: Toast[]
   screen: Screen
+  /** what the Market page shows, kept while the app is open */
+  market: MarketView
   replay: Replay
   maxed: boolean
   undo: Layout[]
@@ -224,6 +227,7 @@ export const useStore = create<State>()((set, get) => ({
   ...first(),
   tool: null, selected: null, modal: null, toasts: [], maxed: false, undo: [], redo: [], guest: false, popped: false,
   screen: { src: DEMO ? 'SIM' : 'large_cap_stocks', n: 50, i: '1D', conds: [], also: [], pre: 0, sort: { k: 'cap', d: -1 } },
+  market: { tab: 'today', rule: '', when: '0', dir: 'all', sector: '', sort: 'rec' },
   replay: { on: false, picking: false, now: 0, playing: false, speed: 2, trades: [], pos: 0, avg: 0, pnl: 0 },
   set: p => set(p),
   toast(text, kind = 'info') { const t = { id: uid(), text, kind }; set(s => ({ toasts: [...s.toasts.slice(-3), t] })); setTimeout(() => set(s => ({ toasts: s.toasts.filter(x => x.id !== t.id) })), kind === 'alert' ? 12000 : 5000) },

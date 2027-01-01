@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { brief } from '../src/engine/brief'
+import { brief, promised } from '../src/engine/brief'
 import { indicatorById, makeCtx, defaults } from '../src/engine/indicators'
 import { findRules, RULES } from '../src/engine/rules'
-import { after, band, chance, grouped, held, market, own, range, ranks, standOut, trial, usual, type Stock } from '../src/engine/study'
+import { after, ahead, band, chance, doubles, grouped, held, market, own, pace, range, ranks, standOut, trial, usual, type Stock } from '../src/engine/study'
 import * as ta from '../src/engine/ta'
 import type { Bar } from '../src/engine/types'
 
@@ -33,6 +33,13 @@ describe('signals', () => {
       }
     }
   })
+  it('do not know a swing before it is confirmed', () => {
+    // A pattern that depends on a swing confirmed by the very last bar is the hard case.
+    for (let s = 60; s < 72; s++) {
+      const b = walk(s, 1200), full = findRules(b), ids = RULES.filter(r => r.id.startsWith('p_')).map(r => r.id), cuts = new Set(ids.flatMap(id => full[id].flatMap(i => [i, i + 1, i + 2, i + 3])))
+      for (const n of [...cuts].filter(n => n > 300 && n < 1200)) { const cut = findRules(b.slice(0, n)); for (const id of ids) expect([s, id, n, cut[id]]).toEqual([s, id, n, full[id].filter(i => i < n)]) }
+    }
+  }, 60000)
   it('all occur, in order and without repeats', () => {
     const seen = new Set<string>()
     for (let s = 10; s < 50; s++) { const h = findRules(walk(s, 3000)); for (const r of RULES) { const a = h[r.id]; if (a.length) seen.add(r.id); for (let i = 1; i < a.length; i++) expect(a[i]).toBeGreaterThan(a[i - 1]) } }
@@ -76,7 +83,7 @@ describe('trial', () => {
     // After each MACD cross the price drifts up for 20 days, and after each hammer it drifts down.
     const made = many.map(({ bars }) => { const h = findRules(bars), push = new Float64Array(bars.length + 1); for (const [id, k] of [['macd_up', 0.003], ['c_hammer', -0.004]] as const) for (const i of h[id]) for (let j = i + 1; j <= i + 20 && j < bars.length; j++) push[j] += k; let f = 1; return { hits: h, bars: bars.map((b, i) => { const g = f; f *= Math.exp(push[i]); return { ...b, o: b.o * g, h: b.h * f, l: b.l * f, c: b.c * f } }) } })
     const t = new Map(trial(made).rules.map(r => [r.id, r]))
-    expect(t.get('macd_up')).toMatchObject({ ok: 1 }); expect(t.get('macd_up')!.x[1]).toBeGreaterThan(2); expect(t.get('c_hammer')).toMatchObject({ ok: -1 }); expect(t.get('macd_up')!.up).toBeGreaterThan(t.get('macd_up')!.all + 5)
+    expect(t.get('macd_up')).toMatchObject({ ok: 2 }); expect(promised(t.get('macd_up')!)).toBe(true); expect(t.get('macd_up')!.x[1]).toBeGreaterThan(2); expect(t.get('c_hammer')).toMatchObject({ ok: 2 }); expect(promised(t.get('c_hammer')!)).toBe(false); expect(t.get('macd_up')!.up).toBeGreaterThan(t.get('macd_up')!.all + 5)
   }, 30000)
   it('does not mistake a rising market for a good signal', () => {
     const r = dice(9), news = Array.from({ length: 1500 }, () => 0.001 + 0.01 * normal(r)), up = many.map(({ bars }) => { let f = 1; return { bars: bars.map((b, i) => { const g = f; f *= Math.exp(news[i]); return { ...b, o: b.o * g, h: b.h * Math.max(f, g), l: b.l * Math.min(f, g), c: b.c * f } }) } })
@@ -93,8 +100,25 @@ describe('trial', () => {
 describe('expected range', () => {
   it('holds in about 8 of 10 cases, in calm and in wild times', () => {
     let n = 0, ok = 0
-    for (let s = 0; s < 30; s++) { const c = ta.from(walk(500 + s, 2000), b => b.c), m = usual(c); for (const h of [1, 5, 20]) { const x = held(c, m, h, false); n += x.n; ok += (x.n * x.pct) / 100 } }
+    for (let s = 0; s < 30; s++) { const b = walk(500 + s, 2000), c = ta.from(b, x => x.c), m = usual(c); for (const h of [1, 5, 20]) { const x = held(c, { daily: false, over: (i, k) => m[i] * Math.sqrt(k) }, h); n += x.n; ok += (x.n * x.pct) / 100 } }
     expect((100 * ok) / n).toBeGreaterThan(73); expect((100 * ok) / n).toBeLessThan(85)
+  })
+  /** 90 days of 5-minute bars: little happens within a day, much over night. */
+  const days = (seed: number, n = 90, size = 78): Bar[] => { const r = dice(seed), out: Bar[] = []; let p = 100; for (let d = 0; d < n; d++) for (let k = 0; k < size; k++) { const o = k ? p : p * Math.exp(0.02 * normal(r)); p = o * Math.exp(0.001 * (k < 6 ? 3 : 1) * normal(r)); out.push({ t: T0 + d * DAY + 14.5 * 36e5 + k * 3e5, o, h: Math.max(o, p), l: Math.min(o, p), c: p, v: 1000 }) } return out }
+  it('knows that the next bar may be tomorrow', () => {
+    const n = { end: [0, 0], rest: [0, 0] }
+    for (let s = 0; s < 12; s++) {
+      const b = days(s), w = pace(b, 3e5)
+      for (const h of [1, 5, 20]) for (let i = 800; i + h < b.length; i++) { const r = Math.log(b[i + h].c / b[i].c) / w.over(i, h), [lo, , , hi] = band(h, false), e = n[i % 78 === 77 ? 'end' : 'rest']; e[0]++; if (r >= lo && r <= hi) e[1]++ }
+    }
+    for (const e of [n.end, n.rest]) { expect(e[1] / e[0]).toBeGreaterThan(0.72); expect(e[1] / e[0]).toBeLessThan(0.87) }
+    const b = days(1), w = pace(b, 3e5), i = b.length - 1; expect(w.over(i, 1)).toBeGreaterThan(8 * w.over(i - 30, 1)); expect(w.over(i - 77, 1)).toBeGreaterThan(1.5 * w.over(i - 30, 1))
+    const a = ahead(w, 100, i, 1); expect(a[0]).toBeLessThan(98.5); expect(a[3]).toBeGreaterThan(101.5)
+  })
+  it('of a day only uses the days before it', () => { const b = days(4), w = pace(b, 3e5); for (const n of [3000, 4055, 5001]) for (const h of [1, 30, 100]) expect(pace(b.slice(0, n), 3e5).over(n - 1, h)).toBeCloseTo(w.over(n - 1, h), 12) })
+  it('also works for a market without a closing bell, with few bars, and not for prices below zero', () => {
+    const b = walk(3, 900).map((x, i) => ({ ...x, t: T0 + i * 3e5 })); expect(pace(b, 3e5).over(899, 4)).toBeCloseTo(2 * usual(ta.from(b, x => x.c))[899], 12)
+    expect(pace(days(1, 3), 3e5).over(200, 1)).toBeNaN(); expect(pace([], 3e5).over(0, 1)).toBeNaN(); expect(pace(walk(3, 300).map(x => ({ ...x, c: x.c - 1e4 })), DAY).over(299, 1)).toBeNaN()
   })
   it('grows with time and with the size of moves', () => {
     const a = range(100, 0.01, 1, true), b = range(100, 0.01, 20, true), c = range(100, 0.03, 20, true)
@@ -130,9 +154,28 @@ describe('the whole market', () => {
   })
   it('is told in plain sentences', () => {
     const q = new Map(list(true).map(x => [x.s, { price: x.bars[699].c, chg: x.chg, name: x.s === 'INDEX' ? 'Test Index' : x.s }])), say = (chg: number, all?: number) => brief(m, s => { const p = q.get(s); return p && { ...p, chg: s === 'INDEX' ? chg : all ?? p.chg } }, 'INDEX', p => p.toFixed(2))
-    expect(say(1.2, 1).title).toBe('Stocks rose, and most took part'); expect(say(1.2, -1).title).toBe('The index rose, but most stocks fell'); expect(say(-1, -1).title).toBe('Stocks fell, and most took part'); expect(say(0.02, 1).title).toBe('The index stood still while most stocks rose'); expect(say(NaN).title).toBe('The market at a glance')
+    expect(say(1.2, 1).title).toBe('Stocks rose, and most took part'); expect(say(1.2, -1).title).toBe('The index rose, but most stocks fell'); expect(say(-1, -1).title).toBe('Stocks fell, and most took part'); expect(say(0.02, 1).title).toBe('The index stood still while most stocks rose'); expect(say(NaN, 1).title).toBe('Most stocks rose')
     const t = say(1.2, 1).lines; expect(t[0]).toMatch(/^On \w+day, November 30, the Test Index rose 1\.20% to \d+\.\d\d, .+ 100% of the 40 companies rose\.$/); expect(t.join(' ')).not.toMatch(/NaN|undefined|Infinity/)
     expect(brief({ ...m, open: true }, s => q.get(s), 'INDEX', String).lines[0]).toMatch(/^So far on/)
+  })
+  it('counts a company with two kinds of shares once', () => {
+    const two = list(true).map((x, k) => ({ ...x, name: k === 7 || k === 9 ? 'Twin, Inc.' : x.s, traded: k })), t = market(two, 'INDEX', T0 + 700 * DAY, { least: 20 }), odd = t.sectors.find(s => s.name === 'Odd')!
+    expect([...doubles(two)]).toEqual(['S7']); expect(odd.n).toBe(19); expect(t.trial.stocks).toBe(39); expect(t.marks.filter(x => x.c)).toHaveLength(39)
+    const twin = t.marks.find(x => x.s === 'S7')!; expect(twin.c).toBeUndefined(); expect(twin.k).toBeGreaterThan(0)
+  })
+  it('has every company in the figures of the day, however new it is', () => {
+    const bars = walk(5, 700).slice(-12), t = market([...list(true), { s: 'NEW', bars, sector: 'Odd', cap: 9e12, company: true, chg: -9, done: true }], 'INDEX', T0 + 700 * DAY, { least: 20 }), odd = t.sectors.find(s => s.name === 'Odd')!, x = t.marks.find(q => q.s === 'NEW')!
+    expect(odd.n).toBe(21); expect(odd.r[0]).toBeLessThan(-7); expect(x).toMatchObject({ c: 1, a: [null, null], u: null, z: null, sig: [] }); expect(x.k).toBeUndefined(); expect(x.r.slice(1)).toEqual([null, null, null]); expect(t.trial.stocks).toBe(40)
+    for (let n = 2; n < 300; n += 7) expect(JSON.stringify(market([{ s: 'NEW', bars: walk(5, n), company: true, chg: 1, done: true }], 'X', 1))).not.toMatch(/Infinity/)
+  })
+  it('does not mix two days after a collection that broke off', () => {
+    const at = (n: number, index: boolean) => { const a = list(true).map((x, k) => ((x.s === 'INDEX' ? index : k < n) ? { ...x, chg: -2, done: false } : { ...x, bars: x.bars.slice(0, -1), chg: 3 })), q = new Map(a.map(x => [x.s, { price: 50, chg: x.chg }])), m = market(a, 'INDEX', T0 + 700 * DAY, { least: 10 }); return { m, b: brief(m, s => q.get(s), 'INDEX', String) } }
+    // Only 15 of 40 companies have the new day: all of it stays about the day before.
+    const few = at(15, false); expect(few.m.day).toBe(T0 + 698 * DAY); expect(few.m.open).toBe(false); expect(few.m.marks.filter(x => x.late)).toHaveLength(15); expect(few.m.sectors.every(s => s.r[0]! > 0)).toBe(true); expect(few.m.breadth.t.at(-1)).toBe(few.m.day)
+    expect(few.b.title).toBe('Stocks rose, and most took part'); expect(few.b.lines[0]).toMatch(/^On .+, the INDEX rose 3\.00% to 50.+ 100% of the 25 companies rose\.$/); expect(few.b.lines[1]).toMatch(/^Only 25 of 40 companies/)
+    // Most have it, but the index does not. Then nothing is said about the index.
+    const most = at(30, false), all = most.b.lines.join(' '); expect(most.m.day).toBe(T0 + 699 * DAY); expect(most.m.open).toBe(true); expect(most.m.sectors.every(s => s.r[0]! < 0)).toBe(true)
+    expect(most.b.title).toBe('Most stocks are falling'); expect(most.b.lines[0]).toMatch(/^So far on .+, 0% of the 30 companies are up\. There is no newer price for the INDEX yet\.$/); expect(all).not.toMatch(/INDEX (rose|fell|is up)|The index is|trading days/)
   })
   it('gets by with almost nothing', () => { const e = market([], 'INDEX', 1); expect(e.marks).toEqual([]); expect(brief(e, () => undefined, 'INDEX', String).lines).toEqual([]) })
 })

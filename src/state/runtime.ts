@@ -5,7 +5,7 @@ import { C, defaults, indicatorById, makeCtx, projectHTF } from '../engine/indic
 import { baseInterval, bucketEnd, iv, type Interval } from '../engine/intervals'
 import { footprint, niceStep } from '../engine/profile'
 import * as tf from '../engine/transforms'
-import type { Arr, Bar, IndicatorDef, IndicatorOutput, Marker } from '../engine/types'
+import type { Arr, Bar, CalcCtx, IndicatorDef, IndicatorOutput, Marker } from '../engine/types'
 import type { Trade } from '../engine/backtest'
 import { errorOf } from './scripts'
 import type { Cell, IndInst, State } from './store'
@@ -162,6 +162,9 @@ export class CellRuntime {
     this.heavyKey = hk
     const s = this.env.settings, extra = new Map<string, Arr>()
     const ctx = makeCtx(bars, { ms: this.iv.ms, up: s.up, down: s.down, view: this.view, extra })
+    // Averaged candles sit on the same bars as the real ones. Bricks do not.
+    let real: CalcCtx | null = null
+    const shaped = bars !== this.raw, aligned = bars.length === this.raw.length && this.cell.type === 'heikin'
     const next = new Map<string, IndResult>()
     // Indicators can read other indicators, so run them in dependency order.
     const todo = [...this.cell.inds], ids = new Set(todo.map(i => i.uid))
@@ -173,17 +176,18 @@ export class CellRuntime {
       const pane = !def || (i.pane ?? (def.overlay ? 'main' : i.uid)) === 'main' ? 'main' : i.pane && ids.has(i.pane) ? i.pane : i.uid
       let r: IndResult = { inst: i, def, out: old?.out ?? null, pane }
       if (!def) r = { ...r, out: null, error: i.id.startsWith('script:') ? 'This script was deleted or has an error.' : 'Unknown indicator.' }
+      else if (def.real && shaped && !aligned) r = { ...r, out: null, error: 'Not for this chart type' }
       else if (i.hidden && old && !all) { /* keep */ }
       else if (heavy || !def.heavy || !old?.out) {
         try {
           const p = { ...defaults(def), ...i.params }
-          const ext = i.tf && iv(i.tf).ms > this.iv.ms ? this.extra.get(`${this.cell.symbol}|${i.tf}`) : null
+          const ext = i.tf && !def.own && iv(i.tf).ms > this.iv.ms ? this.extra.get(`${this.cell.symbol}|${i.tf}`) : null
           if (ext) {
             let hb = ext.s.bars
             if (this.env.replay.on) hb = cut(hb, iv(i.tf!), this.env.replay.now)
             r.out = hb.length ? projectHTF(def.calc(makeCtx(hb, { ms: iv(i.tf!).ms, up: s.up, down: s.down }), p), hb, bars, i.wait ?? true) : null
             if (ext.s.status === 'error') r.error = ext.s.error?.message
-          } else r.out = def.calc(ctx, p)
+          } else r.out = def.calc(def.real && shaped ? (real ??= makeCtx(this.raw, { ms: this.iv.ms, up: s.up, down: s.down, view: this.view, extra })) : ctx, p)
         } catch (e) { const q = errorOf(e); r.out = null; r.error = q.line ? `Line ${q.line}: ${q.msg}` : q.msg }
       }
       r.out?.plots.forEach(p => extra.set(`ind:${i.uid}:${p.k}`, p.v))

@@ -17,8 +17,8 @@ export interface Provider {
   session?: boolean
   /** Bars strictly older than `end`, oldest first. An empty result means no more history. */
   history(sym: string, i: Interval, o: { end?: number; limit: number }): Promise<Bar[]>
-  /** Bars from time `from` on, as they form. `keep` tells whether to carry on while the page is hidden. */
-  stream(sym: string, i: Interval, from: number, onBar: (b: Bar) => void, onState: (live: boolean) => void, keep: () => boolean): Stop
+  /** Bars from time `from` on, as they form. `keep` tells whether to carry on while the page is hidden. `redo` says that the past has changed, as after a share split, and has to be loaded again. */
+  stream(sym: string, i: Interval, from: number, onBar: (b: Bar) => void, onState: (live: boolean) => void, keep: () => boolean, redo?: () => void): Stop
   /** One answer per known symbol. Symbols without a price are left out. */
   quotes(syms: string[]): Promise<Quote[]>
   /** How often to ask for quotes again, in milliseconds. */

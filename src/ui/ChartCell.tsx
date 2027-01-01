@@ -196,12 +196,13 @@ function Legend({ cell, r, panes, hover }: { cell: Cell; r: CellRuntime; panes: 
 function Row({ x, i, dp }: { x: IndResult; i: number; dp: number }) {
   const S = useStore.getState(), d = x.def
   const args = d?.params.filter(p => p.type === 'int' || p.type === 'float').slice(0, 4).map(p => x.inst.params[p.k] ?? p.def).join(' ')
+  const pick = d?.id === 'auto_rules' && x.inst.params.rule !== 'all' ? d.params[0].options?.find(o => o.v === x.inst.params.rule)?.label : undefined
   const shown = x.inst.hidden ? [] : (x.out?.plots ?? []).map(p => ({ p, f: d?.plots.find(q => q.k === p.k) })).filter(q => q.f && q.f.type !== 'none' && !x.inst.style[q.p.k]?.hidden)
     // A plot with nothing at this bar is left out, unless the whole indicator is empty here.
     .filter((q, _, all) => !Number.isNaN(q.p.v[i]) || all.every(z => Number.isNaN(z.p.v[i]))).slice(0, 4)
   const open = () => S.set({ modal: { k: 'indicator', uid: x.inst.uid } })
   return <div className={cx('lrow', x.inst.hidden && 'hid')}>
-    <button type="button" className="ln" onClick={open} title={`${d?.name ?? 'Indicator'} settings`}>{d?.short ?? 'Missing script'} {args && <small>{args}</small>}{x.inst.tf && <small> {x.inst.tf}</small>}</button>
+    <button type="button" className="ln" onClick={open} title={`${d?.name ?? 'Indicator'} settings`}>{pick ?? d?.short ?? 'Missing script'} {args && <small>{args}</small>}{x.inst.tf && !d?.own && <small> {x.inst.tf}</small>}</button>
     {x.error ? <span className="lerr" title={x.error}>{x.error}</span> : shown.map(({ p, f }) => <span className="lv" key={p.k} title={f!.label}><i className="mk" style={{ backgroundColor: x.inst.style[p.k]?.color ?? p.colors?.[i] ?? f!.color }} />{d?.underlay ? big(p.v[i]) : val(p.v[i], dp, x.pane === 'main')}</span>)}
     <span className="la"><IconBtn n={x.inst.hidden ? 'eyeoff' : 'eye'} size={14} label={x.inst.hidden ? 'Show' : 'Hide'} onClick={() => S.ind(x.inst.uid, { hidden: !x.inst.hidden })} /><IconBtn n="gear" size={14} label="Settings" onClick={open} /><IconBtn n="trash" size={14} label="Remove" onClick={() => S.ind(x.inst.uid, null)} /></span>
   </div>

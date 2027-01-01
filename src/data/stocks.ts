@@ -42,7 +42,9 @@ const yWire = (k: string) => ({ '1h': '60m', '1D': '1d', '1W': '1wk', '1M': '1mo
 export function yahooBars(x: any, i: Interval): Bar[] {
   const q = x.indicators?.quote?.[0], ts: number[] = x.timestamp ?? [], m = x.meta ?? {}, out: Bar[] = []
   if (!q?.open) return out
-  const day = i.ms >= 864e5, p10 = 10 ** Math.max(2, Math.min(8, m.priceHint ?? 2)), rd = (v: number) => Math.round(v * p10) / p10
+  const day = i.ms >= 864e5, hint = Math.max(2, Math.min(8, m.priceHint ?? 2))
+  // Old prices are divided by every later share split, so NVIDIA cost $0.19 in 2004. Whole cents would spoil those.
+  const rd = (v: number) => { const p = 10 ** Math.max(hint, day ? (Math.abs(v) < 1 ? 6 : Math.abs(v) < 10 ? 4 : 0) : 0); return Math.round(v * p) / p }
   // The exchange's own date. The two spare hours cover a clock change since the bar was made.
   const date = (t: number) => bucketStart((t + (m.gmtoffset ?? 0) + 7200) * 1000, i)
   const hasVol = (q.volume ?? []).some((v: number) => v > 0)

@@ -15,11 +15,17 @@ import { ask, plan } from '../server/yahoo.mjs'
 const DAY = 864e5
 /** Nothing traded for this long means the session is over. Some exchanges are delayed by 15 minutes. */
 const SETTLED = 20 * 6e4
+/** Raise this when prices are read in another way. Everything is then collected anew. 2: fine old prices. */
+const EDITION = 2
+/** A company missing from the list of its sector stays this long, because Yahoo's lists have gaps. */
+const PATIENCE = 3 * DAY
+/** Shares with a fixed dividend, such as WFC-PC. They hardly move and are not the company. */
+const preferred = (s: string) => /-P[A-Z]?$/.test(s)
 /** How far back Yahoo goes, how much is asked for again on a normal run, and how many bars are kept. */
 const SPAN: Record<string, { wire: string; full: number; again: number; keep: number }> = {
   '5m': { wire: '5m', full: 59, again: 5, keep: 8000 }, '1h': { wire: '60m', full: 729, again: 10, keep: 8000 }, '1D': { wire: '1d', full: 36500, again: 15, keep: 20000 },
 }
-export interface Options { out: string; largest: number; also: string[]; now?: number; /** questions at the same time, and the pause of each after an answer */ lanes?: number; pause?: number; get?: (path: string) => Promise<{ status: number; body: string }>; log?: (s: string) => void }
+export interface Options { out: string; largest: number; also: string[]; now?: number; /** questions at the same time, and the pause of each after an answer */ lanes?: number; pause?: number; get?: (path: string) => Promise<{ status: number; body: string }>; /** no more questions after this many milliseconds, so that what has arrived is still saved */ limit?: number; log?: (s: string) => void }
 export interface Result { changed: boolean; symbols: number; updated: number; failed: string[] }
 
 /**
@@ -41,29 +47,34 @@ export async function collect(o: Options): Promise<Result> {
   const write = (f: string, b: Uint8Array | string) => { const p = join(o.out, f); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, b) }
   const old = read('index.json', b => JSON.parse(String(b)) as Index), had = new Map((old?.rows ?? []).map(r => [r.s, r]))
 
-  let refused = 0
+  let refused = 0, silent = 0
+  const t0 = performance.now(), limit = o.limit ?? 12 * 6e4, over = () => performance.now() - t0 > limit
   const get = o.get ?? ask
-  /** One answer, or null. After several refusals in a row nothing more is asked in this run. */
+  /** One answer, or null. After several refusals or silences in a row, or when time is up, nothing more is asked in this run. */
   async function yahoo(path: string, q: Record<string, string | number>): Promise<any> {
     const p = plan(path, new URLSearchParams(Object.entries(q).map(([k, v]) => [k, String(v)])))
     if (p.error) return null
-    for (let k = 0; k < 3 && refused < 8; k++) {
+    for (let k = 0; k < 3 && refused < 8 && silent < 30 && !over(); k++) {
       const r = await get(p.url)
       await wait(pause)
+      if (r.status < 429) silent = 0
       if (r.status === 200) { refused = 0; try { return JSON.parse(r.body) } catch { return null } }
       if (r.status === 404) return null
-      if (r.status === 429) { refused++; await wait(pause * 60) } else await wait(pause * 5)
+      if (r.status === 429) { refused++; await wait(pause * 60) } else { silent++; await wait(pause * 5) }
     }
     return null
   }
   async function lanes<T>(jobs: T[], f: (j: T) => Promise<void>) { const q = [...jobs]; await Promise.all(Array.from({ length: o.lanes ?? 4 }, async () => { for (let j = q.shift(); j !== undefined; j = q.shift()) await f(j) })) }
 
   /* Which stocks: the largest of all sectors together, and the fixed list. */
-  const big = new Map<string, { c: string; m: number }>()
+  const big = new Map<string, { c: string; m: number; u?: number }>()
   await lanes(SECTORS, async s => {
     const r = await yahoo('/api/yahoo/list', { id: s.id, count: 250 }), q = r?.finance?.result?.[0]?.quotes
-    if (Array.isArray(q)) { for (const x of q) if (x.symbol && x.marketCap > 0 && x.quoteType === 'EQUITY') big.set(x.symbol, { c: s.label, m: x.marketCap }) }
-    else for (const x of had.values()) if (x.c === s.label && x.m) big.set(x.s, { c: x.c, m: x.m })
+    const listed = (Array.isArray(q) ? q : []).filter(x => x.symbol && x.marketCap > 0 && x.quoteType === 'EQUITY' && !preferred(x.symbol)), mine = [...had.values()].filter(x => x.c === s.label && x.m && !preferred(x.s))
+    for (const x of listed) big.set(x.symbol, { c: s.label, m: x.marketCap })
+    // An empty or very short list is a fault, not news about the companies.
+    const fault = listed.length < mine.length / 2
+    for (const x of mine) { const u = fault ? now : x.u ?? old!.at; if (!big.has(x.s) && now - u < PATIENCE) big.set(x.s, { c: x.c!, m: x.m!, u }) }
   })
   // A stock near the limit would come and go, so one that is already here may stay a little longer.
   const ranked = [...big].sort((a, b) => b[1].m - a[1].m).map(x => x[0]), want = [...new Set([...ranked.filter((s, k) => k < o.largest || (k < o.largest * 1.2 && had.has(s))), ...o.also.map(s => s.toUpperCase())])]
@@ -82,26 +93,34 @@ export async function collect(o: Options): Promise<Result> {
   /* Their bars. */
   const rows = new Map<string, Row>(), failed: string[] = []
   let updated = 0
+  /** Is the trade that the price comes from in these bars as well? */
+  const reaches = (q: Row, d: Bar[], m: Bar[], was?: Bar[]) => q.k === 'Index' || (q.t - d[d.length - 1].t < 30 * 36e5 && (!was?.length || !m.length || q.t - m[m.length - 1].t < 45 * 6e4 || m[m.length - 1].t > was[was.length - 1].t))
   const load = async (s: string, i: keyof typeof SPAN, days: number): Promise<Bar[] | null> => {
     const x = (await yahoo('/api/yahoo/chart', { symbol: s, interval: SPAN[i].wire, period1: Math.max(0, Math.floor((now - days * DAY) / 1000)), period2: Math.floor(now / 1000) + 60 }))?.chart?.result?.[0]
     return x ? yahooBars(x, iv(i as string)) : null
   }
-  async function bars(s: string, i: '5m' | '1h' | '1D', full: boolean): Promise<Bar[] | null> {
-    const file = (p: Part) => read(fileOf(s, p), b => unpack(new Uint8Array(b))) ?? [], was = i === '1D' ? [...file('old'), ...file('1D')] : file(i), keep = (b: Bar[]) => b.slice(-SPAN[i].keep)
-    if (!full && was.length) { const tail = await load(s, i, SPAN[i].again), all = tail && join2(was, tail); if (all) return keep(all) }
+  const kept = (s: string, p: Part) => read(fileOf(s, p), b => unpack(new Uint8Array(b))) ?? []
+  async function bars(s: string, i: '5m' | '1h' | '1D', full: boolean, anew: boolean): Promise<Bar[] | null> {
+    const file = (p: Part) => kept(s, p), was = i === '1D' ? [...file('old'), ...file('1D')] : file(i), keep = (b: Bar[]) => b.slice(-SPAN[i].keep)
+    if (!full && was.length) { const tail = await load(s, i, SPAN[i].again), all = tail?.length ? join2(was, tail) : null; if (all) return keep(all) }
     const all = await load(s, i, SPAN[i].full)
-    return all && keep((was.length && join2(was, all)) || all)
+    // Daily bars always come back to the first one. Of short bars, the old files know more than Yahoo.
+    // No bars at all is an answer only for what never had any, as some indices within a day.
+    return all && (all.length || !was.length) ? keep((was.length && !(anew && i === '1D') && join2(was, all)) || all) : null
   }
-  await lanes(want, async s => {
-    const q = fresh.get(s), was = had.get(s)
+  // Indices first: everything else is compared with them.
+  await lanes([...want].sort((a, b) => +b.startsWith('^') - +a.startsWith('^')), async s => {
+    const q = fresh.get(s), was = had.get(s), anew = was?.e !== EDITION
     // After the close everything is read once more, because the closing auction comes a little later.
-    if (!q || (was && was.t === q.t && (was.z || !q.z))) { if (was) rows.set(s, { ...was, ...big.get(s) }); else failed.push(s); return }
-    const full = !was || now - was.f > 7 * DAY, d = await bars(s, '1D', full), h = d && (await bars(s, '1h', full)), m = h && (await bars(s, '5m', full))
-    if (!d?.length || !h || !m) { failed.push(s); if (was) rows.set(s, was); return }
-    write(fileOf(s, '1D'), pack(d.slice(-RECENT)))
-    write(fileOf(s, 'old'), pack(d.slice(0, -RECENT)))
-    write(fileOf(s, '1h'), pack(h)); write(fileOf(s, '5m'), pack(m))
-    rows.set(s, { ...q, f: full ? now : was.f }); updated++
+    if (!q || (was && !anew && was.t === q.t && (was.z || !q.z))) { if (was) rows.set(s, { ...was, u: undefined, ...big.get(s) }); if (!was || !q) failed.push(s); return }
+    const full = !was || anew || now - was.f > 7 * DAY, d = await bars(s, '1D', full, anew), h = d && (await bars(s, '1h', full, anew)), m = h && (await bars(s, '5m', full, anew))
+    if (!d?.length || !h || !m || !reaches(q, d, m, kept(s, '5m'))) { failed.push(s); if (was) rows.set(s, was); return }
+    write(fileOf(s, '1D'), pack(d.slice(-RECENT), now))
+    write(fileOf(s, 'old'), pack(d.slice(0, -RECENT), now))
+    write(fileOf(s, '1h'), pack(h, now)); write(fileOf(s, '5m'), pack(m, now))
+    // On the day of a dividend Yahoo lowers the previous close by it. The chart does not, and both have to agree.
+    const prev = d[d.length - 2]
+    rows.set(s, { ...q, ...(prev && q.k !== 'Index' ? { g: +((q.p / prev.c - 1) * 100).toFixed(3) } : {}), f: full ? now : was!.f, w: now, e: EDITION }); updated++
   })
   const changed = updated > 0
   // Files of stocks that left the list would otherwise pile up.

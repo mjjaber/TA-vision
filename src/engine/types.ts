@@ -193,6 +193,10 @@ export interface IndicatorDef {
   viewDependent?: boolean
   /** Draw in the lower part of the price pane on its own scale (volume). */
   underlay?: boolean
+  /** Needs the prices that really traded at regular times, so averaged candles and bricks do not count. */
+  real?: boolean
+  /** Makes no sense on another timeframe than that of the chart. */
+  own?: boolean
   /** Alertable events produced in `signals`. */
   signals?: { k: string; label: string }[]
   calc(ctx: CalcCtx, p: Params): IndicatorOutput

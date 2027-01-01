@@ -11,7 +11,10 @@ export function study(out: string): Market {
   const part = (s: string, p: Part) => { try { return unpack(new Uint8Array(readFileSync(join(out, fileOf(s, p))))) } catch { return [] } }
   // The averages need about a year before the first signal.
   const bars = (s: string) => [...part(s, 'old'), ...part(s, '1D')].filter(b => b.c > 0 && b.t >= FROM - 420 * 864e5)
-  const m = market(x.rows.map(r => ({ s: r.s, bars: bars(r.s), sector: r.c, cap: r.m, company: r.k === 'Stock', chg: r.g, done: !!r.z })), '^GSPC', x.at, { from: FROM })
+  const m = market(x.rows.map(r => {
+    const b = bars(r.s), tail = b.slice(-120)
+    return { s: r.s, bars: b, sector: r.c, cap: r.m, company: r.k === 'Stock', chg: r.g, done: !!r.z, name: r.n, traded: tail.reduce((s, q) => s + q.v * q.c, 0) / (tail.length || 1) }
+  }), '^GSPC', x.at, { from: FROM })
   writeFileSync(join(out, 'market.json'), JSON.stringify(m))
   return m
 }

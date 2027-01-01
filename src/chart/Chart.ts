@@ -1,6 +1,7 @@
 /** Canvas chart: panes, scales, series, indicators, drawings and pointer handling. No framework, no DOM inside. */
 import { alpha } from '../engine/indicators'
-import { bucketEnd, DAY, type Interval } from '../engine/intervals'
+import { future, type Future } from '../engine/calendar'
+import { bucketEnd, DAY, iv, type Interval } from '../engine/intervals'
 import { niceStep, type Footprint } from '../engine/profile'
 import type { Arr, Bar, IndicatorOutput, Marker, PlotDef, PlotType } from '../engine/types'
 import { compact, DEFAULT_STYLE, hit, paint, toolById, type Drawing, type DrawStyle, type Prim, type Proj, type Pt, type XY } from './drawings'
@@ -210,10 +211,17 @@ export class Chart {
 
   xi(i: number) { return this.plotW - (this.right - i) * this.bw }
   ix(x: number) { return this.right - (this.plotW - x) / this.bw }
+  private next: { key: string; f: Future } | null = null
+  /** Times right of the newest bar. Worked out again when a bar is added. */
+  private future(): Future {
+    const b = this.bars, i = this.iv ?? iv('1m'), key = `${i.key}|${b.length}|${b[0].t}|${b[b.length - 1].t}`
+    if (this.next?.key !== key) this.next = { key, f: future(b, i) }
+    return this.next.f
+  }
   timeAt(i: number): number {
     const b = this.bars, n = b.length, ms = this.iv?.ms ?? 6e4
     if (!n) return 0
-    if (i >= n - 1) return b[n - 1].t + (i - n + 1) * ms
+    if (i >= n - 1) return this.future().time(i - n + 1)
     if (i < 0) return b[0].t + i * ms
     const k = Math.floor(i), f = i - k
     return f ? b[k].t + (b[k + 1].t - b[k].t) * f : b[k].t
@@ -221,7 +229,7 @@ export class Chart {
   indexAt(t: number): number {
     const b = this.bars, n = b.length, ms = this.iv?.ms ?? 6e4
     if (!n) return 0
-    if (t >= b[n - 1].t) return n - 1 + (t - b[n - 1].t) / ms
+    if (t >= b[n - 1].t) return n - 1 + this.future().place(t)
     if (t < b[0].t) return (t - b[0].t) / ms
     let lo = 0, hi = n - 1
     while (lo < hi) { const m = (lo + hi + 1) >> 1; if (b[m].t <= t) lo = m; else hi = m - 1 }
