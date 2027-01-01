@@ -54,6 +54,9 @@ const PARTS = 'one|year|week|day|month|quarter|hour|minute|bar|period|moving|abo
 /** Something the screener knows that is not on a chart. */
 type Left = Operand | { k: 'col'; c: Column }
 
+/** The patterns as whole words at the front, made once. */
+const WHOLE = new Map<string, RegExp>()
+
 class Reader {
   conds: Cond[] = []; also: Also[] = []; inds: Study[] = []; names: string[][] = [[]]; unread: string[] = []; interval?: string; src?: string; close = false
   private s: string; private last: Left | null = null; private hint?: string
@@ -69,7 +72,9 @@ class Reader {
   private skip(n: number) { const r = this.raw.slice(n), t = r.trimStart(); this.raw = t; this.s = t.toLowerCase() }
   /** Takes the words at the front if they match as whole words. */
   private eat(re: RegExp): RegExpExecArray | null {
-    const m = new RegExp(`^(?:${re.source})(?![\\p{L}\\p{N}])`, 'u').exec(this.s)
+    let r = WHOLE.get(re.source)
+    if (!r) WHOLE.set(re.source, (r = new RegExp(`^(?:${re.source})(?![\\p{L}\\p{N}])`, 'u')))
+    const m = r.exec(this.s)
     if (!m || !m[0]) return null
     this.skip(m[0].length)
     return m

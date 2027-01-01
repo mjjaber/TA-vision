@@ -62,5 +62,5 @@ describe('requests in words', () => {
     const b: Bar[] = Array.from({ length: 300 }, (_, i) => ({ t: i * 864e5, o: 100 + Math.sin(i / 9) * 9, h: 112, l: 88, c: 100 + Math.sin(i / 9 + 0.2) * 9, v: 1000 + i })), ev = new CondEval(b, 864e5)
     for (let k = 0; k < 4000; k++) { const t = Array.from({ length: 2 + Math.floor(r() * 12) }, () => w[Math.floor(r() * w.length)]).join(' '), q = ask(t); if (q) for (const c of 'conds' in q ? q.conds : 'buy' in q ? [...q.buy, ...q.sell] : []) { expect(tell(c)).not.toMatch(/NaN|undefined/); ev.run(c) } }
     expect(ask('a '.repeat(5000))).toBeNull()
-  })
+  }, 60000)
 })

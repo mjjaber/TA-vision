@@ -24,7 +24,7 @@ Open <http://localhost:8080>. For development, run `npm run dev` and `npm start 
 |---|---|
 | More indicators per chart | 107 built in, as many at once as you like, also on a higher timeframe or on another indicator |
 | Automatic analysis | Support and resistance, trendlines, chart patterns with targets, candlestick patterns, divergences, market structure, Fibonacci, anchored VWAP, signals, ratings, regime and the expected range |
-| Tested signals | 48 chart signals, each tested on the past prices of 500 companies against the average company, with the result shown even when it is “no better than chance” |
+| Tested signals | 48 chart signals, each tested on the past prices of about 500 companies against the average company, with the result shown even when it is “no better than chance” |
 | Market page | A written briefing for the day, breadth, sectors, unusual moves, strength ranks, and every signal of the day with its record |
 | Requests in plain English | `tech stocks above the 200-day average with RSI below 40`, `alert me when Apple closes above 350`, `buy the golden cross and sell the death cross on SPY`. Press Ctrl + K. No AI service is involved, and words it does not know are named |
 | Multi-chart layouts | 14 grids, 1 to 16 charts, with linked symbol, interval, crosshair and time |

@@ -33,7 +33,7 @@ export const near = (p: number) => px(p, p < 1 ? 4 : 2)
 const ago = (k: number, open: boolean) => (k ? (k === 1 ? '1 day before' : `${k} days before`) : open ? 'Today so far' : 'Latest day')
 const Sym = ({ s, d, rule }: { s: string; d: Study; rule?: string }) => <button type="button" className="lnk" onClick={e => { e.stopPropagation(); openSignal(s, rule) }}><b>{label(s)}</b><small>{d.q.get(s)?.name}</small></button>
 /** Strength from 1 to 99 as a small bar. */
-export const Strength = ({ k }: { k?: number }) => (k === undefined ? <span className="mut">n/a</span> : <span className="str" title={`Stronger than ${k}% of the other companies`}><i><u style={{ width: `${k}%` }} /></i>{k}</span>)
+export const Strength = ({ k }: { k?: number }) => (k === undefined ? <span className="mut">n/a</span> : <span className="str" title={`Stronger than ${k}% of the other companies`}><i><u style={{ width: `${k}%` }} /></i><span className="n">{k}</span></span>)
 
 /* ------------------------------------------------------------ small charts */
 
@@ -71,6 +71,20 @@ function Tile({ s, d }: { s: string; d: Study }) {
 }
 const List = ({ title, note, head, rows, none }: { title: string; note: string; head: string; rows: React.ReactNode[]; none?: string }) => <section className="card"><h3>{title}</h3><p className="note">{note}</p>{rows.length ? <table className="tb hov"><thead><tr><th>Company</th><th className="r">Latest day</th><th className="r">{head}</th></tr></thead><tbody>{rows}</tbody></table> : <p className="note">{none}</p>}</section>
 
+/** The person's own stocks, measured in the same way as the whole market. */
+function Mine({ d }: { d: Study }) {
+  const lists = useStore(s => s.lists), cur = useStore(s => s.list), l = lists.find(x => x.id === cur) ?? lists[0], test = new Map(d.m.trial.rules.map(r => [r.id, r]))
+  const all = (l?.symbols ?? []).flatMap(s => { const t = d.q.get(s), x = d.marks.get(s); return t && x ? [{ s, t, x }] : [] }).sort((a, b) => Math.abs(b.x.z) - Math.abs(a.x.z)), up = all.filter(r => r.t.chg > 0).length, left = (l?.symbols.length ?? 0) - all.length
+  if (!l) return null
+  return <section className="card"><div className="chead"><h3>Your stocks</h3>{lists.length > 1 && <select className="in" aria-label="Watchlist" value={l.id} onChange={e => useStore.setState({ list: e.target.value })}>{lists.map(x => <option key={x.id} value={x.id}>{x.name}</option>)}</select>}{all.length > 0 && <span className="note">{up} of {all.length} up</span>}</div>
+    {all.length ? <div className="wide"><table className="tb hov"><thead><tr><th>Company</th><th className="r">Last</th><th className="r">Latest day</th><th className="r" title="The move against how far this stock moves on a usual day">Usual day</th><th className="r" title="Rise over the last year against the other companies, from 1 to 99">Strength</th><th className="r" title="Distance from the highest close of a year">From high</th><th className="sgh">Signals of 3 days</th><th className="r" title="Where the price ends in 8 of 10 cases, judged by how much it usually moves">Range in 20 days</th></tr></thead>
+      <tbody>{all.map(({ s, t, x }) => { const g = range(t.price, x.u / 100, 20, true); return <tr key={s} onClick={() => openSignal(s)}><td><Sym s={s} d={d} /></td><td className="r">{px(t.price)}</td><td className={cx('r', tone(t.chg))}>{pct(t.chg)}</td><td className={cx('r', Math.abs(x.z) >= 2 && 'strong')}>{Math.abs(x.z).toFixed(1)}×</td><td className="r">{x.k === undefined ? '' : <Strength k={x.k} />}</td><td className="r">{pct(x.hi, 1)}</td>
+        <td className="sgs">{x.sig.map(([id, k]) => { const r = ruleById.get(id), rec = test.get(id); return r && <button type="button" key={id} className={cx('lnk', !!rec?.ok && 'strong')} title={`${r.text} ${rec ? `All companies: ${verdict(rec).toLowerCase()}.` : ''}`} onClick={e => { e.stopPropagation(); openSignal(s, id) }}><span className={r.dir > 0 ? 'up' : 'dn'} aria-label={r.dir > 0 ? 'Bullish' : 'Bearish'}>{r.dir > 0 ? '▲' : '▼'}</span> {r.name}{k > 0 && <small> {ago(k, d.m.open)}</small>}</button> })}</td><td className="r">{near(g[0])} to {near(g[3])}</td></tr> })}</tbody></table></div>
+    : <p className="note">{l.symbols.length ? 'None of the stocks in this list are among the collected companies.' : 'This list is empty. Add stocks in the watchlist beside the charts.'}</p>}
+    {all.length > 0 && left > 0 && <p className="note">{left} more in this list {left === 1 ? 'is' : 'are'} not among the collected companies.</p>}
+  </section>
+}
+
 function Today({ d }: { d: Study }) {
   const { m, q } = d, b = useMemo(() => brief(m, s => q.get(idOf(s)), m.marks.find(x => idOf(x.s) === d.index)?.s ?? '', near, s => label(idOf(s))), [d])
   const co = m.marks.filter(x => q.get(idOf(x.s))?.cap), chg = (x: Mark) => q.get(idOf(x.s))!.chg
@@ -81,6 +95,7 @@ function Today({ d }: { d: Study }) {
     <div className="split"><section className="lede"><h2>{b.title}</h2>{b.lines.map((l, i) => <p key={i}>{l}</p>)}</section>
       <section className="card"><Days title="Companies above their own average" t={br.t} kind="line" max={100} unit="%" rows={[{ name: '50 days', v: br.a50, color: 'var(--c1)' }, { name: '200 days', v: br.a200, color: 'var(--c2)' }]} /><Days title="Companies at a one-year high or low" t={br.t} kind="bars" max={top} rows={[{ name: 'High', v: br.hi, color: 'var(--up)' }, { name: 'Low', v: br.lo, color: 'var(--down)' }]} /></section></div>
     <div className="tiles">{[d.index, ...d.more].map(s => <Tile key={s} s={s} d={d} />)}</div>
+    <Mine d={d} />
     <section className="card"><h3>Sectors</h3><div className="wide"><table className="tb"><thead><tr><th>Sector</th>{['1 day', '1 week', '1 month', '3 months', '1 year'].map(t => <th key={t} className="r">{t}</th>)}<th className="r" title="Share of its companies above their own 50-day average">Above 50-day average</th><th className="r">Companies</th></tr></thead>
       <tbody>{[...m.sectors].sort((a, c) => c.r[0] - a.r[0]).map(s => <tr key={s.name}><td>{s.name}</td>{s.r.map((v, i) => <td key={i} className={cx('r', tone(v))}>{pct(v, 1)}</td>)}<td className="r">{s.a50}%</td><td className="r mut">{s.n}</td></tr>)}</tbody></table></div><p className="note">Each company counts by its market value. Dividends are not included.</p></section>
     <div className="cols four">
