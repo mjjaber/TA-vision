@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { toolById } from '../chart/drawings'
-import { fetchBars, label, providerOf, ticker, type Depth, type Tape } from '../data/feed'
+import { fetchBars, label } from '../data/feed'
+import { nameOf } from '../data/names'
 import { analyze, ratingLabel, type Analysis } from '../engine/auto'
 import { indicatorById } from '../engine/indicators'
 import { iv } from '../engine/intervals'
@@ -9,16 +10,16 @@ import { priceOf } from '../state/engine'
 import { allowed, buyingPower, equity, fill, newAccount } from '../state/paper'
 import { activeCell, layoutOf, uid, useStore, type Panel, NOSAVE } from '../state/store'
 import { download, csv } from '../state/share'
-import { useActive, useQuotes } from './hooks'
+import { useActive, useIssue, useQuotes } from './hooks'
 import { Icon } from './icons'
 import { big, cx, Empty, Field, Group, IconBtn, Item, money, Num, pct, Pop, px, Seg, tone } from './kit'
 
 export const PANELS: { id: Panel; icon: string; label: string }[] = [
-  { id: 'watch', icon: 'list', label: 'Watchlists' }, { id: 'analysis', icon: 'spark', label: 'Auto analysis' }, { id: 'alerts', icon: 'bell', label: 'Alerts' }, { id: 'trade', icon: 'wallet', label: 'Paper trading' }, { id: 'depth', icon: 'book', label: 'Order book and trades' }, { id: 'objects', icon: 'layers', label: 'Objects on this chart' },
+  { id: 'watch', icon: 'list', label: 'Watchlists' }, { id: 'analysis', icon: 'spark', label: 'Auto analysis' }, { id: 'alerts', icon: 'bell', label: 'Alerts' }, { id: 'trade', icon: 'wallet', label: 'Paper trading' }, { id: 'objects', icon: 'layers', label: 'Objects on this chart' },
 ]
 export function SidePanel({ p }: { p: Panel }) {
   const t = PANELS.find(x => x.id === p)!
-  return <aside className="side" aria-label={t.label}>{p === 'watch' ? <Watch /> : p === 'analysis' ? <AnalysisPanel /> : p === 'alerts' ? <Alerts /> : p === 'trade' ? <Trade /> : p === 'depth' ? <DepthPanel /> : <Objects />}</aside>
+  return <aside className="side" aria-label={t.label}>{p === 'watch' ? <Watch /> : p === 'analysis' ? <AnalysisPanel /> : p === 'alerts' ? <Alerts /> : p === 'trade' ? <Trade /> : <Objects />}</aside>
 }
 const Head = ({ title, children }: { title: React.ReactNode; children?: React.ReactNode }) => <header className="ph"><h2>{title}</h2><span className="grow" />{children}<IconBtn n="x" size={16} label="Close panel" onClick={() => useStore.setState({ panel: null })} /></header>
 
@@ -26,7 +27,7 @@ const Head = ({ title, children }: { title: React.ReactNode; children?: React.Re
 
 function Watch() {
   const lists = useStore(s => s.lists), cur = useStore(s => s.list), sym = useStore(s => activeCell(s).symbol), S = useStore.getState(), l = lists.find(x => x.id === cur) ?? lists[0]
-  const q = useQuotes(l.symbols), [sort, setSort] = useState<'' | 'name' | 'chg' | 'vol'>(''), [edit, setEdit] = useState(false), drag = useRef(-1)
+  const q = useQuotes(l.symbols), issue = useIssue(l.symbols), [sort, setSort] = useState<'' | 'name' | 'chg' | 'vol'>(''), [edit, setEdit] = useState(false), drag = useRef(-1)
   const save = (p: Partial<typeof l>) => S.set({ lists: lists.map(x => (x.id === l.id ? { ...x, ...p } : x)) })
   const rows = sort ? [...l.symbols].sort((a, b) => (sort === 'name' ? label(a).localeCompare(label(b)) : (q.get(b)?.[sort] ?? -Infinity) - (q.get(a)?.[sort] ?? -Infinity))) : l.symbols
   const add = () => { const id = uid(); S.set({ lists: [...lists, { id, name: `List ${lists.length + 1}`, symbols: [] }], list: id }); setEdit(true) }
@@ -43,9 +44,10 @@ function Watch() {
       <IconBtn n="plus" size={17} label="Add symbol" onClick={() => S.set({ modal: { k: 'search', for: 'watch' } })} />
     </Head>
     <div className="wh">{([['name', 'Symbol'], ['', 'Last'], ['chg', 'Change'], ['vol', 'Volume']] as const).map(([k, t], i) => k ? <button type="button" key={t} aria-pressed={sort === k} className={cx(sort === k && 'on', i > 0 && 'r')} onClick={() => setSort(sort === k ? '' : k)}>{t}</button> : <span key={t} className="r">{t}</span>)}</div>
+    {issue && <p className="note warn pad0">{issue.message} {issue.kind === 'setup' && <button type="button" className="btn small" onClick={() => S.set({ modal: { k: 'settings' } })}>Open settings</button>}</p>}
     <div className="scroll">
       {rows.map((s, k) => { const t = q.get(s); return <div key={s} className={cx('wr', s === sym && 'on')} draggable={!sort} onDragStart={() => { drag.current = k }} onDragOver={e => e.preventDefault()} onDrop={() => { const a = [...l.symbols], [m] = a.splice(drag.current, 1); a.splice(k, 0, m); save({ symbols: a }) }}>
-        <button type="button" onClick={() => S.setSymbol(s)}><span className="wn"><b>{label(s)}</b><small>{s.includes('SIM:') ? 'Simulated' : providerOf(s)?.name ?? 'Formula'}</small></span><Flash v={t?.price}>{t ? px(t.price) : 'n/a'}</Flash><span className={cx('r', t && tone(t.chg))}>{t ? pct(t.chg) : ''}</span><span className="r mut">{t?.vol ? big(t.vol) : ''}</span></button>
+        <button type="button" onClick={() => S.setSymbol(s)}><span className="wn"><b>{label(s)}</b><small title={nameOf(s)}>{s.includes('SIM:') ? 'Simulated' : nameOf(s) || (/\s/.test(s) ? 'Formula' : '')}</small></span><Flash v={t?.price}>{t ? px(t.price) : 'n/a'}</Flash><span className={cx('r', t && tone(t.chg))}>{t ? pct(t.chg) : ''}</span><span className="r mut">{t?.vol ? big(t.vol) : ''}</span></button>
         <IconBtn n="x" size={13} label={`Remove ${label(s)}`} className="rm" onClick={() => save({ symbols: l.symbols.filter(x => x !== s) })} />
       </div> })}
       {!rows.length && <Empty title="This list is empty">Add a symbol with the plus button.</Empty>}
@@ -115,8 +117,8 @@ function Alerts() {
     <div className="pad0"><Seg label="Alerts view" value={tab} onChange={setTab} options={[{ v: 'on', label: `Alerts ${alerts.length || ''}` }, { v: 'log', label: `History ${log.length || ''}` }]} /></div>
     <div className="scroll">
       {tab === 'on' ? alerts.length ? alerts.map(a => { const st = alertState(a); return <div className={cx('al', !a.active && 'off')} key={a.id}>
-        <button type="button" className="alb" onClick={() => S.set({ modal: { k: 'alert', alert: a } })}><b>{a.name}</b><span>{alertText(a.conds)}</span><small>{a.symbols.length > 1 ? `${a.symbols.length} symbols` : label(a.symbols[0])}, {iv(a.interval).label}. {!a.active ? (a.fired ? 'Triggered and stopped' : 'Paused') : st === 'live' ? 'Watching' : st === 'error' ? 'Source not available' : st === 'other' ? 'Watched by another tab' : 'Connecting'}{a.fired > 0 && a.active ? `, triggered ${a.fired}×` : ''}</small></button>
-        <IconBtn n={a.active ? 'pause' : 'play'} size={15} label={a.active ? 'Pause' : 'Turn on'} onClick={() => S.set({ alerts: alerts.map(x => (x.id === a.id ? { ...x, active: !x.active, checked: {}, created: Date.now() } : x)) })} />
+        <button type="button" className="alb" onClick={() => S.set({ modal: { k: 'alert', alert: a } })}><b>{a.name}</b><span>{alertText(a.conds)}</span><small>{a.symbols.length > 1 ? `${a.symbols.length} symbols` : label(a.symbols[0])}, {iv(a.interval).label}. {!a.active ? (a.fired ? 'Triggered and stopped' : 'Paused') : st === 'live' ? 'Watching' : st === 'error' ? 'Source not available' : st === 'other' ? 'Watched by another tab' : st === 'paused' ? 'Not watching here. Keep this layout first' : 'Connecting'}{a.fired > 0 && a.active ? `, triggered ${a.fired}×` : ''}</small></button>
+        <IconBtn n={a.active ? 'pause' : 'play'} size={15} label={a.active ? 'Pause' : 'Turn on'} onClick={() => S.set({ alerts: alerts.map(x => (x.id === a.id ? { ...x, active: !x.active, checked: {}, seen: {}, created: Date.now() } : x)) })} />
         <IconBtn n="trash" size={15} label={`Delete ${a.name}`} onClick={() => S.set({ alerts: alerts.filter(x => x.id !== a.id) })} />
       </div> }) : <Empty title="No alerts yet">Right-click a price on the chart, or use the plus button. There is no limit.</Empty>
       : log.length ? <>{log.map(e => <button type="button" className="lg" key={e.id} onClick={() => S.setSymbol(e.symbol)}><b>{label(e.symbol)}</b><span>{e.text}</span><small>{new Date(e.t).toLocaleString()}{e.missed ? ', while this page was closed' : ''}</small></button>)}<button type="button" className="btn small m" onClick={() => S.set({ log: [] })}>Clear history</button></> : <Empty title="Nothing has triggered yet" />}
@@ -172,36 +174,6 @@ function AccountForm() {
   return <div className="pad"><Field label="Fee per trade" hint="Percent of the trade value."><Num value={a.fee} min={0} max={5} onChange={fee => S.set({ account: { ...a, fee } })} /></Field><Field label="Leverage" hint="Multiplies buying power. Liquidation is not simulated."><Num value={a.leverage} min={1} max={100} onChange={leverage => S.set({ account: { ...a, leverage } })} /></Field><Field label="Starting balance"><Num value={cap} min={1} onChange={setCap} /></Field><button type="button" className="btn danger" onClick={() => S.set({ account: { ...newAccount(cap), fee: a.fee, leverage: a.leverage } })}>Start again with {money(cap)}</button></div>
 }
 
-/* ------------------------------------------------------------ order book */
-
-function DepthPanel() {
-  const sym = useStore(s => activeCell(s).symbol), p = providerOf(sym), [d, setD] = useState<Depth | null>(null), [tape, setTape] = useState<Tape[]>([]), ok = !!p?.depth && !/\s/.test(sym)
-  useEffect(() => {
-    setD(null); setTape([])
-    if (!ok) return
-    let nd: Depth | null = null, nt: Tape[] = [], t: ReturnType<typeof setTimeout> | null = null
-    const go = () => { t ??= setTimeout(() => { t = null; if (nd) setD(nd); if (nt.length) { const add = nt; nt = []; setTape(x => [...add.reverse(), ...x].slice(0, 60)) } }, 250) }
-    const a = p!.depth!(ticker(sym), x => { nd = x; go() }), b = p!.tape?.(ticker(sym), x => { nt.push(x); go() })
-    return () => { a(); b?.(); if (t) clearTimeout(t) }
-  }, [sym, ok])
-  const N = 12, cum = (rows: [number, number][]) => { let s = 0; return rows.slice(0, N).map(([pr, q]) => [pr, q, (s += q)] as const) }
-  const bids = d ? cum(d.bids) : [], asks = d ? cum(d.asks) : [], mx = Math.max(bids.at(-1)?.[2] ?? 0, asks.at(-1)?.[2] ?? 0, 1e-12), bid = bids[0]?.[0], ask = asks[0]?.[0]
-  const tb = bids.at(-1)?.[2] ?? 0, ta = asks.at(-1)?.[2] ?? 0
-  const rows = (rs: readonly (readonly [number, number, number])[], side: string) => rs.map(([pr, q, c]) => <div className={cx('dr', side)} key={pr}><i style={{ width: `${(c / mx) * 100}%` }} /><span>{px(pr)}</span><span className="r">{big(q)}</span><span className="r mut">{big(c)}</span></div>)
-  return <>
-    <Head title="Order book" />
-    {!ok ? <Empty title={`No order book for ${label(sym)}`}>Live books are available for Binance symbols, which publish them for free.</Empty> : !d ? <div className="pad note">Connecting to {p!.name}</div> : <div className="scroll">
-      {sym.startsWith('SIM:') && <p className="note pad">Simulated orders.</p>}
-      <div className="dh"><span>Price</span><span className="r">Size</span><span className="r">Total</span></div>
-      <div className="asks">{rows([...asks].reverse(), 'dn')}</div>
-      <div className="spr">Spread {px(ask! - bid!)} ({(((ask! - bid!) / bid!) * 100).toFixed(3)}%)<span className="grow" />{Math.round((tb / (tb + ta || 1)) * 100)}% bids</div>
-      {rows(bids, 'up')}
-      <div className="dh top"><span>Trades</span><span className="r">Size</span><span className="r">Time</span></div>
-      {tape.map((t, k) => <div className={cx('dr', t.buy ? 'up' : 'dn')} key={`${t.t}-${k}`}><span>{px(t.p)}</span><span className="r">{big(t.q)}</span><span className="r mut">{new Date(t.t).toLocaleTimeString([], { hour12: false })}</span></div>)}
-    </div>}
-  </>
-}
-
 /* ------------------------------------------------------------ objects */
 
 function Objects() {
@@ -214,7 +186,7 @@ function Objects() {
       {cell.inds.map((i, k) => <div className={cx('ob', i.hidden && 'off')} key={i.uid}><button type="button" onClick={() => S.set({ modal: { k: 'indicator', uid: i.uid } })}>{indicatorById.get(i.id)?.name ?? 'Missing script'}{i.tf && <small> {i.tf}</small>}</button><IconBtn n="up" size={14} label="Move up" disabled={!k} onClick={() => move(k, -1)} /><IconBtn n="down" size={14} label="Move down" disabled={k === cell.inds.length - 1} onClick={() => move(k, 1)} /><IconBtn n={i.hidden ? 'eyeoff' : 'eye'} size={14} label={i.hidden ? 'Show' : 'Hide'} onClick={() => S.ind(i.uid, { hidden: !i.hidden })} /><IconBtn n="trash" size={14} label="Remove" onClick={() => S.ind(i.uid, null)} /></div>)}
       {!cell.inds.length && <p className="note pad">No indicators.</p>}
       <div className="grp">Drawings on {label(cell.symbol)}</div>
-      {list.map(d => <div className={cx('ob', d.hidden && 'off', d.id === sel && 'on')} key={d.id}><button type="button" onClick={() => S.set({ selected: d.id })} onDoubleClick={() => S.set({ modal: { k: 'drawing', id: d.id } })}><i className="mk" style={{ background: d.style.color }} />{toolById.get(d.tool)?.name}{d.style.text && <small> {d.style.text.slice(0, 24)}</small>}</button><IconBtn n={d.locked ? 'lock' : 'unlock'} size={14} label={d.locked ? 'Unlock' : 'Lock'} onClick={() => S.draw({ ...d, locked: !d.locked })} /><IconBtn n={d.hidden ? 'eyeoff' : 'eye'} size={14} label={d.hidden ? 'Show' : 'Hide'} onClick={() => S.draw({ ...d, hidden: !d.hidden })} /><IconBtn n="trash" size={14} label="Delete" onClick={() => S.erase(d.id)} /></div>)}
+      {list.map(d => <div className={cx('ob', d.hidden && 'off', d.id === sel && 'on')} key={d.id}><button type="button" onClick={() => S.set({ selected: d.id })} onDoubleClick={() => S.set({ modal: { k: 'drawing', id: d.id } })}><i className="mk" style={{ backgroundColor: d.style.color }} />{toolById.get(d.tool)?.name}{d.style.text && <small> {d.style.text.slice(0, 24)}</small>}</button><IconBtn n={d.locked ? 'lock' : 'unlock'} size={14} label={d.locked ? 'Unlock' : 'Lock'} onClick={() => S.draw({ ...d, locked: !d.locked })} /><IconBtn n={d.hidden ? 'eyeoff' : 'eye'} size={14} label={d.hidden ? 'Show' : 'Hide'} onClick={() => S.draw({ ...d, hidden: !d.hidden })} /><IconBtn n="trash" size={14} label="Delete" onClick={() => S.erase(d.id)} /></div>)}
       {!list.length && <p className="note pad">No drawings. Pick a tool on the left.</p>}
     </div>
   </>

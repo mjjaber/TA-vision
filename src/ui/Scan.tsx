@@ -1,29 +1,38 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { fetchBars, label, PROVIDERS, providerOf, ticker, type Ticker } from '../data/feed'
+import { fetchBars, FeedError, getQuotes, label, lastQuote, quoteIssue, type Ticker } from '../data/feed'
+import { learn, nameOf } from '../data/names'
+import { simMarket } from '../data/sim'
+import { MARKETS, marketList, marketMap, SECTORS } from '../data/stocks'
 import { ratingLabel } from '../engine/auto'
 import { describe, type Cond } from '../engine/conditions'
 import { ALL_INTERVALS, iv } from '../engine/intervals'
-import { dull, heat, scan, treemap, type ScanRow } from '../state/scan'
+import { grouped, heat, scan, treemap, type ScanRow } from '../state/scan'
 import { DEMO, useStore } from '../state/store'
 import { csv, download } from '../state/share'
 import { CondList } from './conds'
-import { useQuotes } from './hooks'
+import { useIssue, useQuotes } from './hooks'
 import { Icon } from './icons'
 import { big, cx, Empty, IconBtn, pct, Pop, px, Seg, tone } from './kit'
 
 const open = (s: string) => { const S = useStore.getState(); S.setSymbol(s); S.set({ view: 'charts' }) }
-const P = (id: string) => PROVIDERS.find(p => p.id === id)!
+const ownList = (src: string) => (src.startsWith('list:') ? useStore.getState().lists.find(l => l.id === src.slice(5))?.symbols ?? [] : null)
 
-/** Symbols to scan: an exchange's busiest pairs, or one of the person's own lists. */
-async function universe(src: string, n: number): Promise<Ticker[] | string[]> {
-  const S = useStore.getState()
-  if (src.startsWith('list:')) return S.lists.find(l => l.id === src.slice(5))?.symbols ?? []
-  const t = await P(src).tickers!()
-  return t.filter(x => src === 'SIM' || (/USDT(\.P)?$/.test(x.symbol) && !dull(ticker(x.symbol).replace(/\.P$/, '')))).sort((a, b) => b.quoteVol - a.quoteVol).slice(0, n)
+/** Stocks to look at: a ready-made market list, or one of the person's own watchlists with its latest quotes. */
+async function universe(src: string, n: number): Promise<(Partial<Ticker> & { symbol: string })[]> {
+  const own = ownList(src)
+  if (own) { await getQuotes(own); const e = quoteIssue(own); if (e && !own.some(lastQuote)) throw e; return own.map(s => ({ symbol: s, ...lastQuote(s) })) }
+  const t = src === 'SIM' ? simMarket() : src === 'all' ? await marketMap(n) : await marketList(src, n)
+  learn(t)
+  return t.slice(0, n)
 }
 function Source({ v, set }: { v: string; set: (v: string) => void }) {
   const lists = useStore(s => s.lists)
-  return <select className="in" aria-label="Market" value={v} onChange={e => set(e.target.value)}>{!DEMO && <optgroup label="Exchanges"><option value="BINANCE">Binance spot</option><option value="BINANCEF">Binance perpetuals</option></optgroup>}<optgroup label="Your lists">{lists.map(l => <option key={l.id} value={`list:${l.id}`}>{l.name}</option>)}</optgroup><optgroup label="Practice"><option value="SIM">Simulated market</option></optgroup></select>
+  return <select className="in" aria-label="Which stocks" value={v} onChange={e => set(e.target.value)}>{!DEMO && <><optgroup label="US market"><option value="all">All sectors</option>{MARKETS.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}</optgroup><optgroup label="One sector">{SECTORS.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}</optgroup></>}<optgroup label="Your lists">{lists.map(l => <option key={l.id} value={`list:${l.id}`}>{l.name}</option>)}</optgroup><optgroup label="Practice"><option value="SIM">Simulated market</option></optgroup></select>
+}
+const fixed = (src: string) => src.startsWith('list:') || src === 'SIM'
+/** What went wrong, with a way on. */
+function Problem({ err, retry, sim }: { err: FeedError; retry: () => void; sim: () => void }) {
+  return <Empty title="These stocks could not be loaded">{err.message} {err.kind === 'setup' && <button type="button" className="btn small primary" onClick={() => useStore.setState({ modal: { k: 'settings' } })}>Open settings</button>} <button type="button" className="btn small" onClick={retry}>Try again</button> <button type="button" className="btn small" onClick={sim}>Use simulated data</button></Empty>
 }
 
 /* ------------------------------------------------------------ screener */
@@ -34,26 +43,25 @@ const PRE: { name: string; f?: (r: ScanRow) => boolean }[] = [
 ]
 type Key = keyof ScanRow
 const COLS: { k: Key; t: string; tip?: string; r: (r: ScanRow) => React.ReactNode; c?: (r: ScanRow) => string }[] = [
-  { k: 'price', t: 'Last', r: r => px(r.price) }, { k: 'chg', t: 'Change', tip: 'Over 24 hours', r: r => pct(r.chg), c: r => tone(r.chg) }, { k: 'vol', t: 'Volume', tip: 'Traded value over 24 hours', r: r => big(r.vol) }, { k: 'rvol', t: 'Rel. volume', tip: 'Last finished bar against its 20-bar average', r: r => (Number.isFinite(r.rvol) ? `${r.rvol.toFixed(1)}×` : '') },
+  { k: 'price', t: 'Last', r: r => px(r.price) }, { k: 'chg', t: 'Change', tip: 'Since the previous close', r: r => pct(r.chg), c: r => tone(r.chg) }, { k: 'cap', t: 'Market value', tip: 'What the whole company is worth', r: r => (Number.isFinite(r.cap) ? big(r.cap) : '') }, { k: 'vol', t: 'Volume', tip: 'Shares traded in the latest session', r: r => big(r.vol) }, { k: 'rvol', t: 'Rel. volume', tip: 'Last finished bar against its 20-bar average', r: r => (Number.isFinite(r.rvol) ? `${r.rvol.toFixed(1)}×` : '') },
   { k: 'rating', t: 'Rating', r: r => ratingLabel(r.rating), c: r => tone(Math.abs(r.rating) <= 0.1 ? 0 : r.rating) }, { k: 'rsi', t: 'RSI', r: r => r.rsi.toFixed(0) }, { k: 'adx', t: 'ADX', tip: 'Trend strength', r: r => r.adx.toFixed(0) }, { k: 'trend', t: 'vs EMA 50', r: r => pct(r.trend, 1), c: r => tone(r.trend) }, { k: 'atr', t: 'ATR', tip: 'Average range per bar', r: r => `${r.atr.toFixed(2)}%` }, { k: 'hi', t: 'From high', tip: 'Distance from the highest of the last 250 bars', r: r => pct(r.hi, 1) },
   { k: 'pattern', t: 'Pattern', r: r => r.pattern }, { k: 'candle', t: 'Candle', r: r => r.candle },
 ]
 export function Screener() {
-  const [src, setSrc] = useState(DEMO ? 'SIM' : 'BINANCE'), [n, setN] = useState(60), [i, setI] = useState('1h'), [conds, setConds] = useState<Cond[]>([]), [pre, setPre] = useState(0), [sort, setSort] = useState<{ k: Key; d: 1 | -1 }>({ k: 'vol', d: -1 }), [auto, setAuto] = useState(0), [q, setQ] = useState('')
-  const [rows, setRows] = useState<ScanRow[]>([]), [st, setSt] = useState<{ done: number; total: number; fail: number; err?: string; at?: number } | null>(null), run = useRef(0)
+  const [src, setSrc] = useState(DEMO ? 'SIM' : 'large_cap_stocks'), [n, setN] = useState(50), [i, setI] = useState('1D'), [conds, setConds] = useState<Cond[]>([]), [pre, setPre] = useState(0), [sort, setSort] = useState<{ k: Key; d: 1 | -1 }>({ k: 'cap', d: -1 }), [auto, setAuto] = useState(0), [q, setQ] = useState('')
+  const [rows, setRows] = useState<ScanRow[]>([]), [st, setSt] = useState<{ done: number; total: number; fail: number; err?: FeedError; why?: string; at?: number } | null>(null), run = useRef(0)
   const go = async () => {
     const id = ++run.current
     setSt({ done: 0, total: 0, fail: 0 })
-    let list: Ticker[] | string[]
-    try { list = await universe(src, n) } catch (e) { if (id === run.current) { setSt({ done: 0, total: 0, fail: 0, err: (e as Error).message }); setRows([]) } return }
+    let list: Awaited<ReturnType<typeof universe>>
+    try { list = await universe(src, n) } catch (e) { if (id === run.current) { setSt({ done: 0, total: 0, fail: 0, err: e as FeedError }); setRows([]) } return }
     const out: ScanRow[] = [], jobs = [...list]
-    let done = 0, fail = 0
+    let done = 0, fail = 0, why = ''
     const work = async () => {
       for (let j = jobs.shift(); j !== undefined && id === run.current; j = jobs.shift()) {
-        const s = typeof j === 'string' ? j : j.symbol
-        try { const r = scan(s, await fetchBars(s, i, 300), iv(i).ms, conds, typeof j === 'string' ? undefined : j); if (r) out.push(r); else fail++ } catch { fail++ }
+        try { const r = scan(j.symbol, await fetchBars(j.symbol, i, 300), iv(i).ms, conds, j.chg === undefined ? undefined : { chg: j.chg, vol: j.vol, cap: j.cap, name: j.name }); if (r) out.push(r); else fail++ } catch (e) { fail++; why ||= (e as Error).message }
         done++
-        if (id === run.current && (done % 6 === 0 || done === list.length)) { setRows([...out]); setSt({ done, total: list.length, fail, at: done === list.length ? Date.now() : undefined }) }
+        if (id === run.current && (done % 6 === 0 || done === list.length)) { setRows([...out]); setSt({ done, total: list.length, fail, why, at: done === list.length ? Date.now() : undefined }) }
       }
     }
     await Promise.all(Array.from({ length: 6 }, work))
@@ -63,49 +71,60 @@ export function Screener() {
   useEffect(() => { const t = setTimeout(() => void go(), 250); return () => { clearTimeout(t); run.current++ } }, [src, n, i, ck])
   useEffect(() => { if (!auto) return; const t = setInterval(() => { if (!document.hidden) void go() }, auto * 1000); return () => clearInterval(t) }, [auto, src, n, i, ck])
   const busy = !!st && !st.err && st.at === undefined
-  const view = useMemo(() => rows.filter(r => r.hit && (PRE[pre].f?.(r) ?? true) && (!q || label(r.symbol).includes(q.toUpperCase()))).sort((a, b) => { const x = a[sort.k], y = b[sort.k]; return (typeof x === 'string' ? (x === y ? 0 : !x ? 1 : !y ? -1 : x < (y as string) ? -1 : 1) * -sort.d : (Number.isNaN(x as number) ? 1 : Number.isNaN(y as number) ? -1 : (x as number) - (y as number)) * sort.d) }), [rows, pre, sort, q])
+  const view = useMemo(() => rows.filter(r => r.hit && (PRE[pre].f?.(r) ?? true) && (!q || `${label(r.symbol)} ${r.name}`.toUpperCase().includes(q.toUpperCase()))).sort((a, b) => { const x = a[sort.k], y = b[sort.k]; return typeof x === 'string' ? (!x || !y ? +!x - +!y : x === y ? 0 : (x < (y as string) ? 1 : -1) * sort.d) : Number.isNaN(x) || Number.isNaN(y) ? +Number.isNaN(x) - +Number.isNaN(y as number) : ((x as number) - (y as number)) * sort.d }), [rows, pre, sort, q])
   return <main className="view">
     <div className="vbar">
       <Source v={src} set={setSrc} />
-      {!src.startsWith('list:') && src !== 'SIM' && <select className="in" aria-label="How many" value={n} onChange={e => setN(+e.target.value)}>{[30, 60, 100, 200, 400].map(x => <option key={x} value={x}>Top {x} by volume</option>)}</select>}
+      {!fixed(src) && <select className="in" aria-label="How many" value={n} onChange={e => setN(+e.target.value)}>{[25, 50, 100, 200].map(x => <option key={x} value={x}>First {x}</option>)}</select>}
       <select className="in" aria-label="Interval" value={i} onChange={e => setI(e.target.value)}>{ALL_INTERVALS.slice(1).flatMap(g => g.items).map(k => <option key={k} value={k}>{iv(k).label}</option>)}</select>
       <Pop label="Custom filter" className={cx('btn', conds.length > 0 && 'on')} trigger={<><Icon n="filter" size={15} />{conds.length ? `${conds.length} ${conds.length === 1 ? 'rule' : 'rules'}` : 'Add rules'}</>} cls="pad wide"><h3>Show symbols where</h3><CondList value={conds} onChange={setConds} price={0} /></Pop>
-      <input className="in" type="search" value={q} placeholder="Filter by ticker" aria-label="Filter by ticker" onChange={e => setQ(e.target.value)} />
+      <input className="in" type="search" value={q} placeholder="Filter by name" aria-label="Filter by name or ticker" onChange={e => setQ(e.target.value)} />
       <span className="grow" />
       <select className="in" aria-label="Refresh" value={auto} onChange={e => setAuto(+e.target.value)}><option value={0}>Refresh by hand</option><option value={30}>Every 30 seconds</option><option value={60}>Every minute</option><option value={300}>Every 5 minutes</option></select>
       <IconBtn n="refresh" label="Scan again" disabled={busy} onClick={() => void go()} />
-      <IconBtn n="download" label="Download CSV" disabled={!view.length} onClick={() => download('screener.csv', csv([['Symbol', ...COLS.map(c => c.t)], ...view.map(r => [r.symbol, ...COLS.map(c => r[c.k])])]), 'text/csv')} />
+      <IconBtn n="download" label="Download CSV" disabled={!view.length} onClick={() => download('screener.csv', csv([['Symbol', 'Name', ...COLS.map(c => c.t)], ...view.map(r => [r.symbol, r.name, ...COLS.map(c => r[c.k])])]), 'text/csv')} />
       <button type="button" className="btn" disabled={!view.length} onClick={() => { const S = useStore.getState(), id = Math.random().toString(36).slice(2); S.set({ lists: [...S.lists, { id, name: `${PRE[pre].name === 'All' ? 'Screener' : PRE[pre].name} ${iv(i).key}`, symbols: view.slice(0, 100).map(r => r.symbol) }], list: id }); S.toast('Saved as a watchlist.') }}>Save as list</button>
     </div>
     <div className="chips" role="group" aria-label="Quick filters">{PRE.map((p, k) => <button type="button" key={p.name} className={cx(k === pre && 'on')} aria-pressed={k === pre} onClick={() => setPre(k)}>{p.name}</button>)}<span className="grow" /><span className="note" role="status">{busy ? `Scanning ${st!.done} of ${st!.total || '…'}` : st?.at ? `${view.length} of ${rows.length} symbols${st.fail ? `, ${st.fail} without enough data` : ''}, ${new Date(st.at).toLocaleTimeString()}` : ''}</span></div>
     {conds.length > 0 && <p className="note pad0">{conds.map(describe).join(', and ')}</p>}
-    {st?.err ? <Empty title="The market list could not be loaded">{st.err} <button type="button" className="btn small" onClick={() => void go()}>Try again</button> <button type="button" className="btn small" onClick={() => setSrc('SIM')}>Use simulated data</button></Empty>
+    {st?.err ? <Problem err={st.err} retry={() => void go()} sim={() => setSrc('SIM')} />
     : <div className="scroll"><table className="tb hov scr"><thead><tr><th>Symbol</th>{COLS.map(c => <th key={c.k} className={cx(!['pattern', 'candle'].includes(c.k) && 'r')} aria-sort={sort.k === c.k ? (sort.d === 1 ? 'ascending' : 'descending') : undefined}><button type="button" title={c.tip} className={cx(sort.k === c.k && 'on')} onClick={() => setSort({ k: c.k, d: sort.k === c.k ? (-sort.d as 1 | -1) : -1 })}>{c.t}{sort.k === c.k && <Icon n={sort.d === 1 ? 'up' : 'down'} size={12} />}</button></th>)}</tr></thead>
-      <tbody>{view.map(r => <tr key={r.symbol} onClick={() => open(r.symbol)}><td><button type="button" className="lnk"><b>{label(r.symbol)}</b></button></td>{COLS.map(c => <td key={c.k} className={cx(!['pattern', 'candle'].includes(c.k) && 'r', c.c?.(r))}>{c.r(r)}</td>)}</tr>)}</tbody></table>
-      {!busy && st?.at && !view.length && <Empty title="Nothing matches right now">{rows.length ? 'Try another filter or interval.' : 'This list is empty, or its source did not answer.'}</Empty>}</div>}
+      <tbody>{view.map(r => <tr key={r.symbol} onClick={() => open(r.symbol)}><td><button type="button" className="lnk"><b>{label(r.symbol)}</b>{r.name && <small>{r.name}</small>}</button></td>{COLS.map(c => <td key={c.k} className={cx(!['pattern', 'candle'].includes(c.k) && 'r', c.c?.(r))}>{c.r(r)}</td>)}</tr>)}</tbody></table>
+      {!busy && st?.at && !view.length && <Empty title="Nothing matches right now">{rows.length ? 'Try another filter or interval.' : st.why || (st.total ? 'These symbols do not have enough history at this interval.' : 'This list is empty.')}</Empty>}</div>}
   </main>
 }
 
 /* ------------------------------------------------------------ heatmap */
 
+type Size = 'cap' | 'vol' | 'same'
 export function Heatmap() {
-  const lists = useStore(s => s.lists), dark = useStore(s => s.settings.theme === 'dark'), [src, setSrc] = useState(DEMO ? 'SIM' : 'BINANCE'), [n, setN] = useState(60), [size, setSize] = useState<'vol' | 'same'>('vol'), [data, setData] = useState<Ticker[]>([]), [err, setErr] = useState(''), [try_, again] = useState(0), ref = useRef<HTMLDivElement>(null), [box, setBox] = useState([0, 0]), [hov, setHov] = useState<{ t: Ticker; x: number; y: number } | null>(null), [table, setTable] = useState(false)
-  const own = src.startsWith('list:') ? lists.find(l => l.id === src.slice(5))?.symbols ?? [] : [], q = useQuotes(own)
-  useEffect(() => { const o = new ResizeObserver(e => setBox([e[0].contentRect.width, e[0].contentRect.height])); if (ref.current) o.observe(ref.current); return () => o.disconnect() }, [table, err])
-  useEffect(() => { if (src.startsWith('list:')) { setErr(''); return } let off = false; setData([]); const go = () => universe(src, n).then(t => { if (!off) { setData(t as Ticker[]); setErr('') } }, e => { if (!off) setErr((e as Error).message) }); void go(); const t = setInterval(() => { if (!document.hidden) void go() }, 15000); return () => { off = true; clearInterval(t) } }, [src, n, try_])
-  const items: Ticker[] = src.startsWith('list:') ? own.flatMap(s => { const x = q.get(s); return x ? [{ ...x, quoteVol: x.vol ?? 1 }] : [] }) : data
-  const sorted = [...items].sort((a, b) => (size === 'vol' ? b.quoteVol - a.quoteVol : b.chg - a.chg))
-  // Square-root sizing keeps small markets readable beside the giants.
-  const cells = treemap(sorted.map(d => ({ v: size === 'vol' ? Math.sqrt(Math.max(1, d.quoteVol)) : 1, d })), box[0], box[1]), mx = src.startsWith('STOCK') ? 3 : 8
-  const up = items.filter(x => x.chg > 0).length
+  const dark = useStore(s => s.settings.theme === 'dark'), lists = useStore(s => s.lists), [src, setSrc] = useState(DEMO ? 'SIM' : 'all'), [n, setN] = useState(100), [want, setSize] = useState<Size>('cap'), [data, setData] = useState<Ticker[]>([]), [err, setErr] = useState<FeedError | null>(null), [busy, setBusy] = useState(true), [try_, again] = useState(0), ref = useRef<HTMLDivElement>(null), [box, setBox] = useState([0, 0]), [hov, setHov] = useState<{ t: Ticker; x: number; y: number } | null>(null), [table, setTable] = useState(false)
+  const mine = src.startsWith('list:'), own = mine ? lists.find(l => l.id === src.slice(5))?.symbols ?? [] : [], q = useQuotes(own), issue = useIssue(own)
+  const items: Ticker[] = mine ? own.flatMap(s => q.get(s) ?? []) : data, bad = mine ? (items.length ? null : issue) : data.length ? null : err
+  useEffect(() => { const o = new ResizeObserver(e => setBox([e[0].contentRect.width, e[0].contentRect.height])); if (ref.current) o.observe(ref.current); return () => o.disconnect() }, [table, !!bad])
+  useEffect(() => {
+    setHov(null); setErr(null); setData([]); setBusy(true)
+    if (mine) { const t = setTimeout(() => setBusy(false), 8000); return () => clearTimeout(t) }
+    let off = false
+    const go = () => universe(src, n).then(t => { if (!off) { setData(t as Ticker[]); setErr(null); setBusy(false) } }, e => { if (!off) { setErr(e as FeedError); setBusy(false) } })
+    void go()
+    const t = setInterval(() => { if (!document.hidden) void go() }, src === 'SIM' ? 5000 : 60000)
+    return () => { off = true; clearInterval(t) }
+  }, [src, n, try_])
+  // Watchlist quotes carry no company size.
+  const sized = items.some(x => x.cap), size: Size = want === 'cap' && !sized ? 'vol' : want, val = (x: Ticker) => (size === 'same' ? 1 : (size === 'cap' ? x.cap : x.vol) || 0)
+  const sorted = [...items].sort((a, b) => (size === 'same' ? b.chg - a.chg : val(b) - val(a))), sectors = new Set(items.map(x => x.sector)).size > 1, mx = 3
+  const tiles = sorted.map(d => ({ v: val(d), d, g: d.sector ?? 'Other' })), { groups, cells } = sectors ? grouped(tiles, box[0], box[1]) : { groups: [], cells: treemap(tiles, box[0], box[1]) }
+  const up = items.filter(x => x.chg > 0).length, down = items.filter(x => x.chg < 0).length
   return <main className="view">
-    <div className="vbar"><Source v={src} set={setSrc} />{!src.startsWith('list:') && src !== 'SIM' && <select className="in" aria-label="How many" value={n} onChange={e => setN(+e.target.value)}>{[30, 60, 100, 200].map(x => <option key={x} value={x}>Top {x}</option>)}</select>}
-      <Seg label="Tile size" value={size} onChange={setSize} options={[{ v: 'vol', label: 'Size by volume' }, { v: 'same', label: 'Equal size' }]} /><Seg label="View as" value={table ? 't' : 'm'} onChange={v => setTable(v === 't')} options={[{ v: 'm', label: 'Map' }, { v: 't', label: 'Table' }]} />
-      <span className="grow" />{items.length > 0 && <span className="note">{up} up, {items.length - up} down over 24 hours</span>}
+    <div className="vbar"><Source v={src} set={setSrc} />{!fixed(src) && <select className="in" aria-label="How many" value={n} onChange={e => setN(+e.target.value)}>{[50, 100, 200].map(x => <option key={x} value={x}>{x} stocks</option>)}</select>}
+      <Seg label="Tile size" value={size} onChange={setSize} options={[...(sized ? [{ v: 'cap' as Size, label: 'Market value' }] : []), { v: 'vol', label: 'Volume' }, { v: 'same', label: 'Equal size' }]} /><Seg label="View as" value={table ? 't' : 'm'} onChange={v => setTable(v === 't')} options={[{ v: 'm', label: 'Map' }, { v: 't', label: 'Table' }]} />
+      <span className="grow" />{items.length > 0 && <span className="note">{up} up, {down} down since the previous close</span>}
       <span className="hkey" aria-hidden="true">−{mx}%{[-1, -0.5, -0.15, 0, 0.15, 0.5, 1].map(x => <i key={x} style={{ background: heat(x, 1, dark) }} />)}+{mx}%</span></div>
-    {err ? <Empty title="The market list could not be loaded">{err} <button type="button" className="btn small" onClick={() => again(x => x + 1)}>Try again</button> <button type="button" className="btn small" onClick={() => setSrc('SIM')}>Use simulated data</button></Empty>
-    : table ? <div className="scroll"><table className="tb hov"><thead><tr><th>Symbol</th><th className="r">Last</th><th className="r">Change</th><th className="r">Volume</th></tr></thead><tbody>{sorted.map(t => <tr key={t.symbol} onClick={() => open(t.symbol)}><td><button type="button" className="lnk">{label(t.symbol)}</button></td><td className="r">{px(t.price)}</td><td className={cx('r', tone(t.chg))}>{pct(t.chg)}</td><td className="r">{big(t.quoteVol)}</td></tr>)}</tbody></table></div>
-    : <div className="heat" ref={ref} onPointerLeave={() => setHov(null)}>{cells.map(b => { const nm = label(b.d.symbol).replace(/-?USDT?(\.P)?$/, '') || label(b.d.symbol), fs = Math.min(b.w / (nm.length * 0.68 + 0.8), b.h / 2.6, 30); return <button type="button" key={b.d.symbol} style={{ left: b.x, top: b.y, width: Math.max(0, b.w - 2), height: Math.max(0, b.h - 2), background: heat(b.d.chg, mx, dark), fontSize: fs }} aria-label={`${label(b.d.symbol)}, ${pct(b.d.chg)}`} onClick={() => open(b.d.symbol)} onPointerMove={e => setHov({ t: b.d, x: e.clientX, y: e.clientY })}>{fs > 8 && <><b>{nm}</b>{b.h > fs * 2.6 && <span>{pct(b.d.chg)}</span>}</>}</button> })}{!cells.length && <div className="state"><span className="spin" />Loading the market</div>}
-      {hov && <div className="tip" style={{ left: Math.min(hov.x + 14, innerWidth - 190), top: Math.min(hov.y + 14, innerHeight - 110) }}><b>{label(hov.t.symbol)}</b><span>{px(hov.t.price)} <em className={tone(hov.t.chg)}>{pct(hov.t.chg)}</em></span><small>Volume {big(hov.t.quoteVol)}</small><small>{hov.t.symbol.startsWith('SIM:') ? 'Simulated' : providerOf(hov.t.symbol)?.name}</small></div>}</div>}
+    {bad ? <Problem err={bad} retry={() => { void getQuotes(own); again(x => x + 1) }} sim={() => setSrc('SIM')} />
+    : table ? <div className="scroll"><table className="tb hov"><thead><tr><th>Symbol</th><th className="r">Last</th><th className="r">Change</th>{sized && <th className="r">Market value</th>}<th className="r">Volume</th>{sectors && <th>Sector</th>}</tr></thead><tbody>{sorted.map(t => <tr key={t.symbol} onClick={() => open(t.symbol)}><td><button type="button" className="lnk"><b>{label(t.symbol)}</b>{t.name && <small>{t.name}</small>}</button></td><td className="r">{px(t.price)}</td><td className={cx('r', tone(t.chg))}>{pct(t.chg)}</td>{sized && <td className="r">{t.cap ? big(t.cap) : ''}</td>}<td className="r">{t.vol ? big(t.vol) : ''}</td>{sectors && <td>{t.sector}</td>}</tr>)}</tbody></table></div>
+    : <div className="heat" ref={ref} onPointerLeave={() => setHov(null)}>{groups.map(g => g.h > 45 && g.w > 40 && <span className="hg" key={g.d} style={{ left: g.x + 3, top: g.y, width: g.w - 6 }}>{g.d}</span>)}{cells.map(b => { const nm = label(b.d.symbol), fs = Math.min(b.w / (nm.length * 0.68 + 0.8), b.w / 3.5, b.h / 2.6, 30); return <button type="button" key={b.d.symbol} style={{ left: b.x, top: b.y, width: Math.max(0, b.w - 2), height: Math.max(0, b.h - 2), background: heat(b.d.chg, mx, dark), fontSize: fs }} aria-label={`${b.d.name || nm}, ${pct(b.d.chg)}`} onClick={() => open(b.d.symbol)} onPointerMove={e => setHov({ t: b.d, x: e.clientX, y: e.clientY })}>{fs > 8 && <><b>{nm}</b>{b.h >= fs * 2.5 && <span>{pct(b.d.chg)}</span>}</>}</button> })}
+      {!cells.length && (mine && !own.length ? <Empty title="This list is empty">Add stocks to it in the watchlist panel beside the charts.</Empty> : busy ? <div className="state"><span className="spin" />Loading stocks</div> : <Empty title="No prices for this list">Its source did not send any.</Empty>)}
+      {hov && <div className="tip" style={{ left: Math.min(hov.x + 14, innerWidth - 230), top: Math.min(hov.y + 14, innerHeight - 130) }}><b>{label(hov.t.symbol)}</b>{(hov.t.name || nameOf(hov.t.symbol)) && <small>{hov.t.name || nameOf(hov.t.symbol)}</small>}<span>{px(hov.t.price)} <em className={tone(hov.t.chg)}>{pct(hov.t.chg)}</em></span>{hov.t.cap && <small>Market value {big(hov.t.cap)}</small>}{hov.t.vol && <small>Volume {big(hov.t.vol)}</small>}{hov.t.symbol.startsWith('SIM:') && <small>Simulated</small>}</div>}</div>}
   </main>
 }

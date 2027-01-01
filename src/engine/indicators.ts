@@ -393,7 +393,7 @@ osc('bbp', 'Bollinger %B', '%B', 'Position of price inside the bands.', [int('le
 osc('bbw', 'Bollinger Bandwidth', 'BBW', 'Width of the bands relative to their basis.', [int('len', 'Length', 20), flt('mult', 'Deviations', 2), src()], C.blue, (x, p) => ta.zip(ta.stdev(X(x, p), N(p, 'len')), ta.sma(X(x, p), N(p, 'len')), (s, m) => (200 * N(p, 'mult') * s) / m), { ...vol, hlines: [] })
 osc('stdev', 'Standard Deviation', 'StdDev', 'Dispersion of price.', [int('len', 'Length', 20), src()], C.blue, (x, p) => ta.stdev(X(x, p), N(p, 'len')), { ...vol, hlines: [] })
 osc('hv', 'Historical Volatility', 'HV', 'Annualised volatility of log returns.', [int('len', 'Length', 20)], C.blue, (x, p) => {
-  const r = ta.map(x.c, (c, i) => (i ? Math.log(c / x.c[i - 1]) : NaN)), l = N(p, 'len'), per = (365 * DAY) / x.ms
+  const r = ta.map(x.c, (c, i) => (i ? Math.log(c / x.c[i - 1]) : NaN)), l = N(p, 'len'), span = x.n > 30 ? x.t[x.n - 1] - x.t[0] : 0, per = span > 0 ? ((x.n - 1) * 365.25 * DAY) / span : (365 * DAY) / x.ms
   return ta.map(ta.stdev(r, l), v => 100 * v * Math.sqrt((per * l) / Math.max(1, l - 1)))
 }, { ...vol, hlines: [] })
 osc('chaikinvol', 'Chaikin Volatility', 'ChVol', 'Rate of change of the averaged range.', [int('len', 'Length', 10), int('roc', 'ROC', 10)], C.pink, (x, p) => ta.roc(ta.ema(ta.sub(x.h, x.l), N(p, 'len')), N(p, 'roc')), vol)
@@ -432,7 +432,7 @@ add({
   },
 })
 osc('obv', 'On Balance Volume', 'OBV', 'Running total of signed volume.', [], C.blue, x => { let s = 0; return ta.map(x.c, (c, i) => (s += i ? Math.sign(c - x.c[i - 1]) * x.v[i] : 0)) }, { group: 'Volume', hlines: [] })
-osc('delta', 'Volume Delta', 'Delta', 'Buying minus selling volume. Measured on Binance; estimated from candle shape elsewhere.', [], C.aqua, x => ta.from(x.bars, b => 2 * buyVol(b) - b.v), { group: 'Volume', columns: true })
+osc('delta', 'Volume Delta', 'Delta', 'Buying minus selling volume. Estimated from the shape of each bar.', [], C.aqua, x => ta.from(x.bars, b => 2 * buyVol(b) - b.v), { group: 'Volume', columns: true })
 osc('cvd', 'Cumulative Volume Delta', 'CVD', 'Running total of delta, restarted each period.', [sel('reset', 'Restart every', 'Day', ['Never', 'Day', 'Week', 'Month'])], C.blue, (x, p) => { const r = S(p, 'reset'); const key = (t: number) => (r === 'Never' ? 0 : bucketStart(t, iv(r === 'Day' ? '1D' : r === 'Week' ? '1W' : '1M'))); let s = 0; return ta.map(x.c, (_, i) => { if (i && key(x.t[i]) !== key(x.t[i - 1])) s = 0; return (s += 2 * buyVol(x.bars[i]) - x.v[i]) }) }, { group: 'Volume' })
 osc('mfi', 'Money Flow Index', 'MFI', 'Volume-weighted RSI.', [int('len', 'Length', 14)], C.violet, (x, p) => {
   const l = N(p, 'len'), u = ta.map(x.hlc3, (v, i) => (i ? (v > x.hlc3[i - 1] ? v * x.v[i] : 0) : NaN)), d = ta.map(x.hlc3, (v, i) => (i ? (v < x.hlc3[i - 1] ? v * x.v[i] : 0) : NaN))

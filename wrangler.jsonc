@@ -1,0 +1,11 @@
+// Deploys the app and its stock connection together on Cloudflare's free plan.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "ta-vision",
+  "main": "server/worker.mjs",
+  "compatibility_date": "2026-01-01",
+  "build": { "command": "npm run build" },
+  "assets": { "directory": "dist", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
+  // Other sites that may use the stock connection.
+  "vars": { "ALLOW": "https://mjjaber.github.io" }
+}

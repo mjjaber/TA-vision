@@ -1,28 +1,37 @@
 /**
- * The same stock proxy as a Cloudflare Worker, for when the app itself is on static hosting.
- * Deploy: npx wrangler deploy server/worker.mjs --name ta-vision-proxy --compatibility-date 2026-01-01 --var ALLOW:https://your-site.example
- * Then put the worker's address in the app under Settings, Stock proxy address.
+ * The stock connection as a Cloudflare Worker. wrangler.jsonc deploys it together with the app, so that the Worker's own
+ * address is a complete site. Sites named in ALLOW, separated by commas, may use the connection too. Anything after
+ * the host name is ignored there.
  */
-import { ask, plan } from './yahoo.mjs'
+import { ask, plan, shared } from './yahoo.mjs'
+
+const keep = shared(300)
 
 export default {
   async fetch(req, env, ctx) {
     const u = new URL(req.url), from = req.headers.get('origin') ?? ''
-    const allow = (env.ALLOW ?? '').split(',').map(s => s.trim().replace(/\/$/, '')).filter(Boolean)
-    // Without ALLOW any page may use the proxy, and your free quota with it.
-    const head = { 'content-type': 'application/json', 'access-control-allow-origin': allow.length ? (allow.includes(from) ? from : allow[0]) : '*', vary: 'origin' }
+    const allow = (env.ALLOW ?? '').split(',').map(s => s.trim().toLowerCase().replace(/^(https?:\/\/[^/]+)\/.*$/, '$1')).filter(Boolean)
+    // Browsers leave the origin out when a page asks its own site. Older ones only say which page asked.
+    const own = from === u.origin || (!from && (req.headers.get('sec-fetch-site') === 'same-origin' || (req.headers.get('referer') ?? '').startsWith(`${u.origin}/`)))
+    const head = { 'content-type': 'application/json', 'access-control-allow-origin': !allow.length ? '*' : allow.includes(from) ? from : u.origin, vary: 'origin', 'x-content-type-options': 'nosniff' }
     const send = (status, body) => new Response(body, { status, headers: head })
+    if (!u.pathname.startsWith('/api/')) return env.ASSETS ? env.ASSETS.fetch(req) : send(404, '{"error":"Not found"}')
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: { ...head, 'access-control-allow-methods': 'GET' } })
     if (req.method !== 'GET') return send(405, '{"error":"Method not allowed"}')
-    if (allow.length && !allow.includes(from)) return send(403, '{"error":"This site may not use the proxy"}')
     if (u.pathname === '/api/health') return send(200, '{"ok":true}')
+    // Without ALLOW any site may use this, and your free quota with it.
+    if (allow.length && !own && !allow.includes(from)) return send(403, '{"error":"This site may not use this stock connection. Its owner has to add the address to ALLOW."}')
     const p = plan(u.pathname, u.searchParams)
     if (p.error) return send(p.status, JSON.stringify({ error: p.error }))
     if (p.empty) return send(200, JSON.stringify(p.empty))
-    const key = new Request(`https://cache.local${p.url}`), hit = await caches.default.match(key)
-    if (hit) return send(200, await hit.text())
-    const r = await ask(p.url)
-    if (r.status === 200) ctx.waitUntil(caches.default.put(key, new Response(r.body, { headers: { 'cache-control': `max-age=${p.ttl}` } })))
+    const r = await keep(p, async key => {
+      // Memory belongs to one running copy of this Worker. The cache is shared by all copies in the same place.
+      const at = new Request(`https://cache.local${key}`), hit = await caches.default.match(at)
+      if (hit) return { status: 200, body: await hit.text() }
+      const a = await ask(p.url)
+      if (a.status === 200) ctx.waitUntil(caches.default.put(at, new Response(a.body, { headers: { 'cache-control': `max-age=${p.ttl}` } })))
+      return a
+    })
     return send(r.status, r.body)
   },
 }

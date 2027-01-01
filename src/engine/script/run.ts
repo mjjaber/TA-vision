@@ -112,7 +112,7 @@ class Runner {
       this.broker?.step(this.i)
       body()
       for (const s of this.slots) if (s.hist) s.hist[this.i] = s.cur
-      if ((this.i & 255) === 0 && Date.now() > this.deadline) throw new ScriptError('The script took too long and was stopped. Look for a long loop.', 1)
+      if (Date.now() > this.deadline) throw new ScriptError('The script took too long and was stopped. Look for a long loop.', 1)
     }
     const segs: Seg[] = this.lines.filter(l => !l.gone && !isNa(l.y1) && !isNa(l.y2)).slice(-500).map(l => ({ i1: l.x1, p1: l.y1, i2: l.x2, p2: l.y2, color: l.color, width: l.width, dash: l.style === 'style_dashed' ? [5, 4] : l.style === 'style_dotted' ? [2, 3] : undefined, extend: l.extend === 'right' || l.extend === 'left' || l.extend === 'both' ? l.extend : undefined }))
     const boxes: ZoneBox[] = this.boxes.filter(b => !b.gone).slice(-500).map(b => ({ i1: b.left, p1: b.top, i2: b.right, p2: b.bottom, fill: b.bgcolor, stroke: b.border_color, text: b.text }))
@@ -156,7 +156,7 @@ class Runner {
     return () => { let v: V = NaN; for (let k = 0; k < m; k++) v = fs[k](); return v }
   }
   private child(sc: Scope): Scope { return { vars: new Map(), funcs: new Map(), parent: sc } }
-  private tick(line: number) { if (++this.steps > 2e5 && (this.steps & 1023) === 0 && Date.now() > this.deadline) throw new ScriptError('The script took too long and was stopped. Look for a long loop.', line) }
+  private tick(line: number) { if ((++this.steps & 63) === 0 && Date.now() > this.deadline) throw new ScriptError('The script took too long and was stopped. Look for a long loop.', line) }
 
   private stmt(s: Node, sc: Scope, key: string): Fn {
     switch (s.t) {
@@ -195,7 +195,7 @@ class Runner {
 
   private binop(op: string): (a: V, b: V) => V {
     switch (op) {
-      case '+': return (a, b) => (typeof a === 'string' || typeof b === 'string' ? String(a) + String(b) : a + b)
+      case '+': return (a, b) => { if (typeof a !== 'string' && typeof b !== 'string') return a + b; const t = String(a) + String(b); if (t.length > 1e5) throw new Error('Text is too long'); return t }
       case '-': return (a, b) => a - b
       case '*': return (a, b) => a * b
       case '/': return (a, b) => (b === 0 ? NaN : a / b)
@@ -366,6 +366,7 @@ class Runner {
     }
     const user = s.self ? null : this.findFn(sc, name)
     if (user) {
+      if (Date.now() > this.deadline) throw new ScriptError('The script is too large. Its functions call each other too many times.', s.line)
       if (++this.depth > 60) throw new ScriptError(`${name}() calls itself. Recursion is not supported.`, s.line)
       const inner = this.child(user.sc)
       const ps = user.f.params.map((q, k) => {
@@ -624,13 +625,14 @@ def('ta.pivothigh', 'source leftbars rightbars', piv('high', 1))
 def('ta.pivotlow', 'source leftbars rightbars', piv('low', -1))
 
 /* ---- arrays */
-for (const k of ['new', 'new_float', 'new_int', 'new_bool', 'new_string', 'new_color', 'new_line', 'new_label', 'new_box']) pure(`array.${k}`, 'size initial_value', (n = 0, v = NaN) => new Array(n).fill(v))
+const room = (n: number) => { if (n > 1e5) throw new Error('Array is too large') }
+for (const k of ['new', 'new_float', 'new_int', 'new_bool', 'new_string', 'new_color', 'new_line', 'new_label', 'new_box']) pure(`array.${k}`, 'size initial_value', (n = 0, v = NaN) => { room(n); return new Array(Math.max(0, Math.floor(n) || 0)).fill(v) })
 pure('array.from', '', (...a) => a)
 pure('array.size', 'id', a => a.length)
-pure('array.push', 'id value', (a, v) => { if (a.length >= 1e5) throw new Error('Array is too large'); a.push(v) })
+pure('array.push', 'id value', (a, v) => { room(a.length + 1); a.push(v) })
 pure('array.pop', 'id', a => a.pop() ?? NaN)
 pure('array.shift', 'id', a => a.shift() ?? NaN)
-pure('array.unshift', 'id value', (a, v) => { a.unshift(v) })
+pure('array.unshift', 'id value', (a, v) => { room(a.length + 1); a.unshift(v) })
 pure('array.get', 'id index', (a, i) => (typeof i === 'number' ? a[i] ?? NaN : NaN))
 pure('array.set', 'id index value', (a, i, v) => { if (typeof i === 'number' && i >= 0 && i < a.length) a[i] = v })
 pure('array.clear', 'id', a => { a.length = 0 })
@@ -647,7 +649,7 @@ pure('array.indexof', 'id value', (a, v) => a.indexOf(v))
 pure('array.sort', 'id order', (a, o) => { a.sort((x: number, y: number) => (o === 'descending' ? y - x : x - y)) })
 pure('array.reverse', 'id', a => { a.reverse() })
 pure('array.remove', 'id index', (a, i) => a.splice(i, 1)[0] ?? NaN)
-pure('array.insert', 'id index value', (a, i, v) => { a.splice(i, 0, v) })
+pure('array.insert', 'id index value', (a, i, v) => { room(a.length + 1); a.splice(i, 0, v) })
 pure('array.slice', 'id a b', (a, x, y) => a.slice(x, y))
 pure('array.join', 'id separator', (a, s = ',') => a.join(s))
 pure('array.fill', 'id value', (a, v) => { a.fill(v) })
@@ -710,15 +712,22 @@ pure('table.cell', 'table_id column row text width height text_color text_halign
 /* ---- orders */
 const need = (r: Runner, line: number) => { if (!r.broker && !r.record) throw new ScriptError('Order functions need strategy(...) at the top instead of indicator(...)', line); return r.broker }
 const un = (x: V) => (isNa(x) ? undefined : (x as number))
-def('strategy.entry', 'id direction qty limit stop oca_name oca_type comment when', (r, line) => (id, d, q, l, s, _a, _b, _c, when) => { if (when !== undefined && !truthy(when)) return; need(r, line)?.order(String(id), d === -1 || d === 'short' || d === false ? -1 : 1, { qty: un(q), limit: un(l), stop: un(s) }) })
-BUILTINS['strategy.order'] = BUILTINS['strategy.entry']
-def('strategy.close', 'id comment qty qty_percent when', (r, line) => (_id, c) => { need(r, line)?.close(typeof c === 'string' ? c : 'Exit signal') })
-def('strategy.close_all', 'comment', (r, line) => c => { need(r, line)?.close(typeof c === 'string' ? c : 'Exit signal') })
+const enter = (net: boolean): Builtin['make'] => (r, line) => (id, d, q, l, s, _a, _b, _c, when) => { if (when !== undefined && !truthy(when)) return; need(r, line)?.order(String(id), d === -1 || d === 'short' || d === false ? -1 : 1, { qty: un(q), limit: un(l), stop: un(s), net }) }
+def('strategy.entry', 'id direction qty limit stop oca_name oca_type comment when', enter(false))
+// Unlike an entry, a plain order adds to or takes from the position by its own size.
+def('strategy.order', 'id direction qty limit stop oca_name oca_type comment when', enter(true))
+const named = (x: V) => (x === undefined || isNa(x) || x === '' ? undefined : String(x))
+def('strategy.close', 'id comment qty qty_percent when', (r, line) => (id, c, qty, pct, when) => {
+  // Older scripts write strategy.close("Long", condition).
+  const ok = when !== undefined ? when : typeof c === 'boolean' || typeof c === 'number' ? c : true
+  const b = need(r, line)
+  if (truthy(ok)) b?.close(typeof c === 'string' ? c : 'Exit signal', { from: named(id), qty: un(qty), pct: un(pct) })
+})
+def('strategy.close_all', 'comment when', (r, line) => (c, when) => { const b = need(r, line); if (when === undefined || truthy(when)) b?.close(typeof c === 'string' ? c : 'Exit signal') })
 def('strategy.cancel', 'id', (r, line) => id => { need(r, line)?.cancel(String(id)) })
 def('strategy.cancel_all', '', (r, line) => () => { need(r, line)?.cancel() })
-def('strategy.exit', 'id from_entry qty qty_percent profit limit loss stop trail_price trail_points trail_offset', (r, line) => (_id, _f, _q, _qp, profit, limit, loss, stop, _tp, tpts, toff) => {
-  const b = need(r, line)
-  if (!b) return
-  const d = b.exitDir, tick = r.mintick(), ref = b.pos && d === Math.sign(b.pos) ? b.avg : r.col.close[r.i]
-  b.setBracket({ stop: un(stop) ?? (isNa(loss) ? undefined : ref - d * loss * tick), limit: un(limit) ?? (isNa(profit) ? undefined : ref + d * profit * tick), trail: isNa(toff ?? tpts) ? undefined : (toff ?? tpts) * tick })
+def('strategy.exit', 'id from_entry qty qty_percent profit limit loss stop trail_price trail_points trail_offset when', (r, line) => (id, from, qty, pct, profit, limit, loss, stop, tp, tpts, toff, when) => {
+  const b = need(r, line), tick = r.mintick(), ticks = (x: V) => (isNa(x) || x === undefined ? undefined : (x as number) * tick)
+  if (when !== undefined && !truthy(when)) return
+  b?.exit({ id: String(id), from: named(from), qty: un(qty), pct: un(pct), stop: un(stop), loss: ticks(loss), limit: un(limit), profit: ticks(profit), trail: ticks(toff ?? tpts), start: un(tp), gain: toff === undefined ? undefined : ticks(tpts) })
 })

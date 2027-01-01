@@ -1,24 +1,26 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { combine, fetchBars, isFormula, label, parseFormula, tokens } from '../src/data/feed'
-import { binance } from '../src/data/binance'
 import { FeedError } from '../src/data/provider'
-import { sim } from '../src/data/sim'
-import { kraken, yahooBars, yahooProvider, setProxy } from '../src/data/others'
+import { sim, simMarket } from '../src/data/sim'
+import { isOpen, marketList, marketMap, setProxy, yahooBars, yahooProvider } from '../src/data/stocks'
 import { toolById, TOOLS } from '../src/chart/drawings'
 import type { Cond } from '../src/engine/conditions'
 import { iv } from '../src/engine/intervals'
 import type { Bar } from '../src/engine/types'
-import { crossed, levelOf, missed, webhookBody } from '../src/state/alerts'
+import { crossed, levelOf, missed, missedLevel, webhookBody } from '../src/state/alerts'
 import { allowed, buyingPower, equity, fill, newAccount, onPrice } from '../src/state/paper'
 import { cut } from '../src/state/runtime'
-import { heat, scan, treemap } from '../src/state/scan'
+import { grouped, heat, scan, treemap } from '../src/state/scan'
 import { compile, registerScripts } from '../src/state/scripts'
 import { csv, csvCell, decodeLayout, encodeLayout } from '../src/state/share'
 import { cleanLayout, GRIDS, inst, newCell, newLayout, restore, setGrid, layoutOf, useStore } from '../src/state/store'
 import { EXAMPLES } from '../src/state/examples'
+import { color, conds, params, symbol } from '../src/state/clean'
 import { indicatorById } from '../src/engine/indicators'
 // @ts-expect-error plain JavaScript module
 import { plan, ask } from '../server/yahoo.mjs'
+// @ts-expect-error plain JavaScript module
+import worker from '../server/worker.mjs'
 // @ts-expect-error plain JavaScript module
 import { makeServer } from '../server/index.mjs'
 
@@ -29,8 +31,8 @@ afterEach(() => { vi.unstubAllGlobals() })
 
 describe('symbols and formulas', () => {
   it('keeps a dash inside a ticker and reads a spaced minus as subtraction', () => {
-    expect(tokens('COINBASE:BTC-USD')).toHaveLength(1)
-    expect(isFormula('COINBASE:BTC-USD')).toBe(false)
+    expect(tokens('STOCK:BRK-B')).toHaveLength(1)
+    expect(isFormula('STOCK:BRK-B')).toBe(false)
     expect(parseFormula('A:X - A:Y')!.f([5, 2])).toBe(3)
   })
   it('follows operator precedence and brackets', () => {
@@ -44,7 +46,7 @@ describe('symbols and formulas', () => {
     expect(r.map(b => b.t)).toEqual([2])
     expect(r[0].h).toBeGreaterThanOrEqual(Math.max(r[0].o, r[0].c)); expect(r[0].l).toBeLessThanOrEqual(Math.min(r[0].o, r[0].c))
   })
-  it('shortens labels', () => { expect(label('BINANCE:BTCUSDT')).toBe('BTCUSDT'); expect(label('BINANCE:BTCUSDT / BINANCE:ETHUSDT')).toBe('BTCUSDT / ETHUSDT') })
+  it('shortens labels', () => { expect(label('STOCK:AAPL')).toBe('AAPL'); expect(label('STOCK:AAPL / STOCK:MSFT')).toBe('AAPL / MSFT') })
 })
 
 describe('simulated feed', () => {
@@ -64,32 +66,6 @@ describe('simulated feed', () => {
 })
 
 describe('live feed parsing', () => {
-  it('reads Binance candles, including taker-buy volume', async () => {
-    const f = vi.fn(async (_u: string) => new Response(JSON.stringify([[1000, '1', '3', '0.5', '2', '10', 1999, '20', 5, '6', '12', '0']])))
-    vi.stubGlobal('fetch', f)
-    expect(await binance.history('BTCUSDT', iv('1h'), { limit: 5, end: 5000 })).toEqual([{ t: 1000, o: 1, h: 3, l: 0.5, c: 2, v: 10, b: 6 }])
-    expect(f.mock.calls[0][0]).toContain('endTime=4999')
-  })
-  it('falls back to the second Binance host, then reports the network clearly', async () => {
-    const f = vi.fn(async (u: string) => { if (u.includes('vision')) throw new TypeError('blocked'); return new Response('[]') })
-    vi.stubGlobal('fetch', f)
-    expect(await binance.history('BTCUSDT', iv('1h'), { limit: 5 })).toEqual([]); expect(f).toHaveBeenCalledTimes(2)
-    vi.stubGlobal('fetch', async () => { throw new TypeError('blocked') })
-    await expect(binance.history('BTCUSDT', iv('1h'), { limit: 5 })).rejects.toMatchObject({ kind: 'network' })
-  })
-  it('passes on the reason for a bad symbol and does not retry', async () => {
-    const f = vi.fn(async () => new Response('{"code":-1121,"msg":"Invalid symbol."}', { status: 400 })); vi.stubGlobal('fetch', f)
-    await expect(binance.history('NOPE', iv('1h'), { limit: 5 })).rejects.toThrow('Invalid symbol.'); expect(f).toHaveBeenCalledTimes(1)
-  })
-  it('reads Kraken history and names an unknown pair', async () => {
-    const f = vi.fn(async (_u: string) => new Response(JSON.stringify({ error: [], result: { 'EUR/USD': [[1000, '1', '3', '0.5', '2', '1.5', '10', 4], [4600, '2', '4', '1', '3', '2', '12', 4]], last: 4600 } })))
-    vi.stubGlobal('fetch', f)
-    expect(await kraken.history('EURUSD', iv('1h'), { limit: 5 })).toEqual([{ t: 1e6, o: 1, h: 3, l: 0.5, c: 2, v: 10 }, { t: 46e5, o: 2, h: 4, l: 1, c: 3, v: 12 }])
-    expect(f.mock.calls[0][0]).toContain('pair=EUR%2FUSD&interval=60')
-    expect(await kraken.history('EURUSD', iv('1h'), { limit: 5, end: 46e5 })).toHaveLength(1)
-    vi.stubGlobal('fetch', async () => new Response('{"error":["EQuery:Unknown asset pair"]}'))
-    await expect(kraken.history('NOPEUSD', iv('1h'), { limit: 5 })).rejects.toThrow('Kraken does not list NOPE/USD.')
-  })
   it('folds Yahoo price snapshots into the running bar', () => {
     const mk = (ts: string[], rows: number[][], meta = {}) => ({ meta: { gmtoffset: -18000, priceHint: 2, regularMarketTime: Date.parse(ts.at(-1)!) / 1000 + 1, ...meta }, timestamp: ts.map(t => Date.parse(t) / 1000), indicators: { quote: [{ open: rows.map(r => r[0]), high: rows.map(r => r[1]), low: rows.map(r => r[2]), close: rows.map(r => r[3]), volume: rows.map(r => r[4]) }] } })
     // After the close: the official closing price arrives as its own row.
@@ -118,17 +94,72 @@ describe('live feed parsing', () => {
   })
 })
 
+describe('stock quotes and lists', () => {
+  const meta = (symbol: string, x = {}) => ({ symbol, response: [{ meta: { symbol, instrumentType: 'EQUITY', regularMarketPrice: 110, regularMarketChangePercent: 10, regularMarketVolume: 5, regularMarketTime: 1000, longName: `${symbol} Inc.   New York`, ...x } }] })
+  const asked = (u: string) => new URL(u).searchParams.get('symbols')!.split(',')
+  afterEach(() => setProxy(''))
+  it('asks for at most 20 symbols at a time, and leaves out what is not a stock', async () => {
+    setProxy('http://proxy.test/')
+    const f = vi.fn(async (u: string) => new Response(JSON.stringify({ spark: { result: asked(u).map(s => meta(s, s === 'X1' ? { instrumentType: 'CRYPTOCURRENCY' } : {})) } }))); vi.stubGlobal('fetch', f)
+    const r = await yahooProvider.quotes(Array.from({ length: 45 }, (_, k) => `X${k}`))
+    expect(f.mock.calls.map(c => asked(c[0]).length)).toEqual([20, 20, 5]); expect(r).toHaveLength(44)
+    expect(r.find(q => q.symbol === 'STOCK:X2')).toMatchObject({ price: 110, chg: 10, vol: 5, name: 'X2 Inc.', t: 1e6 })
+  })
+  it('takes an unknown symbol as an answer, and a dead connection as a failure', async () => {
+    setProxy('http://proxy.test')
+    vi.stubGlobal('fetch', async () => new Response('{"error":"Yahoo Finance does not list this symbol"}', { status: 404 }))
+    expect(await yahooProvider.quotes(['NOPE'])).toEqual([])
+    vi.stubGlobal('fetch', async () => { throw new TypeError('down') })
+    await expect(yahooProvider.quotes(['AAPL'])).rejects.toMatchObject({ kind: 'setup' })
+    vi.stubGlobal('fetch', async (u: string) => { if (asked(u).includes('A0')) throw new TypeError('down'); return new Response(JSON.stringify({ spark: { result: asked(u).map(s => meta(s)) } })) })
+    expect(await yahooProvider.quotes(Array.from({ length: 25 }, (_, k) => `A${k}`))).toHaveLength(5)
+  })
+  it('finds stocks, funds and indices only', async () => {
+    setProxy('http://proxy.test')
+    vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ quotes: [{ symbol: 'BTC-USD', quoteType: 'CRYPTOCURRENCY' }, { symbol: 'EURUSD=X', quoteType: 'CURRENCY' }, { symbol: 'ES=F', quoteType: 'FUTURE' }, { symbol: 'AAPL', quoteType: 'EQUITY', longname: 'Apple Inc.', exchDisp: 'NASDAQ' }, { symbol: '^GSPC', quoteType: 'INDEX', shortname: 'S&P 500' }] })))
+    expect((await yahooProvider.search('x')).map(r => [r.id, r.name, r.kind])).toEqual([['STOCK:AAPL', 'Apple Inc.', 'Stock'], ['STOCK:^GSPC', 'S&P 500', 'Index']])
+  })
+  it('refuses to chart a coin', async () => {
+    setProxy('http://proxy.test')
+    vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ chart: { result: [{ meta: { instrumentType: 'CRYPTOCURRENCY' }, timestamp: [], indicators: { quote: [{}] } }] } })))
+    await expect(yahooProvider.history('BTC-USD', iv('1D'), { limit: 5 })).rejects.toThrow('not a stock')
+  })
+  it('joins the sectors into one map and survives a sector that fails', async () => {
+    setProxy('http://proxy.test')
+    const row = (id: string, k: number) => ({ symbol: `${id.slice(3).toUpperCase()}${k}`, quoteType: 'EQUITY', regularMarketPrice: 5, regularMarketChangePercent: 1, marketCap: 1000 - k })
+    vi.stubGlobal('fetch', async (u: string) => { const q = new URL(u).searchParams, id = q.get('id')!; return id === 'ms_energy' ? new Response('{"error":"x"}', { status: 502 }) : new Response(JSON.stringify({ finance: { result: [{ quotes: Array.from({ length: +q.get('count')! }, (_, k) => row(id, k)) }] } })) })
+    const r = await marketMap(50)
+    expect(r).toHaveLength(50); expect(new Set(r.map(x => x.sector)).size).toBe(10); expect(r.every((x, k) => !k || r[k - 1].cap! >= x.cap!)).toBe(true)
+    await expect(marketList('ms_energy', 5)).rejects.toBeInstanceOf(FeedError)
+  })
+  it('knows when an exchange is open', () => {
+    const m = { currentTradingPeriod: { regular: { start: 1000, end: 2000 } } }
+    expect(isOpen(m, 15e5)).toBe(true); expect(isOpen(m, 5e6)).toBe(false); expect(isOpen({}, 5)).toBe(true)
+  })
+  it('gives the practice market a sector and a size for each company', () => { const r = simMarket(); expect(r.length).toBeGreaterThan(15); expect(r.every(x => x.cap! > 0 && x.sector && x.symbol.startsWith('SIM:'))).toBe(true) })
+})
+
 describe('alerts', () => {
   const level = (op: 'x' | 'xup' | 'xdn', v: number): Cond[] => [{ k: 'cmp', a: { k: 'price', f: 'close' }, op, b: { k: 'num', v } }]
   it('recognises plain level alerts', () => { expect(levelOf({ conds: level('x', 5) })).toEqual({ op: 'x', v: 5 }); expect(levelOf({ conds: [...level('x', 5), ...level('x', 6)] })).toBeNull() })
   it('detects crossing in the asked direction only', () => {
     expect(crossed('xup', 10, 9, 11)).toBe(true); expect(crossed('xup', 10, 11, 9)).toBe(false); expect(crossed('x', 10, 11, 9)).toBe(true); expect(crossed('x', 10, 9, 9.5)).toBe(false); expect(crossed('xup', 10, 9, 10)).toBe(true); expect(crossed('xup', 10, 10, 11)).toBe(false)
   })
-  it('finds a level touched inside a bar while closed, but not before the alert existed', () => {
+  it('finds a level passed while closed, also inside the bar that was running', () => {
     const b = flat(10); b[3] = bar(3 * H, 100, 120, 99, 100); b[7] = bar(7 * H, 100, 118, 99, 100)
+    expect(missedLevel('x', 110, b, H, 0)).toEqual({ t: 4 * H, p: 100 })
+    expect(missedLevel('x', 110, b, H, 5 * H)).toEqual({ t: 8 * H, p: 100 })
+    expect(missedLevel('x', 110, b, H, 8 * H)).toBeNull()
+    // Closed at 7:30: that bar's high may have come before, so it proves nothing.
+    expect(missedLevel('x', 110, b, H, 7.5 * H, 100)).toBeNull()
+    // Its close does, when the last price seen was on the other side.
+    b[7] = bar(7 * H, 100, 118, 99, 115); expect(missedLevel('x', 110, b, H, 7.5 * H, 101)).toEqual({ t: 8 * H, p: 115 })
+    expect(missedLevel('xdn', 110, b, H, 7.5 * H, 101)).toEqual({ t: 9 * H, p: 100 })
+  })
+  it('sees a gap over the level between two sessions', () => { const b = [bar(0, 100, 101, 99, 100), bar(20 * H, 130, 131, 129, 130)]; expect(missedLevel('xup', 110, b, H, H, 100)).toEqual({ t: 21 * H, p: 130 }) })
+  it('finds other conditions on the first finished bar', () => {
+    const b = flat(10); b[3] = bar(3 * H, 100, 120, 99, 115); b[7] = bar(7 * H, 100, 118, 99, 116)
     expect(missed({ conds: level('x', 110), interval: '1h' }, b, 0, 10 * H)).toBe(3)
-    expect(missed({ conds: level('x', 110), interval: '1h' }, b, 5 * H, 10 * H)).toBe(7)
-    expect(missed({ conds: level('x', 110), interval: '1h' }, b, 8 * H, 10 * H)).toBeNull()
     expect(missed({ conds: level('x', 110), interval: '1h' }, b, 5 * H, 7.5 * H)).toBeNull()
   })
   it('formats webhooks for each service', () => { expect(JSON.parse(webhookBody('https://discord.com/api/webhooks/1/a', 'hi').body)).toEqual({ content: 'hi' }); expect(webhookBody('https://ntfy.sh/topic', 'hi').body).toBe('hi') })
@@ -171,6 +202,29 @@ describe('saving and sharing', () => {
   it('rejects damaged links', () => { expect(decodeLayout('nonsense')).toBeNull(); expect(decodeLayout(encodeLayout(l()).slice(0, 40))).toBeNull() })
   it('drops unknown indicators and repairs the grid', () => { const r = cleanLayout({ grid: '4', cells: [{ symbol: 'SIM:ORBIT', interval: '1h', inds: [{ id: 'nope' }, { id: 'rsi', params: { len: 9 } }] }] })!; expect(r.cells).toHaveLength(4); expect(r.cells[0].inds.map(i => i.id)).toEqual(['rsi']); expect(r.cells[0].inds[0].params.len).toBe(9) })
   it('starts cleanly from broken storage', () => { for (const s of ['{', '[]', 'null', '{"layouts":"x"}', '{"layouts":[{}],"cur":5,"lists":[]}']) { const r = restore(s); expect(r.layouts.length).toBeGreaterThan(0); expect(r.layouts.some(x => x.id === r.cur)).toBe(true); expect(r.lists.length).toBeGreaterThan(0) } })
+  it('keeps a chart usable when its settings make no sense', () => {
+    const bad = { symbol: 'BINANCE:BTCUSDT', interval: 'zz', type: 'nope', mode: 5, box: 1e-9, compares: [null, {}, { symbol: 5 }, { symbol: 'SIM:MESA', color: 'url(//evil.test/x)' }], inds: [{ id: 'rsi', tf: 'zz', params: { len: 1e9 }, style: { rsi: { color: 'url(//evil.test)', width: 1e9 } } }] }
+    const r = cleanLayout({ cells: [bad], drawings: [{ tool: 'trend', symbol: 'SIM:MESA', pts: [null] }, { tool: 'nope', symbol: 'S', pts: [{ t: 1, p: 1 }] }, null] })!, c = r.cells[0]
+    expect(c).toMatchObject({ symbol: 'STOCK:AAPL', interval: '1D', type: 'candles', mode: 'linear', box: 0.1, compares: [{ symbol: 'SIM:MESA', color: '#e76624' }] })
+    expect(c.inds[0].tf).toBeUndefined(); expect(c.inds[0].params.len).toBeLessThan(1e4); expect(JSON.stringify(r)).not.toContain('evil'); expect(r.drawings).toEqual([])
+    expect(cleanLayout({ cells: [{ symbol: 'SIM:MESA', inds: Array(500).fill({ id: 'rsi' }) }] })!.cells[0].inds).toHaveLength(50)
+  })
+  it('keeps every valid part of a saved state, and nothing else', () => {
+    const S = restore(null), saved = { ...S, layouts: [newLayout('Mine', [newCell('STOCK:TSLA', '4h')])], alerts: [null, { symbols: ['STOCK:AAPL'], conds: [{ k: 'cmp', a: { k: 'price', f: 'close' }, op: '>', b: { k: 'num', v: 5 } }], webhook: 'javascript:alert(1)' }, { symbols: ['STOCK:AAPL'], conds: [{ k: 'cmp', a: null }] }], lists: [{ id: 'a', name: 'A', symbols: ['KRAKEN:BTCUSD', 'STOCK:MSFT', 7] }], settings: { ...S.settings, up: 'url(//evil.test)', tz: 'Mars/Base', proxy: 'ftp://x' } }
+    const r = restore(JSON.stringify(saved))
+    expect(r.layouts.map(l => [l.name, l.cells[0].symbol, l.cells[0].interval])).toEqual([['Mine', 'STOCK:TSLA', '4h']])
+    expect(r.alerts).toHaveLength(1); expect(r.alerts[0]).toMatchObject({ webhook: '', interval: '1D', freq: 'once' }); expect(r.lists[0].symbols).toEqual(['STOCK:MSFT'])
+    expect(r.settings).toMatchObject({ up: S.settings.up, tz: 'local', proxy: '' })
+    for (const k of Object.keys(S)) expect(() => restore(JSON.stringify({ ...saved, [k]: null }))).not.toThrow()
+    // A second pass changes nothing, so saving and loading never drifts.
+    expect(restore(JSON.stringify(r))).toEqual(r)
+  })
+  it('accepts colours but no addresses, and only symbols that exist here', () => {
+    for (const c of ['#fff', '#26a69a80', 'rgba(1, 2, 3, .5)', 'hsl(10 20% 30% / .5)', 'red']) expect(color(c, 'x')).toBe(c)
+    for (const c of ['url(x)', 'rgb(url(x))', '#ggg', 'red;x', 5]) expect(color(c, 'x')).toBe('x')
+    expect(symbol('stock:brk-b')).toBe('STOCK:BRK-B'); expect(symbol('STOCK:AAPL / STOCK:MSFT')).toBe('STOCK:AAPL / STOCK:MSFT'); expect(symbol('BINANCE:BTCUSDT')).toBeNull(); expect(symbol(Array(30).fill('STOCK:A').map((x, k) => x + k).join(' + '))).toBeNull()
+    expect(params('rsi', { len: NaN }).len).toBe(14); expect(conds([{ k: 'cmp' }])).toBeNull()
+  })
   it('quotes CSV and defuses formulas', () => { expect(csvCell('a,"b"')).toBe('"a,""b"""'); expect(csvCell('=1+1')).toBe("'=1+1"); expect(csvCell(-5)).toBe('-5'); expect(csv([['a', NaN], [1, null]])).toBe('a,\n1,') })
   it('undoes layout edits', () => {
     const S = useStore.getState(), n = layoutOf(S).cells.length
@@ -198,6 +252,18 @@ describe('screener and heatmap', () => {
     expect(r.rsi).toBeGreaterThan(0); expect(r.rsi).toBeLessThan(100); expect(r.hi).toBeLessThanOrEqual(0); expect(Math.abs(r.rating)).toBeLessThanOrEqual(1); expect(r.hit).toBe(true)
     expect(scan('S', b, H, [{ k: 'cmp', a: { k: 'price', f: 'close' }, op: '<', b: { k: 'num', v: 0 } }])!.hit).toBe(false)
     expect(scan('S', b.slice(0, 20), H, [])).toBeNull()
+  })
+  it('counts the move and the volume of the latest session only', () => {
+    // 40 sessions of 7 hourly bars. The last one has traded for 3 hours and its third bar is still running.
+    const b = Array.from({ length: 40 }, (_, d) => Array.from({ length: d === 39 ? 3 : 7 }, (_, k) => bar((d * 24 + 14 + k) * H, 100 + d, 101 + d, 99 + d, 100 + d, k === 2 && d === 39 ? 1 : 10))).flat()
+    const r = scan('S', b, H, [], undefined, b[b.length - 1].t + H / 4)!
+    expect(r.chg).toBeCloseTo((139 / 138 - 1) * 100, 8); expect(r.vol).toBe(21); expect(r.rvol).toBe(1)
+    expect(scan('S', b, H, [], { chg: 4, vol: 9, cap: 7, name: 'N' })).toMatchObject({ chg: 4, vol: 9, cap: 7, name: 'N' })
+  })
+  it('groups boxes under their sector', () => {
+    const r = grouped([['a', 30], ['a', 20], ['b', 40], ['b', 10]].map(([g, v], k) => ({ g: g as string, v: v as number, d: k })), 600, 400)
+    expect(r.groups).toHaveLength(2); expect(r.cells).toHaveLength(4)
+    for (const c of r.cells) { const g = r.groups.find(q => q.d === (c.d < 2 ? 'a' : 'b'))!; expect(c.x).toBeGreaterThanOrEqual(g.x - 1e-6); expect(c.y).toBeGreaterThanOrEqual(g.y + 18 - 1e-6); expect(c.x + c.w).toBeLessThanOrEqual(g.x + g.w + 1e-6); expect(c.y + c.h).toBeLessThanOrEqual(g.y + g.h + 1e-6) }
   })
   it('fills the whole area without overlap', () => {
     const t = treemap([50, 30, 10, 5, 3, 2].map(v => ({ v, d: v })), 600, 400)
@@ -244,5 +310,24 @@ describe('stock proxy', () => {
     expect((await fetch(`${base}/api/health`)).status).toBe(200)
     expect((await fetch(`${base}/`, { method: 'POST' })).status).toBe(405)
     await new Promise(r => s.close(r))
+  })
+  it('keeps quotes and lists to what Yahoo accepts', () => {
+    expect(plan('/api/yahoo/quotes', q('symbols=AAPL,^GSPC')).url).toContain('symbols=AAPL,%5EGSPC&')
+    expect(plan('/api/yahoo/quotes', q(`symbols=${Array(21).fill('A').join(',')}`)).status).toBe(400)
+    expect(plan('/api/yahoo/quotes', q('symbols=A,,B')).status).toBe(400)
+    expect(plan('/api/yahoo/list', q('id=ms_energy&count=50')).url).toContain('scrIds=ms_energy&count=50')
+    expect(plan('/api/yahoo/list', q('id=other')).status).toBe(400); expect(plan('/api/yahoo/list', q('id=ms_energy&count=9999')).status).toBe(400)
+  })
+  it('works as a Cloudflare Worker for its own page and for allowed sites only', async () => {
+    const kept = new Map<string, string>(), later: Promise<unknown>[] = []
+    vi.stubGlobal('caches', { default: { match: async (r: Request) => (kept.has(r.url) ? new Response(kept.get(r.url)) : undefined), put: async (r: Request, v: Response) => { kept.set(r.url, await v.text()) } } })
+    const up = vi.fn(async (_u: string) => new Response('{"chart":{}}')); vi.stubGlobal('fetch', up)
+    const env = { ALLOW: 'https://Someone.github.io/TA-vision/', ASSETS: { fetch: async () => new Response('page') } }, now = Math.floor(Date.now() / 6e4) * 60
+    const go = (headers: Record<string, string>, path = `/api/yahoo/chart?symbol=AAPL&interval=1d&period1=60&period2=${now}`) => worker.fetch({ url: `https://app.test${path}`, method: 'GET', headers: new Headers(headers) }, env, { waitUntil: (p: Promise<unknown>) => later.push(p) }) as Promise<Response>
+    const a = await go({ origin: 'https://someone.github.io' }); expect(a.status).toBe(200); expect(a.headers.get('access-control-allow-origin')).toBe('https://someone.github.io')
+    expect((await go({ 'sec-fetch-site': 'same-origin' })).status).toBe(200)
+    expect((await go({ origin: 'https://other.test' })).status).toBe(403); expect((await go({})).status).toBe(403)
+    expect(up).toHaveBeenCalledTimes(1); await Promise.all(later); expect(kept.size).toBe(1)
+    expect(await (await go({}, '/')).text()).toBe('page')
   })
 })

@@ -2,10 +2,9 @@ import type { Bar } from '../engine/types'
 import type { Interval } from '../engine/intervals'
 
 export interface SymbolInfo { id: string; name: string; kind: string; exchange: string }
-export interface Quote { symbol: string; price: number; /** percent over 24h or since the previous close */ chg: number; vol?: number; high?: number; low?: number; t: number }
-export interface Ticker extends Quote { quoteVol: number }
-export interface Depth { bids: [number, number][]; asks: [number, number][] }
-export interface Tape { t: number; p: number; q: number; buy: boolean }
+export interface Quote { symbol: string; price: number; /** percent since the previous close */ chg: number; /** units traded in the current session */ vol?: number; high?: number; low?: number; t: number; name?: string }
+/** One row of a market list. */
+export interface Ticker extends Quote { cap?: number; sector?: string }
 export type Stop = () => void
 
 export interface Provider {
@@ -18,114 +17,58 @@ export interface Provider {
   session?: boolean
   /** Bars strictly older than `end`, oldest first. An empty result means no more history. */
   history(sym: string, i: Interval, o: { end?: number; limit: number }): Promise<Bar[]>
-  stream(sym: string, i: Interval, onBar: (b: Bar) => void, onState: (live: boolean) => void): Stop
-  quotes(syms: string[], cb: (q: Quote) => void): Stop
+  /** Bars from time `from` on, as they form. `keep` tells whether to carry on while the page is hidden. */
+  stream(sym: string, i: Interval, from: number, onBar: (b: Bar) => void, onState: (live: boolean) => void, keep: () => boolean): Stop
+  /** One answer per known symbol. Symbols without a price are left out. */
+  quotes(syms: string[]): Promise<Quote[]>
+  /** How often to ask for quotes again, in milliseconds. */
+  every: number
   search(q: string): Promise<SymbolInfo[]>
-  tickers?(): Promise<Ticker[]>
-  depth?(sym: string, cb: (d: Depth) => void): Stop
-  tape?(sym: string, cb: (t: Tape) => void): Stop
 }
 
 export class FeedError extends Error {
   constructor(msg: string, public kind: 'network' | 'symbol' | 'limit' | 'setup' = 'network') { super(msg) }
 }
 
-/** Fetch JSON with a timeout, trying each base URL in turn when the network itself fails. */
-export async function getJson<T>(bases: string[], path: string, name: string): Promise<T> {
-  let last: unknown
-  for (const b of bases) {
-    const ac = new AbortController()
-    const tm = setTimeout(() => ac.abort(), 15000)
-    try {
-      const r = await fetch(b + path, { signal: ac.signal })
-      if (r.status === 429 || r.status === 418) throw new FeedError(`${name} is limiting requests. Wait a minute and try again.`, 'limit')
-      if (r.status === 400 || r.status === 404) {
-        const body = await r.json().catch(() => null)
-        throw new FeedError(body?.msg ?? body?.message ?? body?.error ?? `${name} does not know this symbol.`, 'symbol')
-      }
-      if (!r.ok) throw new Error(`HTTP ${r.status}`)
-      return (await r.json()) as T
-    } catch (e) {
-      if (e instanceof FeedError) throw e
-      last = e
-    } finally { clearTimeout(tm) }
-  }
-  void last
-  throw new FeedError(`Cannot reach ${name}. It may be blocked on this network or in this country.`)
+/** Fetch JSON with a timeout. */
+export async function getJson<T>(url: string, name: string): Promise<T> {
+  const ac = new AbortController(), tm = setTimeout(() => ac.abort(), 15000)
+  try {
+    const r = await fetch(url, { signal: ac.signal })
+    if (r.status === 429) throw new FeedError(`${name} is limiting requests. Wait a minute and try again.`, 'limit')
+    if (r.status === 400 || r.status === 404) {
+      const body = await r.json().catch(() => null)
+      // An answer that is not JSON comes from a web server that has no such address, not from the price source.
+      if (!body) throw new FeedError(`${name} is not connected.`, 'setup')
+      throw new FeedError(body.message ?? body.error ?? `${name} does not know this symbol.`, 'symbol')
+    }
+    if (!r.ok) throw new Error(`HTTP ${r.status}`)
+    return (await r.json().catch(() => { throw new FeedError(`${name} is not connected.`, 'setup') })) as T
+  } catch (e) {
+    throw e instanceof FeedError ? e : new FeedError(`Cannot reach ${name}. Check your connection, then try again.`)
+  } finally { clearTimeout(tm) }
 }
 
 /**
- * One shared socket per venue. Keeps a set of wanted streams, resubscribes after reconnecting,
- * and batches changes so that opening 16 charts sends one message.
+ * Run `f` again and again. It returns how long to wait, in milliseconds. While the page is hidden it pauses, unless
+ * `keep` says otherwise, and catches up as soon as the page is shown again.
  */
-export class Hub {
-  private ws: WebSocket | null = null
-  private want = new Map<string, Set<(m: any) => void>>()
-  private states = new Set<(live: boolean) => void>()
-  private sent = new Set<string>()
-  private timer: ReturnType<typeof setTimeout> | null = null
-  private retry = 0
-  private url = 0
-  private idle: ReturnType<typeof setTimeout> | null = null
-  live = false
-  constructor(private o: { urls: string[]; encode: (keys: string[], on: boolean) => string[]; route: (m: any) => string | string[] | null }) {}
-
-  on(key: string, cb: (m: any) => void, onState?: (live: boolean) => void): Stop {
-    let s = this.want.get(key)
-    if (!s) { s = new Set(); this.want.set(key, s) }
-    s.add(cb)
-    if (onState) { this.states.add(onState); onState(this.live) }
-    if (this.idle) { clearTimeout(this.idle); this.idle = null }
-    this.sync()
-    return () => {
-      const q = this.want.get(key)
-      q?.delete(cb)
-      if (q && !q.size) this.want.delete(key)
-      if (onState) this.states.delete(onState)
-      this.sync()
-      if (!this.want.size) this.idle = setTimeout(() => { if (!this.want.size) this.ws?.close() }, 5000)
-    }
+export function loop(f: () => number | Promise<number>, keep: () => boolean = () => false, first = 0): Stop {
+  let t: ReturnType<typeof setTimeout> | undefined, off = false, busy = false, due = Date.now() + first
+  const doc = typeof document === 'undefined' ? null : document
+  const run = async () => {
+    clearTimeout(t)
+    if (off || busy) return
+    if (Date.now() < due - 5) { t = setTimeout(run, due - Date.now()); return }
+    if (doc?.hidden && !keep()) { t = setTimeout(run, 5000); return }
+    busy = true
+    let ms = 30000
+    try { ms = await f() } finally { busy = false; due = Date.now() + ms; if (!off) t = setTimeout(run, ms) }
   }
-  private sync() {
-    if (this.timer) return
-    this.timer = setTimeout(() => {
-      this.timer = null
-      if (!this.ws) { if (this.want.size) this.open(); return }
-      if (this.ws.readyState !== 1) return
-      const add = [...this.want.keys()].filter(k => !this.sent.has(k)), del = [...this.sent].filter(k => !this.want.has(k))
-      for (const [ks, on] of [[del, false], [add, true]] as const) for (let i = 0; i < ks.length; i += 150) for (const m of this.o.encode(ks.slice(i, i + 150), on)) this.ws.send(m)
-      add.forEach(k => this.sent.add(k))
-      del.forEach(k => this.sent.delete(k))
-    }, 60)
-  }
-  private set(live: boolean) { if (live !== this.live) { this.live = live; this.states.forEach(f => f(live)) } }
-  private open() {
-    let ws: WebSocket
-    try { ws = new WebSocket(this.o.urls[this.url % this.o.urls.length]) } catch { this.again(); return }
-    this.ws = ws
-    ws.onopen = () => { this.retry = 0; this.sent.clear(); this.set(true); this.sync() }
-    ws.onmessage = e => {
-      let m: any
-      try { m = JSON.parse(e.data as string) } catch { return }
-      const k = this.o.route(m)
-      if (k === null) return
-      for (const key of Array.isArray(k) ? k : [k]) this.want.get(key)?.forEach(f => f(m))
-    }
-    ws.onclose = () => { if (this.ws !== ws) return; this.ws = null; this.sent.clear(); this.set(false); this.again() }
-    ws.onerror = () => ws.close()
-  }
-  private again() {
-    if (!this.want.size) return
-    if (this.retry > 1) this.url++
-    setTimeout(() => { if (!this.ws && this.want.size) this.open() }, Math.min(30000, 800 * 2 ** this.retry++))
-  }
-}
-
-/** Call `f` now and every `ms` while the page is visible. */
-export function poll(f: () => void, ms: number): Stop {
-  f()
-  const t = setInterval(() => { if (typeof document === 'undefined' || !document.hidden) f() }, ms)
-  return () => clearInterval(t)
+  const seen = () => { if (!doc!.hidden) void run() }
+  doc?.addEventListener('visibilitychange', seen)
+  void run()
+  return () => { off = true; clearTimeout(t); doc?.removeEventListener('visibilitychange', seen) }
 }
 /** Small random spread so that many watchers do not fire together. */
 export const jitter = (ms: number) => ms * (0.9 + Math.random() * 0.2)

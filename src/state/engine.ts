@@ -25,7 +25,7 @@ function paper() {
     if (k === key) return
     key = k
     stop()
-    stop = watchQuotes(syms, on)
+    stop = watchQuotes(syms, on, true)
   }
   sync()
   useStore.subscribe((s, p) => { if (s.account !== p.account && !s.guest) sync() })
@@ -75,22 +75,29 @@ function clock() {
 
 let chan: BroadcastChannel | null = null
 let quiet = false
-/** Popped-out windows follow the symbol of whichever window changed it last. */
+/** Popped-out windows follow the main one and the other way round. A page opened from someone's link stays apart. */
 function link() {
+  const { guest, popped } = useStore.getState()
+  if (guest && !popped) return
   try { chan = new BroadcastChannel('ta-vision') } catch { return }
   chan.onmessage = e => {
-    const m = e.data
-    if (m?.k === 'symbol' && typeof m.v === 'string' && useStore.getState().guest !== m.guest) { quiet = true; if (activeCell(useStore.getState()).symbol !== m.v) useStore.getState().setSymbol(m.v); quiet = false }
+    const m = e.data, S = useStore.getState()
+    if (m?.k === 'symbol' && typeof m.v === 'string' && m.popped === !S.popped) { quiet = true; if (activeCell(S).symbol !== m.v) S.setSymbol(m.v); quiet = false }
   }
-  useStore.subscribe((s, p) => { if (!quiet && s.recent !== p.recent) chan?.postMessage({ k: 'symbol', v: s.recent[0], guest: s.guest }) })
+  useStore.subscribe((s, p) => { if (!quiet && s.recent !== p.recent) chan?.postMessage({ k: 'symbol', v: s.recent[0], popped: s.popped }) })
 }
 
 let begun = false
-export function startEngine() {
+/** `scripts` is false after a start that never finished, in case one of them was the reason. */
+export function startEngine(scripts = true) {
   if (begun) return
   begun = true
-  registerScripts(useStore.getState().scripts)
+  if (scripts) registerScripts(useStore.getState().scripts)
   useStore.subscribe((s, p) => { if (s.scripts !== p.scripts) { registerScripts(s.scripts); runtimes.forEach(r => { if (r.cell.inds.some(i => i.id.startsWith('script:'))) r.compute(true) }) } })
-  paper(); clock(); link()
-  if (!useStore.getState().guest) startAlerts()
+  clock()
+  // Orders, alerts and the link between windows belong to the person's own page, not to a layout that is only being looked at.
+  const own = () => { paper(); startAlerts() }
+  link()
+  if (!useStore.getState().guest) own()
+  else { const off = useStore.subscribe(s => { if (!s.guest) { off(); if (!chan) link(); own() } }) }
 }

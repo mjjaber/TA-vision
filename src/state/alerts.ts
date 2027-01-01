@@ -1,5 +1,5 @@
 /** Watches alert conditions while the page is open, and checks what was missed after it was closed. */
-import { getSeries, label, release, type Series } from '../data/feed'
+import { fetchBars, getSeries, label, release, type Series } from '../data/feed'
 import { CondEval, describe, type Cond } from '../engine/conditions'
 import { bucketEnd, iv } from '../engine/intervals'
 import type { Bar } from '../engine/types'
@@ -17,13 +17,21 @@ export function crossed(op: string, v: number, from: number, to: number): boolea
 }
 /** First finished bar after `since` on which the alert was true, for alerts missed while closed. */
 export function missed(a: Pick<Alert, 'conds' | 'interval'>, bars: Bar[], since: number, now: number): number | null {
-  const i = iv(a.interval), L = levelOf(a)
-  const hits = L ? null : new CondEval(bars, i.ms).all(a.conds)
-  for (let k = 1; k < bars.length; k++) {
-    const end = bucketEnd(bars[k].t, i)
-    if (end <= since || end > now) continue
-    // A level can be reached inside the bar, so the whole range counts.
-    if (L ? crossed(L.op, L.v, bars[k - 1].c, bars[k].h) || crossed(L.op, L.v, bars[k - 1].c, bars[k].l) : hits![k]) return k
+  const i = iv(a.interval), hits = new CondEval(bars, i.ms).all(a.conds)
+  for (let k = 1; k < bars.length; k++) { const end = bucketEnd(bars[k].t, i); if (end > since && end <= now && hits[k]) return k }
+  return null
+}
+/**
+ * First time after `since` that price passed a level, from fine bars. `seen` is the price at that moment. The bar that
+ * was running then may have touched the level earlier, so only its close counts.
+ */
+export function missedLevel(op: string, v: number, bars: Bar[], ms: number, since: number, seen?: number): { t: number; p: number } | null {
+  let from = seen
+  for (const b of bars) {
+    if (b.t + ms <= since) { if (seen === undefined) from = b.c; continue }
+    const hit = (x: number, y: number) => crossed(op, v, x, y)
+    if (b.t < since ? from !== undefined && hit(from, b.c) : (from !== undefined && (hit(from, b.h) || hit(from, b.l))) || hit(b.h, b.c) || hit(b.l, b.c)) return { t: b.t + ms, p: b.c }
+    from = b.c
   }
   return null
 }
@@ -54,6 +62,9 @@ export async function sendWebhook(url: string, msg: string): Promise<string | nu
   try { const r = await fetch(url, { method: 'POST', ...webhookBody(url, msg) }); return r.ok ? null : `The webhook answered with an error (${r.status}).` } catch { return 'The webhook could not be reached. It may not accept requests from a browser.' }
 }
 
+/** Android browsers have the notification setting, but only let installed apps use it. */
+export const canNotify = () => typeof Notification !== 'undefined' && !/Android/i.test(navigator.userAgent)
+
 function fire(a: Alert, symbol: string, price: number, t: number, late: boolean) {
   const s = useStore.getState()
   const text = a.note.trim() || alertText(a.conds), msg = `${label(symbol)} ${price}: ${text}`
@@ -64,13 +75,29 @@ function fire(a: Alert, symbol: string, price: number, t: number, late: boolean)
   s.toast(late ? `Missed while closed: ${msg}` : msg, 'alert')
   if (late) return
   if (a.sound) beep()
-  try { if (typeof Notification !== 'undefined' && Notification.permission === 'granted') new Notification(a.name || label(symbol), { body: msg, tag: a.id + symbol }) } catch { /* Some browsers only allow this from a service worker. */ }
+  try { if (canNotify() && Notification.permission === 'granted') new Notification(a.name || label(symbol), { body: msg, tag: a.id + symbol }) } catch { /* Some browsers only allow this from a service worker. */ }
   if (a.webhook) void sendWebhook(a.webhook, msg).then(e => { if (e) useStore.getState().toast(e, 'error') })
 }
 
-interface Watch { s: Series; off: () => void; prev: number; firedBar: number; last: number; timer: ReturnType<typeof setTimeout> | null; ready: boolean }
+interface Watch { s: Series; off: () => void; prev: number; firedBar: number; last: number; timer: ReturnType<typeof setTimeout> | null; ready: boolean; /** still looking at what happened while the page was closed */ behind: boolean }
 const watches = new Map<string, Watch>()
-const mark = (id: string, sym: string, t: number) => useStore.setState(s => ({ alerts: s.alerts.map(a => (a.id === id ? { ...a, checked: { ...a.checked, [sym]: t } } : a)) }))
+const mark = (id: string, sym: string, t: number, p: number) => useStore.setState(s => ({ alerts: s.alerts.map(a => (a.id === id ? { ...a, checked: { ...a.checked, [sym]: t }, seen: { ...a.seen, [sym]: p } } : a)) }))
+
+/** What happened while the page was closed. */
+async function catchUp(a: Alert, sym: string, w: Watch, now: number) {
+  const since = a.checked[sym] ?? a.created, L = levelOf(a), i = iv(a.interval), bars = w.s.bars, p = bars[bars.length - 1].c
+  let hit: { t: number; p: number } | null = null
+  // A minute is not worth a request: nothing was closed for longer than a reload takes.
+  if (L && a.freq !== 'close' && now - since > 5000) {
+    const k = ['1m', '5m', '15m', '1h', '1D'].find(x => (now - since) / iv(x).ms <= 900) ?? '1D', from = a.seen?.[sym]
+    try { hit = missedLevel(L.op, L.v, await fetchBars(sym, k, 1000), iv(k).ms, since, from) } catch { hit = missedLevel(L.op, L.v, bars, i.ms, since, from) }
+  } else if (!L || a.freq === 'close') { const k = missed(a, bars, since, now); if (k !== null) hit = { t: bucketEnd(bars[k].t, i), p: bars[k].c } }
+  w.behind = false
+  const cur = useStore.getState().alerts.find(x => x.id === a.id)
+  if (!cur?.active || !watches.has(keyOf(cur, sym))) return
+  mark(a.id, sym, now, p)
+  if (hit) fire(cur, sym, hit.p, Math.min(now, hit.t), true)
+}
 
 function check(id: string, sym: string, w: Watch) {
   const a = useStore.getState().alerts.find(x => x.id === id)
@@ -78,14 +105,7 @@ function check(id: string, sym: string, w: Watch) {
   if (!a?.active || w.s.status !== 'ready' || n < 2) return
   const now = Date.now(), b = bars[n - 1], i = iv(a.interval)
   if (a.expires && now > a.expires) { useStore.setState(s => ({ alerts: s.alerts.map(x => (x.id === id ? { ...x, active: false } : x)) })); return }
-  if (!w.ready) {
-    w.ready = true
-    w.prev = b.c
-    const since = a.checked[sym] ?? a.created, k = missed(a, bars, since, now)
-    w.last = b.t
-    mark(id, sym, now)
-    if (k !== null) { fire(a, sym, bars[k].c, bucketEnd(bars[k].t, i), true); if (a.freq === 'once') return }
-  }
+  if (!w.ready) { w.ready = true; w.prev = b.c; w.last = b.t; void catchUp(a, sym, w, now) }
   const L = levelOf(a)
   if (L && a.freq !== 'close') {
     const hit = crossed(L.op, L.v, w.prev, b.c)
@@ -100,17 +120,19 @@ function check(id: string, sym: string, w: Watch) {
   } else if (all[n - 1] && w.firedBar !== b.t) { w.firedBar = b.t; fire(a, sym, b.c, now, false) }
 }
 
+const keyOf = (a: Alert, sym: string) => `${a.id}|${sym}|${a.interval}|${JSON.stringify(a.conds)}|${a.freq}`
 function sync(alerts: Alert[]) {
   const want = new Map<string, { a: Alert; sym: string }>()
-  for (const a of alerts) if (a.active) for (const sym of a.symbols) want.set(`${a.id}|${sym}|${a.interval}|${JSON.stringify(a.conds)}|${a.freq}`, { a, sym })
+  for (const a of alerts) if (a.active) for (const sym of a.symbols) want.set(keyOf(a, sym), { a, sym })
   for (const [k, w] of watches) if (!want.has(k)) { w.off(); if (w.timer) clearTimeout(w.timer); release(w.s); watches.delete(k) }
   for (const [k, { a, sym }] of want) {
     if (watches.has(k)) continue
-    const s = getSeries(sym, a.interval), w: Watch = { s, off: () => {}, prev: NaN, firedBar: 0, last: 0, timer: null, ready: false }
+    const s = getSeries(sym, a.interval), hold = s.hold(), w: Watch = { s, off: () => {}, prev: NaN, firedBar: 0, last: 0, timer: null, ready: false, behind: true }
     watches.set(k, w)
     const quick = !!levelOf(a) && a.freq !== 'close'
     const run = () => check(a.id, sym, w)
-    w.off = s.on(q => { if (q === 'status') return; if (quick) run(); else w.timer ??= setTimeout(() => { w.timer = null; run() }, 1000) })
+    const off = s.on(q => { if (q === 'status') return; if (quick) run(); else w.timer ??= setTimeout(() => { w.timer = null; run() }, 1000) })
+    w.off = () => { off(); hold() }
     if (s.status === 'ready') setTimeout(run)
   }
 }
@@ -129,9 +151,14 @@ function begin() {
   useStore.subscribe(s => { if (!s.guest) go(s.alerts) })
   // Remember how far each alert has been checked, so that reopening the page can look back.
   setInterval(() => {
-    const t = Date.now(), live = new Set<string>()
-    for (const [k, w] of watches) if (w.ready && w.s.live) { const [id, sym] = k.split('|'); live.add(`${id}|${sym}`) }
-    if (live.size) useStore.setState(s => ({ alerts: (seen = s.alerts.map(a => (a.active && a.symbols.some(y => live.has(`${a.id}|${y}`)) ? { ...a, checked: { ...a.checked, ...Object.fromEntries(a.symbols.filter(y => live.has(`${a.id}|${y}`)).map(y => [y, t])) } } : a))) }))
+    const t = Date.now(), now = new Map<string, number>()
+    for (const [k, w] of watches) if (w.ready && !w.behind && w.s.live && w.s.bars.length) { const [id, sym] = k.split('|'); now.set(`${id}|${sym}`, w.s.bars[w.s.bars.length - 1].c) }
+    if (now.size) useStore.setState(s => ({ alerts: (seen = s.alerts.map(a => { const ys = a.active ? a.symbols.filter(y => now.has(`${a.id}|${y}`)) : []; return ys.length ? { ...a, checked: { ...a.checked, ...Object.fromEntries(ys.map(y => [y, t])) }, seen: { ...a.seen, ...Object.fromEntries(ys.map(y => [y, now.get(`${a.id}|${y}`)!])) } } : a })) }))
   }, 30000)
 }
-export const alertState = (a: Alert) => { for (const [k, w] of watches) if (k.startsWith(`${a.id}|`)) return w.s.status === 'error' ? 'error' : w.s.live ? 'live' : 'waiting'; return leader.on ? 'waiting' : 'other' }
+export const alertState = (a: Alert): 'live' | 'waiting' | 'error' | 'other' | 'paused' => {
+  const S = useStore.getState()
+  if (S.guest) return S.popped ? 'other' : 'paused'
+  for (const [k, w] of watches) if (k.startsWith(`${a.id}|`)) return w.s.status === 'error' ? 'error' : w.s.live ? 'live' : 'waiting'
+  return leader.on ? 'waiting' : 'other'
+}

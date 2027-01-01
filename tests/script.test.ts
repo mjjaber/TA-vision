@@ -104,5 +104,29 @@ describe('strategies', () => {
     expect(r.trades[0].why).toBe('Reversed')
     expect(r.trades[1].why).toBe('Stop loss')
   })
+  const strat = (body: string, head = 'default_qty_type=strategy.fixed, default_qty_value=10') => run(`strategy("s", ${head})\n${body}`).backtest!
+  it('closes part of a position by quantity or percent', () => {
+    const r = strat('if bar_index == 10\n    strategy.entry("L", strategy.long)\nif bar_index == 20\n    strategy.close("L", qty_percent=40)\nif bar_index == 30\n    strategy.close("L", qty=1)\nif bar_index == 40\n    strategy.close("other")\nif bar_index == 50\n    strategy.close_all()')
+    expect(r.trades.map(t => [t.i2, t.qty])).toEqual([[21, 4], [31, 1], [51, 5]])
+  })
+  it('obeys a condition given to strategy.close', () => {
+    for (const c of ['strategy.close("L", bar_index == 20)', 'strategy.close("L", when=bar_index == 20)']) expect(strat(`if bar_index == 10\n    strategy.entry("L", strategy.long)\n${c}`).trades.map(t => t.i2), c).toEqual([21])
+  })
+  it('counts profit and loss ticks from the entry price', () => {
+    const r = strat('if bar_index == 10\n    strategy.entry("L", strategy.long)\nstrategy.exit("x", "L", profit=1, loss=1000000)'), t = r.trades[0]
+    expect(t.why).toBe('Take profit'); expect(t.p2).toBeGreaterThan(t.p1)
+  })
   it('refuses order calls in an indicator', () => expect(() => run('indicator("t")\nstrategy.entry("L", strategy.long)')).toThrow(/strategy\(/))
+})
+
+describe('limits', () => {
+  const timed = (src: string, budget = 200) => { const t = Date.now(); expect(() => run(src, { budget }), src).toThrow(); return Date.now() - t }
+  it('stops scripts that never end, soon after their time is up', () => {
+    const long = ['indicator("t")\nwhile true\n    x = 1', 'indicator("t")\nfor i = 0 to 1e9\n    x = ta.sma(close, 5)', 'indicator("t")\na = array.new_float(100000, 1)\nwhile true\n    x = array.sum(a)', `indicator("t")\nf0(x) => x + 1\n${Array.from({ length: 30 }, (_, k) => `f${k + 1}(x) => f${k}(x) + f${k}(x)`).join('\n')}\nplot(f30(1))`]
+    for (const s of long) expect(timed(s), s.slice(0, 80)).toBeLessThan(1500)
+  })
+  it('caps arrays and text', () => {
+    for (const s of ['a = array.new_float(1e9, 0)', 'a = array.from(1)\nwhile true\n    array.unshift(a, 1)', 'a = array.from(1)\nwhile true\n    array.insert(a, 0, 1)']) expect(() => run(`indicator("t")\n${s}`, { budget: 20000 }), s).toThrow(/too large/)
+    expect(() => run('indicator("t")\nvar s = "ab"\ns := s + s')).toThrow(/too long/)
+  })
 })

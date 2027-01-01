@@ -36,8 +36,12 @@ export interface Trade {
   open?: boolean
 }
 
-interface Pending { id: string; dir: 1 | -1; qty?: number; limit?: number; stop?: number }
-export interface Bracket { stop?: number; limit?: number; trail?: number }
+interface Pending { id: string; dir: 1 | -1; qty?: number; limit?: number; stop?: number; /** Adds to or takes from the position instead of turning it around. */ net?: boolean }
+/** Part of a position to close. Nothing set means all of it. */
+export interface Part { from?: string; qty?: number; pct?: number }
+/** A stop, target or trailing stop. `loss`, `profit` and `gain` are distances from the entry price, used when no price is given. */
+export interface Exit extends Part { id: string; stop?: number; loss?: number; limit?: number; profit?: number; trail?: number; /** The trail starts once price has reached this. */ start?: number; gain?: number }
+interface Lot { id: string; dir: 1 | -1; qty: number; q0: number; i: number; p: number; fee: number; /** exits that already took their part of it */ used: Set<string> }
 
 /**
  * Broker emulator. Orders placed on bar i fill from bar i+1, at its open for market orders.
@@ -49,11 +53,11 @@ export class Broker {
   cash: number
   pos = 0
   avg = 0
-  private lots: { dir: 1 | -1; qty: number; i: number; p: number; fee: number }[] = []
+  private lots: Lot[] = []
   private pend = new Map<string, Pending>()
-  private closing: string | null = null
-  private bracket: Bracket = {}
-  private next: Bracket = {}
+  private closing: (Part & { why: string })[] = []
+  private exits = new Map<string, Exit>()
+  private next = new Map<string, Exit>()
   private best = 0
   private worst = 0
   private trailRef = NaN
@@ -65,68 +69,97 @@ export class Broker {
   }
   get entries() { return this.lots.length }
 
-  order(id: string, dir: 1 | -1, o: { qty?: number; limit?: number; stop?: number } = {}) {
+  order(id: string, dir: 1 | -1, o: { qty?: number; limit?: number; stop?: number; net?: boolean } = {}) {
     if (this.ruined) return
     if (this.s.side === 'long' && dir === -1) { this.close('Opposite signal'); return }
     if (this.s.side === 'short' && dir === 1) { this.close('Opposite signal'); return }
     this.pend.set(id, { id, dir, ...o })
   }
-  cancel(id?: string) { if (id === undefined) this.pend.clear(); else this.pend.delete(id) }
-  close(why = 'Exit signal') { if (this.pos) this.closing = why }
-  /** Direction the next bracket applies to: a waiting entry if there is one, else the open position. */
-  get exitDir(): 1 | -1 {
-    for (const o of this.pend.values()) if (!this.pos || o.dir !== Math.sign(this.pos)) return o.dir
-    return this.pos < 0 ? -1 : 1
-  }
-  /** Attach a stop/target. While an entry is waiting it is held for the position that entry opens. */
-  setBracket(b: Bracket) {
-    if (!this.pos || this.exitDir !== Math.sign(this.pos)) this.next = b
-    else this.bracket = b
+  cancel(id?: string) { if (id === undefined) { this.pend.clear(); this.next.clear() } else this.pend.delete(id) }
+  close(why = 'Exit signal', part: Part = {}) { if (this.pos) this.closing.push({ ...part, why }) }
+  /** Attach a stop or target. While the entry it belongs to is waiting, it is held for the position that entry opens. */
+  exit(x: Exit) {
+    const key = `${x.id}|${x.from ?? ''}`, side = Math.sign(this.pos)
+    if ([...this.pend.values()].some(o => (x.from === undefined || o.id === x.from) && o.dir !== side)) this.next.set(key, x)
+    else if (this.pos) this.exits.set(key, x)
   }
 
   private px(p: number, dir: 1 | -1) { return p * (1 + (dir * this.s.slippage) / 100) }
 
-  private exitAll(i: number, price: number, why: string) {
-    const b = this.bars[i]
-    for (const l of this.lots) {
-      const fee = (l.qty * price * this.s.commission) / 100
-      const gross = l.dir * (price - l.p) * l.qty
+  /** Close all or part of the position, oldest entry first. An exit with a key takes its part of each entry only once. */
+  private reduce(i: number, price: number, why: string, part: Part = {}, key?: string) {
+    const ls = this.lots.filter(l => (part.from === undefined || l.id === part.from) && (key === undefined || !l.used.has(key)))
+    // An attached exit counts its percentage from the size that was bought. A plain close counts from what is left.
+    let left = part.qty ?? (part.pct === undefined ? Infinity : (ls.reduce((t, l) => t + (key === undefined ? l.qty : l.q0), 0) * part.pct) / 100)
+    for (const l of ls) {
+      if (key !== undefined) l.used.add(key)
+      if (!(left > 0)) continue
+      const q = Math.min(l.qty, left), paid = (l.fee * q) / l.qty, fee = (q * price * this.s.commission) / 100, gross = l.dir * (price - l.p) * q
       this.cash += gross - fee
-      const cost = l.p * l.qty
-      this.trades.push({ dir: l.dir, qty: l.qty, i1: l.i, t1: this.bars[l.i].t, p1: l.p, i2: i, t2: b.t, p2: price, pnl: gross - fee - l.fee, pnlPct: (100 * (gross - fee - l.fee)) / cost, mfe: this.best, mae: this.worst, fees: fee + l.fee, why })
+      this.trades.push({ dir: l.dir, qty: q, i1: l.i, t1: this.bars[l.i].t, p1: l.p, i2: i, t2: this.bars[i].t, p2: price, pnl: gross - fee - paid, pnlPct: (100 * (gross - fee - paid)) / (l.p * q), mfe: this.best, mae: this.worst, fees: fee + paid, why })
+      l.qty -= q; l.fee -= paid; left -= q
     }
-    this.lots = []
-    this.pos = 0
-    this.avg = 0
-    this.bracket = {}
-    this.trailRef = NaN
+    this.lots = this.lots.filter(l => l.qty > l.q0 * 1e-9)
+    const size = this.lots.reduce((t, l) => t + l.qty, 0)
+    this.pos = this.lots.length ? this.lots[0].dir * size : 0
+    this.avg = size ? this.lots.reduce((t, l) => t + l.p * l.qty, 0) / size : 0
+    if (!this.pos) { this.exits.clear(); this.trailRef = NaN }
   }
 
   private enter(i: number, o: Pending, raw: number) {
-    const price = this.px(raw, o.dir)
-    if (this.pos && Math.sign(this.pos) !== o.dir) this.exitAll(i, price, 'Reversed')
-    if (this.lots.length >= Math.max(1, this.s.pyramiding)) return false
+    const price = this.px(raw, o.dir), against = this.pos !== 0 && Math.sign(this.pos) !== o.dir
+    if (against && !o.net) this.reduce(i, price, 'Reversed')
+    if (!o.net && this.lots.length >= Math.max(1, this.s.pyramiding)) return false
     const eq = this.cash + this.pos * (raw - this.avg)
     if (eq <= 0) { this.ruined = true; return false }
     const f = this.s.commission / 100
     // Full-equity sizing leaves room for the entry fee.
-    const qty = o.qty ?? (this.s.sizeMode === 'units' ? this.s.size : this.s.sizeMode === 'cash' ? this.s.size / price : (eq * this.s.size) / 100 / (price * (1 + f)))
+    let qty = o.qty ?? (this.s.sizeMode === 'units' ? this.s.size : this.s.sizeMode === 'cash' ? this.s.size / price : (eq * this.s.size) / 100 / (price * (1 + f)))
+    if (against && o.net) { const had = Math.abs(this.pos); this.reduce(i, price, 'Order', { qty }); qty -= had }
     if (!(qty > 0)) return false
     const fee = qty * price * f
     this.cash -= fee
     this.avg = (this.avg * Math.abs(this.pos) + price * qty) / (Math.abs(this.pos) + qty)
     this.pos += o.dir * qty
-    if (!this.lots.length) { this.best = 0; this.worst = 0; this.trailRef = price; this.bracket = this.next; this.next = {} }
-    this.lots.push({ dir: o.dir, qty, i, p: price, fee })
+    if (!this.lots.length) { this.best = 0; this.worst = 0; this.trailRef = price; this.exits = this.next; this.next = new Map() }
+    this.lots.push({ id: o.id, dir: o.dir, qty, q0: qty, i, p: price, fee, used: new Set() })
     return true
+  }
+
+  /** Fill the stops and targets that bar i reached. */
+  private work(i: number) {
+    const b = this.bars[i], d = this.pos > 0 ? 1 : -1, avg = this.avg, s = this.s
+    const list: [string | undefined, Exit][] = [...this.exits]
+    if (s.sl || s.tp || s.trail) list.unshift([undefined, { id: '', loss: s.sl ? (avg * s.sl) / 100 : undefined, profit: s.tp ? (avg * s.tp) / 100 : undefined, trail: s.trail ? (avg * s.trail) / 100 : undefined }])
+    const stops: { at: number; why: string; key?: string; x: Exit }[] = [], goals: typeof stops = []
+    for (const [key, x] of list) {
+      const fixed = x.stop ?? (x.loss === undefined ? NaN : avg - d * x.loss), begin = x.start ?? (x.gain === undefined ? undefined : avg + d * x.gain)
+      // The trail uses the best price before this bar, because the order of high and low inside it is unknown.
+      const trail = x.trail && (begin === undefined || d * (this.trailRef - begin) >= 0) ? this.trailRef - d * x.trail : NaN
+      const byTrail = !(d * fixed >= d * trail) && !Number.isNaN(trail), stop = byTrail ? trail : fixed, goal = x.limit ?? (x.profit === undefined ? NaN : avg + d * x.profit)
+      if (d === 1 ? b.l <= stop : b.h >= stop) stops.push({ at: stop, why: byTrail ? 'Trailing stop' : 'Stop loss', key, x })
+      if (d === 1 ? b.h >= goal : b.l <= goal) goals.push({ at: goal, why: 'Take profit', key, x })
+    }
+    for (const h of stops.sort((p, q) => d * (q.at - p.at))) {
+      if (!this.pos) return
+      const p = this.px(d === 1 ? Math.min(b.o, h.at) : Math.max(b.o, h.at), (-d) as 1 | -1)
+      this.worst = Math.min(this.worst, (100 * d * (p - avg)) / avg)
+      this.reduce(i, p, h.why, h.x, h.key)
+    }
+    for (const h of goals.sort((p, q) => d * (p.at - q.at))) {
+      if (!this.pos) return
+      const p = d === 1 ? Math.max(b.o, h.at) : Math.min(b.o, h.at)
+      this.best = Math.max(this.best, (100 * d * (p - avg)) / avg)
+      this.reduce(i, p, h.why, h.x, h.key)
+    }
   }
 
   /** Work the orders on bar i, then mark equity to its close. */
   step(i: number) {
     const b = this.bars[i]
     let midBar = false
-    if (this.closing && this.pos) this.exitAll(i, this.px(b.o, this.pos > 0 ? -1 : 1), this.closing)
-    this.closing = null
+    for (const c of this.closing) if (this.pos) this.reduce(i, this.px(b.o, this.pos > 0 ? -1 : 1), c.why, c)
+    this.closing.length = 0
     for (const o of [...this.pend.values()]) {
       if (o.limit === undefined && o.stop === undefined) { this.pend.delete(o.id); this.enter(i, o, b.o); continue }
       let at: number | null = null
@@ -134,30 +167,7 @@ export class Broker {
       else if (o.limit !== undefined && (o.dir === 1 ? b.l <= o.limit : b.h >= o.limit)) at = o.dir === 1 ? Math.min(b.o, o.limit) : Math.max(b.o, o.limit)
       if (at !== null) { this.pend.delete(o.id); if (this.enter(i, o, at)) midBar = true }
     }
-    if (this.pos && !midBar) {
-      const d = this.pos > 0 ? 1 : -1
-      const k = this.bracket
-      const stops: number[] = []
-      if (k.stop !== undefined && !Number.isNaN(k.stop)) stops.push(k.stop)
-      if (this.s.sl) stops.push(this.avg * (1 - (d * this.s.sl) / 100))
-      // The trail uses the best price before this bar, because the order of high and low inside it is unknown.
-      const tr = k.trail ?? (this.s.trail ? (this.avg * this.s.trail) / 100 : 0)
-      if (tr) stops.push(this.trailRef - d * tr)
-      const stop = stops.length ? (d === 1 ? Math.max(...stops) : Math.min(...stops)) : NaN
-      const tgts: number[] = []
-      if (k.limit !== undefined && !Number.isNaN(k.limit)) tgts.push(k.limit)
-      if (this.s.tp) tgts.push(this.avg * (1 + (d * this.s.tp) / 100))
-      const tgt = tgts.length ? (d === 1 ? Math.min(...tgts) : Math.max(...tgts)) : NaN
-      if (d === 1 ? b.l <= stop : b.h >= stop) {
-        const p = this.px(d === 1 ? Math.min(b.o, stop) : Math.max(b.o, stop), (-d) as 1 | -1)
-        this.worst = Math.min(this.worst, (100 * d * (p - this.avg)) / this.avg)
-        this.exitAll(i, p, tr && stop === this.trailRef - d * tr ? 'Trailing stop' : 'Stop loss')
-      } else if (d === 1 ? b.h >= tgt : b.l <= tgt) {
-        const p = d === 1 ? Math.max(b.o, tgt) : Math.min(b.o, tgt)
-        this.best = Math.max(this.best, (100 * d * (p - this.avg)) / this.avg)
-        this.exitAll(i, p, 'Take profit')
-      }
-    }
+    if (this.pos && !midBar && (this.exits.size || this.s.sl || this.s.tp || this.s.trail)) this.work(i)
     if (this.pos) {
       const d = this.pos > 0 ? 1 : -1
       this.best = Math.max(this.best, (100 * d * ((d === 1 ? b.h : b.l) - this.avg)) / this.avg)
@@ -172,8 +182,8 @@ export class Broker {
     const closed = this.trades.length
     if (this.pos && n) {
       // Report the open position at the last price without altering realised equity.
-      const cash = this.cash, lots = [...this.lots], pos = this.pos, avg = this.avg
-      this.exitAll(n - 1, this.bars[n - 1].c, 'Still open')
+      const cash = this.cash, lots = this.lots.map(l => ({ ...l })), pos = this.pos, avg = this.avg
+      this.reduce(n - 1, this.bars[n - 1].c, 'Still open')
       for (let k = closed; k < this.trades.length; k++) this.trades[k].open = true
       this.cash = cash; this.lots = lots; this.pos = pos; this.avg = avg
     }
@@ -200,7 +210,7 @@ export function stats(trades: Trade[], eq: Float64Array, bars: Bar[], s: Backtes
   const mean = rets.length ? sum(rets) / rets.length : 0
   const sd = Math.sqrt(sum(rets.map(r => (r - mean) ** 2)) / Math.max(1, rets.length - 1))
   const dsd = Math.sqrt(sum(rets.map(r => Math.min(0, r) ** 2)) / Math.max(1, rets.length))
-  // Annualise from the real span covered, so stock sessions and 24/7 markets both work.
+  // Annualise from the real span covered, because stocks trade for only part of each day.
   const years = n > 1 ? (bars[n - 1].t - bars[0].t + ms) / (365.25 * 864e5) : 0
   const per = years > 0 ? Math.sqrt(n / years) : 0
   const end = n ? eq[n - 1] : s.capital

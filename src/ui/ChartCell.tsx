@@ -10,6 +10,7 @@ import { allowed, buyingPower } from '../state/paper'
 import { priceOf } from '../state/engine'
 import { CellRuntime, register, type IndResult } from '../state/runtime'
 import { layoutOf, uid, useStore, type Cell, type Settings } from '../state/store'
+import { useName } from './hooks'
 import { Icon } from './icons'
 import { big, Color, cx, Float, Group, IconBtn, Item, px, tone } from './kit'
 import { download, csv } from '../state/share'
@@ -134,7 +135,7 @@ export const ChartCell = memo(function ChartCell({ cell, index, many, area }: { 
         {err.kind === 'setup' && <button type="button" className="btn primary" onClick={() => S.set({ modal: { k: 'settings' } })}>Open settings</button>}
         <button type="button" className={cx('btn', err.kind !== 'setup' && 'primary')} onClick={() => s!.retry()}>Try again</button>
         <button type="button" className="btn" onClick={() => S.set({ active: index, modal: { k: 'search', for: 'symbol' } })}>Pick another symbol</button>
-        <button type="button" className="btn" onClick={() => S.setSymbol('SIM:ORBIT', cell.id)}>Use simulated data</button>
+        <button type="button" className="btn" onClick={() => S.setSymbol('SIM:QUARTZ', cell.id)}>Use simulated data</button>
       </div></div>}
       {s?.status === 'ready' && !r!.bars.length && <div className="state">Not enough history for this chart type here.</div>}
       {!edge && s?.status === 'ready' && <button type="button" className="latest" style={{ right: panes.axis + 10 }} onClick={() => chart.current?.reset()} aria-label="Go to the latest bar" title="Go to the latest bar"><Icon n="stepf" size={16} /></button>}
@@ -150,7 +151,7 @@ export const ChartCell = memo(function ChartCell({ cell, index, many, area }: { 
 
 function moveLine(id: string, price: number, c: Chart) {
   const s = useStore.getState(), p = +price.toFixed(c.dp), [k, v] = id.split(':'), symbol = c.symbol
-  if (k === 'alert') s.set({ alerts: s.alerts.map(a => { const q = a.conds[0]; return a.id === v && q.k === 'cmp' ? { ...a, conds: [{ ...q, b: { k: 'num', v: p } }], checked: {}, created: Date.now() } : a }) })
+  if (k === 'alert') s.set({ alerts: s.alerts.map(a => { const q = a.conds[0]; return a.id === v && q.k === 'cmp' ? { ...a, conds: [{ ...q, b: { k: 'num', v: p } }], checked: {}, seen: {}, created: Date.now() } : a }) })
   else if (k === 'ord') s.set({ account: { ...s.account, orders: s.account.orders.map(o => (o.id === v ? { ...o, price: p } : o)) } })
   else if (k === 'sl' || k === 'tp') s.set({ account: { ...s.account, positions: s.account.positions.map(x => (x.symbol === symbol ? { ...x, [k]: p } : x)) } })
 }
@@ -164,7 +165,7 @@ function Legend({ cell, r, panes, hover }: { cell: Cell; r: CellRuntime; panes: 
   useEffect(() => { hover.subs.add(tick); return () => { hover.subs.delete(tick) } }, [hover])
   const b = r.bars, n = b.length, i = hover.i !== null && hover.i >= 0 && hover.i < n ? hover.i : n - 1, q = b[i], dp = r.chart?.dp ?? 2
   const prev = b[i - 1]?.c ?? q?.o, chg = q ? (q.c / prev - 1) * 100 : 0
-  const S = useStore.getState(), live = r.series?.live, replaying = useStore(s => s.replay.on)
+  const S = useStore.getState(), live = r.series?.live, replaying = useStore(s => s.replay.on), name = useName(cell.symbol)
   const p = isFormula(cell.symbol) ? null : providerOf(cell.symbol)
   const main = [...r.results.values()].filter(x => x.pane === 'main')
   // Keep the candles visible: in small charts, and when the list is long, it starts folded.
@@ -174,12 +175,12 @@ function Legend({ cell, r, panes, hover }: { cell: Cell; r: CellRuntime; panes: 
       <div className="sym">
         <button type="button" className="lsym" onClick={() => S.set({ active: layoutOf(S).cells.findIndex(c => c.id === cell.id), modal: { k: 'search', for: 'symbol' } })} title="Change symbol">{label(cell.symbol)}</button>
         <span className="liv">{iv(cell.interval).key}</span>
-        {p && p.id !== 'SIM' && <span className="lsrc">{p.name}</span>}
-        {cell.symbol.includes('SIM:') ? <span className="tag sim">Simulated</span> : replaying ? <span className="tag">Replay</span> : r.series?.status === 'ready' && <span className={cx('dot', live ? 'live' : 'off')} title={live ? (p?.session ? 'Updating, prices may be delayed by the source' : 'Live') : 'Not connected. Reconnecting.'} />}
+        {name && !tiny && <span className="lsrc lname1">{name}</span>}
+        {cell.symbol.includes('SIM:') ? <span className="tag sim">Simulated</span> : replaying ? <span className="tag">Replay</span> : r.series?.status === 'ready' && <span className={cx('dot', live ? 'live' : 'off')} title={live ? `Updating from ${p?.name ?? 'the sources'}. Some exchanges are delayed.` : 'No answer from the source. Trying again.'} />}
         {q && <span className="ohlc">{!tiny && <><i>O</i>{q.o.toFixed(dp)} <i>H</i>{q.h.toFixed(dp)} <i>L</i>{q.l.toFixed(dp)} </>}<i>C</i>{q.c.toFixed(dp)} <em className={tone(chg)}>{chg >= 0 ? '+' : '−'}{Math.abs(chg).toFixed(2)}%</em></span>}
         {r.boxSize > 0 && <span className="lsrc">Box {px(r.boxSize)}</span>}
       </div>
-      {!shut && cell.compares.map(c => { const e = r.compareState(c.symbol), k = r.chart?.compares.find(x => x.symbol === c.symbol)?.v[i]; return <div className="lrow" key={c.symbol}><i className="mk" style={{ background: c.color }} /><span className="ln">{label(c.symbol)}</span><span className="lv">{e?.status === 'error' ? 'Not available' : val(k, 2, false)}</span><span className="la"><IconBtn n="x" size={14} label={`Remove ${label(c.symbol)}`} onClick={() => S.cell(cell.id, { compares: cell.compares.filter(x => x !== c) })} /></span></div> })}
+      {!shut && cell.compares.map(c => { const e = r.compareState(c.symbol), k = r.chart?.compares.find(x => x.symbol === c.symbol)?.v[i]; return <div className="lrow" key={c.symbol}><i className="mk" style={{ backgroundColor: c.color }} /><span className="ln">{label(c.symbol)}</span><span className="lv">{e?.status === 'error' ? 'Not available' : val(k, 2, false)}</span><span className="la"><IconBtn n="x" size={14} label={`Remove ${label(c.symbol)}`} onClick={() => S.cell(cell.id, { compares: cell.compares.filter(x => x !== c) })} /></span></div> })}
       {!shut && main.map(x => <Row key={x.inst.uid} x={x} i={i} dp={dp} />)}
       {main.length + cell.compares.length > 0 && <button type="button" className="lshut" onClick={() => setPick(!shut)} aria-expanded={!shut} aria-label={shut ? 'Show indicator list' : 'Hide indicator list'}><Icon n={shut ? 'down' : 'up'} size={14} />{shut && main.length + cell.compares.length}</button>}
     </div>
@@ -195,7 +196,7 @@ function Row({ x, i, dp }: { x: IndResult; i: number; dp: number }) {
   const open = () => S.set({ modal: { k: 'indicator', uid: x.inst.uid } })
   return <div className={cx('lrow', x.inst.hidden && 'hid')}>
     <button type="button" className="ln" onClick={open} title={`${d?.name ?? 'Indicator'} settings`}>{d?.short ?? 'Missing script'} {args && <small>{args}</small>}{x.inst.tf && <small> {x.inst.tf}</small>}</button>
-    {x.error ? <span className="lerr" title={x.error}>{x.error}</span> : shown.map(({ p, f }) => <span className="lv" key={p.k} title={f!.label}><i className="mk" style={{ background: x.inst.style[p.k]?.color ?? p.colors?.[i] ?? f!.color }} />{d?.underlay ? big(p.v[i]) : val(p.v[i], dp, x.pane === 'main')}</span>)}
+    {x.error ? <span className="lerr" title={x.error}>{x.error}</span> : shown.map(({ p, f }) => <span className="lv" key={p.k} title={f!.label}><i className="mk" style={{ backgroundColor: x.inst.style[p.k]?.color ?? p.colors?.[i] ?? f!.color }} />{d?.underlay ? big(p.v[i]) : val(p.v[i], dp, x.pane === 'main')}</span>)}
     <span className="la"><IconBtn n={x.inst.hidden ? 'eyeoff' : 'eye'} size={14} label={x.inst.hidden ? 'Show' : 'Hide'} onClick={() => S.ind(x.inst.uid, { hidden: !x.inst.hidden })} /><IconBtn n="gear" size={14} label="Settings" onClick={open} /><IconBtn n="trash" size={14} label="Remove" onClick={() => S.ind(x.inst.uid, null)} /></span>
   </div>
 }

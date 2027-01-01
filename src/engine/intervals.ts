@@ -103,18 +103,19 @@ function merge(into: Bar, b: Bar) {
 
 /**
  * Roll bars up into a larger interval.
- * @param session anchor intraday buckets to each day's first bar (stocks) instead of 00:00 UTC (crypto/FX)
+ * @param session anchor intraday buckets to the first bar of each trading session instead of 00:00 UTC
  */
 export function aggregate(bars: Bar[], i: Interval, session = false): Bar[] {
   const out: Bar[] = []
   let cur: Bar | null = null
-  let day = -1
+  let prev = -Infinity
   let anchor: number | undefined
   const intraday = i.unit === 's' || i.unit === 'm' || i.unit === 'h'
   for (const b of bars) {
     if (session && intraday) {
-      const d = Math.floor(b.t / DAY)
-      if (d !== day) { day = d; anchor = b.t }
+      // A night without trades starts a new session. Going by the date would split sessions that run past midnight UTC.
+      if (b.t - prev > 7 * HOUR) anchor = b.t
+      prev = b.t
     }
     const s = bucketStart(b.t, i, session && intraday ? anchor : undefined)
     if (cur && cur.t === s) merge(cur, b)

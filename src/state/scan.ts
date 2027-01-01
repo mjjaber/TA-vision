@@ -4,19 +4,23 @@ import { CondEval, type Cond } from '../engine/conditions'
 import * as ta from '../engine/ta'
 import type { Bar } from '../engine/types'
 
-export interface ScanRow { symbol: string; price: number; chg: number; vol: number; rvol: number; rsi: number; atr: number; adx: number; trend: number; rating: number; hi: number; pattern: string; candle: string; hit: boolean }
+export interface ScanRow { symbol: string; name: string; price: number; chg: number; vol: number; cap: number; rvol: number; rsi: number; atr: number; adx: number; trend: number; rating: number; hi: number; pattern: string; candle: string; hit: boolean }
 
-export function scan(symbol: string, bars: Bar[], ms: number, conds: Cond[], quote?: { chg: number; quoteVol?: number }): ScanRow | null {
+export function scan(symbol: string, bars: Bar[], ms: number, conds: Cond[], quote?: { chg: number; vol?: number; cap?: number; name?: string }, now = Date.now()): ScanRow | null {
   const n = bars.length
   if (n < 60) return null
   const f = (g: (b: Bar) => number) => Float64Array.from(bars, g), h = f(b => b.h), l = f(b => b.l), c = f(b => b.c), v = f(b => b.v), i = n - 1
-  const ema = ta.ema(c, 50), last = bars[i], back = Math.max(0, n - 1 - Math.max(1, Math.round(864e5 / ms)))
+  const ema = ta.ema(c, 50), last = bars[i], day = (k: number) => Math.floor(bars[k].t / 864e5)
+  // Without a quote, today's move is counted from the last bar of the day before.
+  let back = n - 2
+  while (back > 0 && day(back) === day(i)) back--
+  // Volume is judged on a finished bar. The last one may still be filling up.
+  const d = last.t + ms <= now ? i : i - 1
   const av = ta.sma(v, 20), win = h.slice(-250)
   const pat = chartPatterns(h, l, c).filter(p => p.i2 > n - 30 && (p.status === 'forming' || p.status === 'confirmed')).at(-1), cd = candlePatterns(bars, n - 3).at(-1)
   return {
-    symbol, price: last.c, chg: quote?.chg ?? (last.c / c[back] - 1) * 100, vol: quote?.quoteVol ?? bars.slice(back + 1).reduce((s, b) => s + b.v * b.c, 0),
-    // The last bar is still forming, so the one before it is compared with its own average.
-    rvol: av[i - 1] ? v[i - 1] / av[i - 1] : NaN, rsi: ta.rsi(c, 14)[i], atr: (ta.atr(h, l, c, 14)[i] / last.c) * 100, adx: ta.dmi(h, l, c, 14).adx[i],
+    symbol, name: quote?.name ?? '', price: last.c, chg: quote?.chg ?? (last.c / c[back] - 1) * 100, vol: quote?.vol ?? bars.slice(back + 1).reduce((t, b) => t + b.v, 0), cap: quote?.cap ?? NaN,
+    rvol: av[d - 1] ? v[d] / av[d - 1] : NaN, rsi: ta.rsi(c, 14)[i], atr: (ta.atr(h, l, c, 14)[i] / last.c) * 100, adx: ta.dmi(h, l, c, 14).adx[i],
     trend: (last.c / ema[i] - 1) * 100, rating: technicalRating(h, l, c, v).all[i], hi: (last.c / Math.max(...win) - 1) * 100, pattern: pat ? pat.name : '', candle: cd?.name ?? '',
     hit: conds.length ? !!new CondEval(bars, ms).all(conds)[i] : true,
   }
@@ -46,10 +50,15 @@ export function treemap<T>(items: { v: number; d: T }[], W: number, H: number): 
   if (row.length) flush()
   return out
 }
+/** Boxes grouped under a heading each. Groups and items are sized by their values. */
+export function grouped<T>(items: { v: number; d: T; g: string }[], W: number, H: number, head = 18): { groups: Box<string>[]; cells: Box<T>[] } {
+  const by = new Map<string, { v: number; d: T }[]>()
+  for (const i of items) if (i.v > 0) by.set(i.g, [...(by.get(i.g) ?? []), i])
+  const gs = [...by].map(([g, xs]) => ({ v: xs.reduce((s, x) => s + x.v, 0), d: g })).sort((a, b) => b.v - a.v), groups = treemap(gs, W, H)
+  return { groups, cells: groups.flatMap(b => { const top = b.h > head * 2.5 ? head : 0; return treemap([...by.get(b.d)!].sort((x, y) => y.v - x.v), b.w, b.h - top).map(c => ({ ...c, x: c.x + b.x, y: c.y + b.y + top })) }) }
+}
 /** Diverging scale with a neutral middle. */
 export function heat(x: number, max: number, dark: boolean): string {
   const t = Math.max(-1, Math.min(1, x / max)), a = Math.sqrt(Math.abs(t)), mid = dark ? [52, 54, 59] : [214, 213, 209], end = t >= 0 ? (dark ? [18, 128, 112] : [94, 190, 176]) : dark ? [184, 54, 52] : [240, 138, 134]
   return `rgb(${mid.map((m, i) => Math.round(m + (end[i] - m) * a)).join(',')})`
 }
-/** Stablecoins and wrapped duplicates add nothing to a market overview. */
-export const dull = (s: string) => /^(USDC|FDUSD|TUSD|USDP|BUSD|DAI|EUR|AEUR|EURI|USD1|USDE|XUSD|BFUSD|RLUSD|WBTC|WBETH|BNSOL|PAXG|XAUT|USDS?|PYUSD|U)-?USD[TC]?$/.test(s)

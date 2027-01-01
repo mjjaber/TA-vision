@@ -1,5 +1,6 @@
-import { useEffect, useReducer, useState } from 'react'
-import { lastQuote, watchQuotes, type Quote } from '../data/feed'
+import { useEffect, useReducer, useState, useSyncExternalStore } from 'react'
+import { lastQuote, onQuoteIssue, quoteIssue, watchQuotes, type FeedError, type Quote } from '../data/feed'
+import { nameOf, onNames } from '../data/names'
 import { onRuntimes, runtimes, type CellRuntime } from '../state/runtime'
 import { activeCell, useStore } from '../state/store'
 
@@ -29,3 +30,11 @@ export function useQuotes(symbols: string[]): Map<string, Quote> {
   }, [key])
   return m
 }
+/** Why a list has no prices, if its source is failing. */
+export function useIssue(symbols: string[]): FeedError | null {
+  const [, bump] = useReducer((x: number) => x + 1, 0)
+  useEffect(() => onQuoteIssue(bump), [])
+  return quoteIssue(symbols)
+}
+/** Company name of a symbol, as soon as it is known. */
+export const useName = (symbol: string) => useSyncExternalStore(onNames, () => nameOf(symbol))

@@ -5,7 +5,8 @@ import { niceStep, type Footprint } from '../engine/profile'
 import type { Arr, Bar, IndicatorOutput, Marker, PlotDef, PlotType } from '../engine/types'
 import { compact, DEFAULT_STYLE, hit, paint, toolById, type Drawing, type DrawStyle, type Prim, type Proj, type Pt, type XY } from './drawings'
 
-export type ChartType = 'candles' | 'hollow' | 'volcandles' | 'bars' | 'line' | 'step' | 'area' | 'baseline' | 'hlc' | 'highlow' | 'columns' | 'heikin' | 'renko' | 'range' | 'linebreak' | 'kagi' | 'pnf' | 'footprint'
+export const CHART_TYPES = ['candles', 'hollow', 'volcandles', 'bars', 'line', 'step', 'area', 'baseline', 'hlc', 'highlow', 'columns', 'heikin', 'renko', 'range', 'linebreak', 'kagi', 'pnf', 'footprint'] as const
+export type ChartType = (typeof CHART_TYPES)[number]
 export type ScaleMode = 'linear' | 'log' | 'pct'
 export interface Theme { bg: string; grid: string; line: string; text: string; muted: string; label: string; labelText: string; up: string; down: string; accent: string }
 export interface PlotStyle { color?: string; width?: number; type?: PlotType; hidden?: boolean }

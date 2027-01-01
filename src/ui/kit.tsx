@@ -102,12 +102,12 @@ export function Seg<T extends string>({ value, onChange, options, label }: { val
 }
 export const SWATCHES = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263', '#8b8d93', '#e7e6e3', '#26a69a', '#ef5350']
 export function Color({ value, onChange, label }: { value: string; onChange: (v: string) => void; label: string }) {
-  return <Pop label={label} className="clr" trigger={<i style={{ background: value }} />} cls="swp">
+  return <Pop label={label} className="clr" trigger={<i style={{ backgroundColor: value }} />} cls="swp">
     <div className="sws">{SWATCHES.map(c => <Swatch key={c} c={c} on={c === value} set={onChange} />)}</div>
     <label className="custom">Custom <input type="color" value={value.slice(0, 7)} onChange={e => onChange(e.target.value)} /></label>
   </Pop>
 }
-function Swatch({ c, on, set }: { c: string; on: boolean; set: (c: string) => void }) { const close = useClose(); return <button type="button" className={cx('sw1', on && 'on')} style={{ background: c }} aria-label={c} onClick={() => { set(c); close() }} /> }
+function Swatch({ c, on, set }: { c: string; on: boolean; set: (c: string) => void }) { const close = useClose(); return <button type="button" className={cx('sw1', on && 'on')} style={{ backgroundColor: c }} aria-label={c} onClick={() => { set(c); close() }} /> }
 
 export interface SourceOpt { v: string; label: string }
 export function ParamFields({ defs, value, onChange, sources = [] }: { defs: ParamDef[]; value: Params; onChange: (p: Params) => void; sources?: SourceOpt[] }) {

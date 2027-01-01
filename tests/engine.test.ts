@@ -42,6 +42,10 @@ describe('intervals', () => {
     const open = Date.UTC(2024, 4, 15, 13, 30), b = Array.from({ length: 13 }, (_, i) => ({ t: open + i * 30 * 6e4, o: 1, h: 1, l: 1, c: 1, v: 1 }))
     expect(aggregate(b, iv('1h'), true).map(x => (x.t - open) / H)).toEqual([0, 1, 2, 3, 4, 5, 6])
   })
+  it('keeps a session whole when it runs past midnight UTC, and starts a new one after each night', () => {
+    const days = [0, 1].flatMap(d => Array.from({ length: 8 }, (_, i) => ({ t: Date.UTC(2024, 4, 15 + d, 20) + i * H, o: 1, h: 1, l: 1, c: 1, v: 1 }))), a = aggregate(days, iv('3h'), true)
+    expect(a.map(x => [x.t, x.v])).toEqual([0, 24].flatMap(d => [[0, 3], [3, 3], [6, 2]].map(([h, v]) => [Date.UTC(2024, 4, 15, 20) + (d + h) * H, v])))
+  })
   it('picks the largest usable native interval', () => {
     const nat = ['1s', '1m', '3m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M']
     expect([['45m', '15m'], ['7m', '1m'], ['10s', '1s'], ['3h', '1h'], ['2W', '1W'], ['3M', '1M'], ['3D', '1D'], ['12h', '4h']].map(([a]) => baseInterval(iv(a), nat)?.key)).toEqual(['15m', '1m', '1s', '1h', '1W', '1M', '1D', '4h'])
@@ -87,6 +91,30 @@ describe('broker', () => {
     const r = go(flat, { sizeMode: 'percent', size: 100, commission: 1 }, (k, i) => { if (i === 0) k.order('L', 1) })
     const t = r.trades[0]
     expect(t.qty * t.p1 * 1.01).toBeCloseTo(1000, 6)
+  })
+  const up = mk([[100, 100, 100, 100], [100, 101, 99, 100], [100, 112, 100, 111], [111, 124, 110, 123], [123, 124, 90, 92], [92, 93, 91, 92]])
+  const part = (t: { qty: number; p2: number; why: string }[]) => t.map(x => [x.qty, x.p2, x.why])
+  it('takes each partial target once and leaves the rest running', () => {
+    const r = go(up, { size: 10 }, (k, i) => { if (i === 0) k.order('L', 1); k.exit({ id: 'a', from: 'L', pct: 50, limit: 110, stop: 95 }); k.exit({ id: 'b', from: 'L', limit: 120, stop: 95 }) })
+    expect(part(r.trades)).toEqual([[5, 110, 'Take profit'], [5, 120, 'Take profit']]); expect(r.stats.net).toBe(150); expect(r.equity[5]).toBe(1150)
+    const s = go(up, { size: 10 }, (k, i) => { if (i === 0) k.order('L', 1); k.exit({ id: 'a', qty: 3, limit: 110 }); k.exit({ id: 'b', stop: 95 }) })
+    expect(part(s.trades)).toEqual([[3, 110, 'Take profit'], [7, 95, 'Stop loss']])
+  })
+  it('splits entry fees over partial exits without losing any', () => {
+    const r = go(up, { size: 10, commission: 1 }, (k, i) => { if (i === 0) k.order('L', 1); k.exit({ id: 'a', pct: 30, limit: 110 }); if (i === 3) k.close('x', { pct: 50 }); if (i === 4) k.close() })
+    expect(r.trades.reduce((t, x) => t + x.pnl, 0)).toBeCloseTo(r.equity[5] - 1000, 8); expect(r.trades.map(t => t.qty)).toEqual([3, 3.5, 3.5])
+  })
+  it('closes only the named entry', () => {
+    const r = go(up, { size: 1, pyramiding: 2 }, (k, i) => { if (i === 0) k.order('A', 1); if (i === 1) k.order('B', 1); if (i === 2) { k.close('x', { from: 'A' }); k.close('y', { from: 'nobody' }) } })
+    expect(r.trades.map(t => [t.i1, t.i2, t.open ?? false])).toEqual([[1, 3, false], [2, 5, true]])
+  })
+  it('nets a plain order against the position instead of turning it around', () => {
+    const r = go(up, { size: 5 }, (k, i) => { if (i === 0) k.order('L', 1); if (i === 1) k.order('o', -1, { qty: 2, net: true }); if (i === 2) k.order('p', -1, { qty: 4, net: true }) })
+    expect(r.trades.map(t => [t.dir, t.qty, t.i2, t.open ?? false])).toEqual([[1, 2, 2, false], [1, 3, 3, false], [-1, 1, 5, true]])
+  })
+  it('starts a trail only after price has come far enough', () => {
+    const b = mk([[100, 100, 100, 100], [100, 102, 97, 101], [101, 103, 96, 102], [102, 111, 101, 110], [110, 111, 105, 106]]), f = (gain?: number) => go(b, {}, (k, i) => { if (i === 0) k.order('L', 1); k.exit({ id: 'x', trail: 5, gain }) }).trades[0]
+    expect(f()).toMatchObject({ i2: 2, p2: 97 }); expect(f(10)).toMatchObject({ i2: 4, p2: 106, why: 'Trailing stop' })
   })
   const wave = path([100, 120, 95, 130, 90, 125, 100, 140, 85, 120, 100], 30)
   it('every built-in strategy trades and its equity equals the sum of its trades', () => {

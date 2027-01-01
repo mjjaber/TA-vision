@@ -1,11 +1,11 @@
 import { aggregate, baseInterval, bucketStart, iv, type Interval } from '../engine/intervals'
 import type { Bar } from '../engine/types'
-import { binance, binanceFutures } from './binance'
-import { coinbase, kraken, twelve, yahooProvider } from './others'
-import { FeedError, type Provider, type Quote, type Stop, type SymbolInfo } from './provider'
+import { learn } from './names'
+import { FeedError, loop, type Provider, type Quote, type Stop, type SymbolInfo } from './provider'
 import { sim } from './sim'
+import { twelve, yahooProvider } from './stocks'
 
-export const PROVIDERS: Provider[] = [binance, binanceFutures, coinbase, kraken, yahooProvider, twelve, sim]
+export const PROVIDERS: Provider[] = [yahooProvider, twelve, sim]
 const byId = new Map(PROVIDERS.map(p => [p.id, p]))
 
 /* ------------------------------------------------------------ symbols and formulas */
@@ -13,7 +13,7 @@ const byId = new Map(PROVIDERS.map(p => [p.id, p]))
 const SYM = /^[A-Z]+:[A-Z0-9.^=_&-]+/i
 type Tok = { k: 'sym' | 'num' | 'op'; v: string }
 /**
- * Split "BINANCE:BTCUSDT / BINANCE:ETHUSDT * 2" into tokens. Tickers may contain "-" (BTC-USD),
+ * Split "STOCK:AAPL / STOCK:MSFT * 2" into tokens. Tickers may contain "-" (BRK-B),
  * so a minus sign between two symbols needs spaces around it.
  */
 export function tokens(s: string): Tok[] | null {
@@ -79,7 +79,7 @@ export function combine(legs: Bar[][], f: (v: number[]) => number): Bar[] {
 
 export const providerOf = (symbol: string): Provider | null => byId.get(symbol.split(':')[0].toUpperCase()) ?? null
 export const ticker = (symbol: string) => symbol.slice(symbol.indexOf(':') + 1)
-/** Short form for headings: "BTCUSDT", or the formula with its exchange prefixes removed. */
+/** Short form for headings: "AAPL", or the formula with its source prefixes removed. */
 export const label = (symbol: string) => (isFormula(symbol) ? symbol.replace(/[A-Z]+:/g, '') : ticker(symbol))
 
 /* ------------------------------------------------------------ shared bar series */
@@ -98,6 +98,8 @@ export class Series {
   /** Bumped when history changes, as opposed to the last bar ticking. */
   epoch = 0
   refs = 0
+  /** How many watchers, such as alerts, need updates while the page is hidden. */
+  awake = 0
   private subs = new Set<(kind: 'tick' | 'history' | 'status') => void>()
   private raw: Bar[] = []
   private base: Interval | null = null
@@ -120,7 +122,7 @@ export class Series {
     try {
       if (isFormula(this.symbol)) { await this.startFormula(); return }
       const p = providerOf(this.symbol)
-      if (!p) throw new FeedError(`Unknown source in "${this.symbol}". Use a prefix such as BINANCE: or STOCK:.`, 'symbol')
+      if (!p) throw new FeedError(`Unknown source in "${this.symbol}". Use STOCK: for stocks, as in STOCK:AAPL.`, 'symbol')
       this.p = p
       this.sym = ticker(this.symbol)
       this.base = baseInterval(this.interval, p.intervals)
@@ -136,7 +138,7 @@ export class Series {
       this.status = 'ready'
       this.epoch++
       this.emit('history')
-      this.stop = p.stream(this.sym, this.base, b => this.tick(b), live => this.setLive(live))
+      this.stop = p.stream(this.sym, this.base, raw[raw.length - 1].t, b => this.tick(b), live => this.setLive(live), () => this.awake > 0)
     } catch (e) { if (!this.dropped) this.fail(e) }
   }
   private setLive(live: boolean) {
@@ -173,7 +175,7 @@ export class Series {
 
   private async startFormula() {
     const f = (this.formula = parseFormula(this.symbol))
-    if (!f) throw new FeedError('This formula is not valid. Example: BINANCE:BTCUSDT / BINANCE:ETHUSDT', 'symbol')
+    if (!f) throw new FeedError('This formula is not valid. Example: STOCK:AAPL / STOCK:MSFT', 'symbol')
     this.legs = f.syms.map(s => getSeries(s, this.interval.key))
     const offs = this.legs.map(l => l.on(k => this.fromLegs(k)))
     this.stop = () => { offs.forEach(o => o()); this.legs.forEach(release) }
@@ -208,6 +210,13 @@ export class Series {
       this.epoch++
       this.emit('history')
     } catch { /* Keep what is loaded; scrolling back again retries. */ } finally { this.loadingMore = false }
+  }
+  /** Keep updating while the page is hidden, until the returned function is called. */
+  hold(): Stop {
+    let on = true
+    const legs = this.legs.map(l => l.hold())
+    this.awake++
+    return () => { if (on) { on = false; this.awake--; legs.forEach(f => f()) } }
   }
   /** Load back to a date, or until `max` bars. */
   async until(t: number, max = 50000) { while (!this.done && this.status === 'ready' && this.bars.length < max && this.bars[0].t > t) { const n = this.bars.length; await this.more(); if (this.bars.length === n) break } }
@@ -244,43 +253,64 @@ export async function fetchBars(symbol: string, interval: string, limit: number)
 /* ------------------------------------------------------------ quotes */
 
 const last = new Map<string, Quote>()
-const qsubs = new Map<string, Set<(q: Quote) => void>>()
-const qstop = new Map<string, Stop>()
 export const lastQuote = (s: string) => last.get(s)
-/** Latest price for many symbols. Real-time venues push; stock sources are polled. */
-export function watchQuotes(symbols: string[], cb: (q: Quote) => void): Stop {
-  const need = symbols.filter(s => !qsubs.has(s))
-  for (const s of symbols) { const g = qsubs.get(s) ?? new Set(); g.add(cb); qsubs.set(s, g); const l = last.get(s); if (l) cb(l) }
-  const push = (q: Quote) => { last.set(q.symbol, q); qsubs.get(q.symbol)?.forEach(f => f(q)) }
+
+/** Everyone who wants quotes, and whether they still want them while the page is hidden. */
+const wants = new Map<string, Map<(q: Quote) => void, boolean>>()
+const desks = new Map<Provider, { stop: Stop; poke: () => void }>()
+const legs = new Map<string, Stop>()
+const issues = new Map<Provider, FeedError>(), isubs = new Set<() => void>()
+const push = (q: Quote) => { last.set(q.symbol, q); learn([q]); wants.get(q.symbol)?.forEach((_, f) => f(q)) }
+/** Ask once for the latest prices. A source that fails is noted, so that lists can say why they are empty. */
+export async function getQuotes(symbols: string[]): Promise<void> {
   const by = new Map<Provider, string[]>()
-  for (const s of need) {
+  for (const s of symbols) { const p = isFormula(s) ? null : providerOf(s); if (p) by.set(p, [...(by.get(p) ?? []), ticker(s)]) }
+  await Promise.all([...by].map(async ([p, ss]) => {
+    const was = issues.get(p)
+    try { (await p.quotes(ss)).forEach(push); issues.delete(p) } catch (e) { issues.set(p, e instanceof FeedError ? e : new FeedError(String(e))) }
+    if (issues.get(p)?.message !== was?.message) isubs.forEach(f => f())
+  }))
+}
+/** Why these symbols have no prices, if their source is failing. */
+export const quoteIssue = (symbols: string[]): FeedError | null => { for (const s of symbols) { const p = isFormula(s) ? null : providerOf(s), e = p && issues.get(p); if (e) return e } return null }
+export const onQuoteIssue = (f: () => void): Stop => { isubs.add(f); return () => isubs.delete(f) }
+/** One shared poller for each source, however many lists and charts ask. */
+function desk(p: Provider) {
+  const mine = (all: boolean) => [...wants].filter(([s, m]) => !isFormula(s) && providerOf(s) === p && (all || [...m.values()].some(Boolean))).map(([s]) => s)
+  let t: ReturnType<typeof setTimeout> | undefined
+  const stop = loop(async () => { const hidden = typeof document !== 'undefined' && document.hidden; await getQuotes(mine(!hidden)); return p.every }, () => mine(false).length > 0, 50)
+  desks.set(p, { stop: () => { clearTimeout(t); stop() }, poke: () => { clearTimeout(t); t = setTimeout(() => { const fresh = mine(true).filter(s => !last.has(s)); if (fresh.length) void getQuotes(fresh) }, 60) } })
+}
+/** Latest price for many symbols. `keep` carries on while the page is hidden, for orders that wait for a price. */
+export function watchQuotes(symbols: string[], cb: (q: Quote) => void, keep = false): Stop {
+  const used = new Set<Provider>()
+  for (const s of symbols) {
+    const g = wants.get(s) ?? new Map<(q: Quote) => void, boolean>(), known = last.get(s)
+    g.set(cb, keep)
+    wants.set(s, g)
+    if (known) cb(known)
     if (isFormula(s)) {
-      const sr = getSeries(s, '1h')
-      const f = () => { const b = sr.bars, e = b[b.length - 1]; if (!e) return; const a = b[Math.max(0, b.length - 25)]; push({ symbol: s, price: e.c, chg: (e.c / a.c - 1) * 100, t: e.t }) }
-      const off = sr.on(f)
+      if (legs.has(s)) continue
+      const sr = getSeries(s, '1D'), f = () => { const e = sr.bars.at(-1), a = sr.bars.at(-2); if (e) push({ symbol: s, price: e.c, chg: a ? (e.c / a.c - 1) * 100 : 0, t: e.t }) }, off = sr.on(f)
       f()
-      qstop.set(s, () => { off(); release(sr) })
-      continue
-    }
-    const p = providerOf(s)
-    if (p) by.set(p, [...(by.get(p) ?? []), s])
+      legs.set(s, () => { off(); release(sr) })
+    } else { const p = providerOf(s); if (p) used.add(p) }
   }
-  for (const [p, ss] of by) {
-    const stop = p.quotes(ss.map(ticker), push)
-    let left = ss.length
-    for (const s of ss) qstop.set(s, () => { if (--left === 0) stop() })
+  for (const p of used) { const d = desks.get(p); if (d) d.poke(); else desk(p) }
+  return () => {
+    for (const s of symbols) { const g = wants.get(s); g?.delete(cb); if (g && !g.size) { wants.delete(s); legs.get(s)?.(); legs.delete(s) } }
+    for (const [p, d] of desks) if (![...wants.keys()].some(s => !isFormula(s) && providerOf(s) === p)) { d.stop(); desks.delete(p) }
   }
-  return () => { for (const s of symbols) { const g = qsubs.get(s); g?.delete(cb); if (g && !g.size) { qsubs.delete(s); qstop.get(s)?.(); qstop.delete(s) } } }
 }
 
 export async function searchSymbols(q: string, only?: string): Promise<{ results: SymbolInfo[]; failed: { name: string; error: FeedError }[] }> {
-  const ps = PROVIDERS.filter(p => (only ? p.id === only : p.id !== 'TD'))
+  // Practice companies are invented, so they only show when asked for. Twelve Data needs the person's own key.
+  const ps = PROVIDERS.filter(p => (only ? p.id === only : p.id === 'STOCK'))
   const rs = await Promise.allSettled(ps.map(p => p.search(q)))
   const results: SymbolInfo[] = [], failed: { name: string; error: FeedError }[] = []
-  // Interleave venues so that one exchange cannot push the others off the first screen.
-  const lists = rs.map((r, k) => { if (r.status === 'fulfilled') return r.value; failed.push({ name: ps[k].name, error: r.reason instanceof FeedError ? r.reason : new FeedError(String(r.reason)) }); return [] })
-  for (let k = 0; k < 30; k++) for (const l of lists) if (l[k]) results.push(l[k])
+  rs.forEach((r, k) => { if (r.status === 'fulfilled') results.push(...r.value); else failed.push({ name: ps[k].name, error: r.reason instanceof FeedError ? r.reason : new FeedError(String(r.reason)) }) })
+  learn(results)
   return { results, failed }
 }
-export type { Depth, Quote, Tape, Ticker, SymbolInfo } from './provider'
+export type { Quote, Ticker, SymbolInfo } from './provider'
 export { FeedError }
