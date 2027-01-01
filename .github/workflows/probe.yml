@@ -1,0 +1,32 @@
+# Temporary: can GitHub's computers read prices from Yahoo, and how fast? Prints counts only.
+name: Probe
+on:
+  push:
+    branches: [claude/sharp-mendel-6mdeil]
+    paths: [.github/workflows/probe.yml]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: |
+          cat > p.mjs <<'X'
+          const H = 'https://query1.finance.yahoo.com', h = { 'user-agent': 'Mozilla/5.0', accept: 'application/json' }, count = {}, t0 = Date.now()
+          let bytes = 0
+          const get = async (u, k) => { let s = 'error', j = null; try { const r = await fetch(H + u, { headers: h, signal: AbortSignal.timeout(20000) }); const b = await r.text(); bytes += b.length; s = r.status; if (r.ok) try { j = JSON.parse(b) } catch { s = 'not json' } } catch (e) { s = e.name } count[k] ??= {}; count[k][s] = (count[k][s] ?? 0) + 1; return j }
+          const S = ['ms_technology', 'ms_communication_services', 'ms_consumer_cyclical', 'ms_financial_services', 'ms_healthcare', 'ms_industrials', 'ms_consumer_defensive', 'ms_energy', 'ms_basic_materials', 'ms_utilities', 'ms_real_estate'], syms = new Map()
+          for (const s of S) { const j = await get(`/v1/finance/screener/predefined/saved?scrIds=${s}&count=150`, 'list'); for (const q of j?.finance?.result?.[0]?.quotes ?? []) syms.set(q.symbol, q.marketCap ?? 0) }
+          const top = [...syms].sort((a, b) => b[1] - a[1]).slice(0, 500).map(x => x[0]); console.log('symbols', syms.size, top.slice(0, 5).join())
+          const list = top.length ? top : ['AAPL', 'MSFT', 'SPY']
+          for (let k = 0; k < list.length; k += 20) await get(`/v7/finance/spark?symbols=${list.slice(k, k + 20).map(encodeURIComponent).join()}&range=1d&interval=1d`, 'quotes')
+          const jobs = [...list], now = Math.floor(Date.now() / 1000); let bars = 0
+          await Promise.all(Array.from({ length: 5 }, async () => { for (let s; (s = jobs.shift());) { const j = await get(`/v8/finance/chart/${encodeURIComponent(s)}?interval=5m&period1=${now - 59 * 86400}&period2=${now}&includePrePost=false&events=split`, '5m'); bars += j?.chart?.result?.[0]?.timestamp?.length ?? 0 } }))
+          console.log('5m bars', bars, 'seconds', (Date.now() - t0) / 1000 | 0)
+          const two = list.slice(0, 120); await Promise.all(Array.from({ length: 5 }, async () => { for (let s; (s = two.shift());) { await get(`/v8/finance/chart/${encodeURIComponent(s)}?interval=60m&period1=${now - 729 * 86400}&period2=${now}&includePrePost=false`, '1h'); await get(`/v8/finance/chart/${encodeURIComponent(s)}?interval=1d&period1=0&period2=${now}`, '1d') } }))
+          console.log(JSON.stringify(count), 'MB', (bytes / 1e6) | 0, 'seconds', (Date.now() - t0) / 1000 | 0)
+          X
+          node p.mjs
