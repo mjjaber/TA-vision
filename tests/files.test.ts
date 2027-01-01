@@ -1,4 +1,4 @@
-import { fits } from '../src/data/names'
+import { fits, single } from '../src/data/names'
 import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -224,5 +224,7 @@ describe('collecting', () => {
     for (const [said, x] of [['trade desk', r('ADSK', 'Autodesk, Inc.')], ['american airlines', r('UAL', 'United Airlines Holdings, Inc.')], ['work', r('WDAY', 'Workday, Inc.')], ['hp', r('HPE', 'Hewlett Packard Enterprise Company')], ['sell', r('DB', 'Deutsche Bank Aktiengesellschaft')]] as const) expect([said, fits(said, x)]).toEqual([said, false])
     // Several names begin with the same word. The whole name is sure all the same.
     const all = [r('UAL', 'United Airlines Holdings, Inc.'), r('UNH', 'UnitedHealth Group Incorporated'), r('UPS', 'United Parcel Service, Inc.')]; expect(fits('united', all[0], all)).toBe(false); expect(fits('united airlines', all[0], all)).toBe(true); expect(fits('unitedhealth', all[1], all)).toBe(true); expect(fits('brk b', r('BRK-B', 'Berkshire Hathaway Inc.'))).toBe(true)
+    // “3 steel stocks” are some companies, “3 amazon stocks” are shares of one.
+    for (const [said, x, want] of [['amazon', r('AMZN', 'Amazon.com, Inc.'), true], ['ford', r('F', 'Ford Motor Company'), true], ['waters', r('WAT', 'Waters Corporation'), true], ['steel', r('STLD', 'Steel Dynamics, Inc.'), false], ['united', all[0], false], ['gold', { ...r('GLD', 'SPDR Gold Shares'), kind: 'Fund', alias: true }, false], ['google', { ...r('GOOGL', 'Alphabet Inc.'), kind: 'Stock', alias: true }, true]] as const) expect([said, single(said, x, said === 'united' ? all : [x])]).toEqual([said, want])
   })
 })

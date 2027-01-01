@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { available, label, lastQuote, searchSymbols } from '../data/feed'
-import { exact, fits, nameOf } from '../data/names'
+import { fits, nameOf, single } from '../data/names'
 import { hourly, markets, SECTORS } from '../data/stocks'
 import { ask, tell, tellAlso, tellStudy, type Ask, type Study } from '../engine/ask'
 import { bounds, sizeFor, tellPeriod, tellRank, type Period } from '../engine/lexicon'
@@ -49,13 +49,13 @@ function showing(p: Period | undefined, change: () => void) {
 const size = (k: string) => `On ${{ '1D': 'daily', '1W': 'weekly', '1M': 'monthly', '1h': 'hourly' }[k] ?? iv(k).label.replace(/^(\d+) (\w+?)s?$/, '$1-$2')} bars`
 
 /** The symbol a name stands for, and whether that is only a guess. */
-async function find(said: string, src: string): Promise<{ said: string; id?: string; guess?: string; /** it is the whole name or the ticker */ sure?: boolean; why?: string }[]> {
+async function find(said: string, src: string): Promise<{ said: string; id?: string; guess?: string; /** it is one company and no kind of company */ sure?: boolean; why?: string }[]> {
   let why = ''
   const look = async (q: string) => { const r = await searchSymbols(q, src); if (!r.results.length && r.failed[0]) why = r.failed[0].error.message; return r.results }
   let all = await look(said)
   if (!all.length && /['’]s$/.test(said)) all = await look(said.slice(0, -2))
   const r = all[0]
-  if (r) return [{ said, id: r.id, sure: exact(said, r), ...(fits(said, r, all) ? {} : { guess: r.name || label(r.id) }) }]
+  if (r) return [{ said, id: r.id, sure: single(said, r, all), ...(fits(said, r, all) ? {} : { guess: r.name || label(r.id) }) }]
   // "AAPL MSFT NVDA"
   return /^[A-Z.]+(?: [A-Z.]+)+$/.test(said) && !why ? (await Promise.all(said.split(' ').map(w => find(w, src)))).flat() : [{ said, why }]
 }

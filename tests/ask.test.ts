@@ -81,7 +81,7 @@ describe('requests in words', () => {
     ['buy when price breaks above the 20 day high, sell when it breaks below the 10 day low', 'test · 1D · Close crosses above the highest price of the 20 bars before · then · Close crosses below the lowest price of the 10 bars before'],
     ['stocks at a new 50-day high', 'screen · 1D · Close is above the highest price of the 50 bars before'], ['stocks above the highest high of the last 30 days', 'screen · 1D · Close is above the highest price of the 30 bars before'], ['stocks making new 52 week highs', 'screen · 1D · Close is above the highest price of the 250 bars before'],
     ["alert me when aapl falls below yesterday's low", 'alert · 1D · aapl · Close crosses below the lowest price of the bar before'], ['alert me when aapl breaks its 3 month high', 'alert · 1D · aapl · Close is above the highest price of the 63 bars before'],
-    ['stocks above the donchian channel', 'screen · Close is above the highest price of the 20 bars before'], ['stocks near their 52-week low', 'screen · ?near their 52 week low'], ['stocks within 3% of the 20 day high', 'screen · 1D · Close is less than 3% below the highest price of the last 20 bars'],
+    ['stocks above the donchian channel', 'screen · Close is above the highest price of the 20 bars before'], ['stocks near their 52-week low', 'screen · 1D · Close is less than 2% above the lowest price of the last 250 bars'], ['stocks within 3% of the 20 day high', 'screen · 1D · Close is less than 3% below the highest price of the last 20 bars'],
   ]))
   it('gives a number to the thing it belongs to', () => all([
     ['stocks with volume above 50 day average', 'screen · 1D · Volume is above Vol 50 Average'], ['companies over 10 billion', 'screen · Market value above 10 billion'], ['stocks with over 1 million volume', 'screen · Volume is above 1 million'], ['stocks with under 30 rsi', 'screen · RSI 14 is below 30'],
@@ -329,12 +329,25 @@ describe('requests in words', () => {
     expect(c('stocks well above their 50 and 200-day averages')[0]).toEqual(['Close is more than 8% above SMA 50', 'Close is more than 15% above SMA 200'])
     expect(c('stocks far below their 52-week high')).toEqual([[], [{ k: 'hi', op: '<', v: -20 }], [], 1]); expect(c('stocks above the 200-day average')[3]).toBe(0)
     // What has no number of its own is named as not understood.
-    expect(c('stocks just below their 52-week high')).toEqual([[], [{ k: 'hi', op: '>', v: -2 }], [], 0]); expect(c('stocks just above their 52-week low')[2]).toEqual(['just'])
+    expect(c('stocks just below their 52-week high')).toEqual([[], [{ k: 'hi', op: '>', v: -2 }], [], 0]); expect(c('stocks just above their 52-week low')).toEqual([['Close is less than 2% above the lowest price of the last 250 bars'], [], [], 0])
     const al = (t: string) => { const a = ask(t) as Extract<Ask, { k: 'alert' }>; return [a.conds.map(tell), a.unread] }
     expect(al('alert me when Tesla trades just below 300')).toEqual([['Close is below 300'], ['just']]); for (const v of ['falls', 'drops', 'goes', 'slips back']) expect(al(`alert me when Apple ${v} well below the 50-day average`)).toEqual([['Close is more than 8% below SMA 50'], []])
     expect(al('alert me when Apple falls below the 50-day average')).toEqual([['Close crosses below SMA 50'], []])
     expect(c('stocks far above vwap')[2]).toEqual(['far']); expect(c('stocks with RSI well below 30')[2]).toEqual(['well'])
   })
+  it('reads "near" and "just" with a distance, a number of days or a crossing', () => all([
+    ['stocks just below the high of the last 20 days', 'screen · 1D · Close is less than 2% below the highest price of the last 20 bars'],
+    ['stocks near the 20-day high', 'screen · 1D · Close is less than 2% below the highest price of the last 20 bars'],
+    ['stocks just below the high of today', 'screen · ?below/high'],
+    ['stocks just 5% below their 52-week high', 'screen · Within 5% of the 250-bar high'],
+    ['stocks 5% below their 52-week high', 'screen · More than 5% below the 250-bar high'],
+    ['stocks just 2% above the 200-day average', 'screen · 1D · Close is above SMA 200 & Close is less than 2% above SMA 200'],
+    ['stocks that have just crossed above the 50-day average', 'screen · 1D · Close crosses above SMA 50'],
+    ['alert me when Apple rises just above 300', 'alert · Apple · Close crosses above 300 · ?just'],
+    ['alert me when Apple is just below 300', 'alert · Apple · Close is below 300 · ?just'],
+    ['stocks that rise just over 5% today', 'screen · ?just over 5%/rise'],
+    ['Iron Mountain charts', 'chart · Iron Mountain'], ['IRON MOUNTAIN CHART', 'chart · IRON MOUNTAIN'], ['tesla graph', 'chart · tesla'], ['compare KO and PEP charts', 'compare · KO|PEP'],
+  ]))
   it('knows companies with a word such as energy in their names', () => {
     for (const [t, n] of [['report on Duke Energy', 'Duke Energy'], ['does CVS Health pay a dividend', 'CVS Health'], ['stocks like Micron Technology', 'Micron Technology'], ['report on LOW', 'LOW'], ["seasonality of Lowe's Companies", "Lowe's Companies"]]) expect([t, ask(t)]).toMatchObject([t, { k: 'go', view: 'report', names: [n] }])
     for (const t of ['report on energy', 'report on technology', 'stocks like banks', 'report on energy companies', 'report on a', 'does energy pay a dividend']) expect([t, (ask(t) as { names?: string[] } | null)?.names ?? []]).toEqual([t, []])
