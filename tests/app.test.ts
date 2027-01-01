@@ -3,7 +3,7 @@ import { combine, fetchBars, isFormula, label, parseFormula, tokens } from '../s
 import { binance } from '../src/data/binance'
 import { FeedError } from '../src/data/provider'
 import { sim } from '../src/data/sim'
-import { yahooProvider, setProxy } from '../src/data/others'
+import { yahooBars, yahooProvider, setProxy } from '../src/data/others'
 import { toolById, TOOLS } from '../src/chart/drawings'
 import type { Cond } from '../src/engine/conditions'
 import { iv } from '../src/engine/intervals'
@@ -80,6 +80,22 @@ describe('live feed parsing', () => {
   it('passes on the reason for a bad symbol and does not retry', async () => {
     const f = vi.fn(async () => new Response('{"code":-1121,"msg":"Invalid symbol."}', { status: 400 })); vi.stubGlobal('fetch', f)
     await expect(binance.history('NOPE', iv('1h'), { limit: 5 })).rejects.toThrow('Invalid symbol.'); expect(f).toHaveBeenCalledTimes(1)
+  })
+  it('folds Yahoo price snapshots into the running bar', () => {
+    const mk = (ts: string[], rows: number[][], meta = {}) => ({ meta: { gmtoffset: -18000, priceHint: 2, regularMarketTime: Date.parse(ts.at(-1)!) / 1000 + 1, ...meta }, timestamp: ts.map(t => Date.parse(t) / 1000), indicators: { quote: [{ open: rows.map(r => r[0]), high: rows.map(r => r[1]), low: rows.map(r => r[2]), close: rows.map(r => r[3]), volume: rows.map(r => r[4]) }] } })
+    // After the close: the official closing price arrives as its own row.
+    const a = yahooBars(mk(['2026-12-31T19:30:00Z', '2026-12-31T20:30:00Z', '2026-12-31T21:00:00Z'], [[336.71, 337.62, 336.37, 337.18, 5], [337.155, 338.22, 336.47, 336.84, 9], [337.3299865, 337.3299865, 337.3299865, 337.3299865, 0]]), iv('1h'))
+    expect(a).toHaveLength(2); expect(a[1]).toMatchObject({ h: 338.22, l: 336.47, c: 337.33, v: 9 })
+    const five = yahooBars(mk(['2026-12-31T20:50:00Z', '2026-12-31T20:55:00Z', '2026-12-31T21:00:00Z'], [[1, 2, 1, 2, 5], [2, 3, 2, 2, 5], [2.5, 2.5, 2.5, 2.5, 0]]), iv('5m'))
+    expect(five).toHaveLength(2); expect(five[1].c).toBe(2.5)
+    // During the session: a new bar starts on its slot, not at the second of the last trade.
+    const live = yahooBars(mk(['2026-12-31T14:40:00Z', '2026-12-31T14:45:00Z', '2026-12-31T14:52:13Z'], [[1, 2, 1, 2, 5], [2, 3, 2, 2, 5], [2, 4, 2, 4, 3]]), iv('5m'))
+    expect(live).toHaveLength(3); expect(new Date(live[2].t).toISOString()).toBe('2026-12-31T14:50:00.000Z')
+    // Weekly: the current day comes as an extra row inside the running week, and is not counted twice.
+    const w = yahooBars(mk(['2026-12-21T05:00:00Z', '2026-12-28T05:00:00Z', '2026-12-31T21:00:01Z'], [[336, 346, 336, 345, 108], [346, 348, 335, 337, 97], [339, 340, 335, 337.33, 26]]), iv('1W'))
+    expect(w).toHaveLength(2); expect(w[1]).toMatchObject({ o: 346, h: 348, c: 337.33, v: 97 })
+    // Dates follow the exchange: Tokyo weeks start on Sunday in UTC.
+    expect(new Date(yahooBars(mk(['2026-12-20T15:00:00Z'], [[1, 1, 1, 1, 1]], { gmtoffset: 32400 }), iv('1W'))[0].t).getUTCDate()).toBe(21)
   })
   it('reads Yahoo bars, skips empty ones and explains a missing proxy', async () => {
     setProxy('http://proxy.test')

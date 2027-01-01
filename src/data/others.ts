@@ -127,17 +127,35 @@ async function yahoo(path: string) {
     throw new FeedError(NEED_PROXY, 'setup')
   }
 }
+/**
+ * Turn a Yahoo chart answer into bars. Its last row is often not a bar but a snapshot of the current price, stamped
+ * with the time of the last trade, so it has to be folded into the bar it belongs to.
+ */
+export function yahooBars(x: any, i: Interval): Bar[] {
+  const q = x.indicators?.quote?.[0], ts: number[] = x.timestamp ?? [], m = x.meta ?? {}, out: Bar[] = []
+  if (!q?.open) return out
+  const day = i.ms >= 864e5, p10 = 10 ** Math.max(2, Math.min(8, m.priceHint ?? 2)), rd = (v: number) => Math.round(v * p10) / p10
+  // The exchange's own date. The two spare hours cover a clock change since the bar was made.
+  const date = (t: number) => bucketStart((t + (m.gmtoffset ?? 0) + 7200) * 1000, i)
+  const hasVol = (q.volume ?? []).some((v: number) => v > 0)
+  ts.forEach((s, k) => {
+    if (q.open[k] == null || q.close[k] == null) return
+    const b: Bar = { t: day ? date(s) : s * 1000, o: rd(q.open[k]), h: rd(q.high[k] ?? q.close[k]), l: rd(q.low[k] ?? q.close[k]), c: rd(q.close[k]), v: q.volume?.[k] ?? 0 }
+    const prev = out[out.length - 1]
+    if (prev && !day && k === ts.length - 1) {
+      const atClose = hasVol && !b.v && b.h === b.l && Math.abs(s - (m.regularMarketTime ?? 0)) <= 60
+      b.t = atClose && b.t - prev.t <= i.ms ? prev.t : prev.t + Math.floor((b.t - prev.t) / i.ms) * i.ms
+    }
+    // The snapshot's volume is already part of the running bar.
+    if (prev && b.t <= prev.t) { prev.h = Math.max(prev.h, b.h); prev.l = Math.min(prev.l, b.l); prev.c = b.c; prev.v = Math.max(prev.v, b.v) } else out.push(b)
+  })
+  return out
+}
 async function yChart(sym: string, i: Interval, from: number, to: number): Promise<{ bars: Bar[]; meta: any }> {
   const r = await yahoo(`/api/yahoo/chart?symbol=${encodeURIComponent(sym)}&interval=${yWire(i.key)}&period1=${Math.floor(from / 1000)}&period2=${Math.ceil(to / 1000)}`)
   const x = r.chart?.result?.[0]
   if (!x) throw new FeedError(r.chart?.error?.description ?? `No data for ${sym}.`, 'symbol')
-  const q = x.indicators.quote[0], bars: Bar[] = []
-  ;(x.timestamp ?? []).forEach((t: number, k: number) => {
-    if (q.open[k] == null || q.close[k] == null) return
-    const day = i.ms >= 864e5
-    bars.push({ t: day ? bucketStart(t * 1000, iv('1D')) : t * 1000, o: q.open[k], h: q.high[k], l: q.low[k], c: q.close[k], v: q.volume[k] ?? 0 })
-  })
-  return { bars, meta: x.meta }
+  return { bars: yahooBars(x, i), meta: x.meta }
 }
 export const yahooProvider: Provider = {
   id: 'STOCK', name: 'Stocks', note: 'Stocks, ETFs, indices, FX and futures from Yahoo Finance, often delayed', intervals: ['1m', '5m', '15m', '30m', '1h', '1D', '1W', '1M'], session: true,

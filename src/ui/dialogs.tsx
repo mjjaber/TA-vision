@@ -61,7 +61,8 @@ function Search({ m }: { m: Extract<NonNullable<Modal>, { k: 'search' }> }) {
   const rows = formula || direct ? [] : res.length || q || src ? res : recent.map(r => ({ id: r, name: 'Recent', kind: '', exchange: r.split(':')[0] }))
   const key = (e: React.KeyboardEvent) => {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const n = Math.max(0, Math.min(rows.length - 1, hi + (e.key === 'ArrowDown' ? 1 : -1))); setHi(n); list.current?.children[n]?.scrollIntoView({ block: 'nearest' }) }
-    if (e.key === 'Enter') { const id = formula ? q.trim().toUpperCase() : direct ?? rows[hi]?.id; if (id) pick(id) }
+    // Without preventDefault the same key press would also click the button that gets focus back.
+    if (e.key === 'Enter') { e.preventDefault(); const id = formula ? q.trim().toUpperCase() : direct ?? rows[hi]?.id; if (id) pick(id) }
   }
   return <Dialog title={m.for === 'compare' ? 'Compare with' : m.for === 'watch' ? 'Add to watchlist' : 'Find a symbol'} onClose={close} width={600} className="search">
     <div className="sbox"><Icon n="search" /><input ref={ref} data-autofocus className="in" value={q} placeholder="Name, ticker or formula" aria-label="Search symbols" onChange={e => setQ(e.target.value)} onKeyDown={key} autoComplete="off" spellCheck={false} />{busy && <span className="spin" />}</div>
