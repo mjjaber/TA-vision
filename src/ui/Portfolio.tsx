@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { allDays, eventsOf, label, searchSymbols, type FeedError } from '../data/feed'
 import { nameOf } from '../data/names'
 import type { SymbolInfo } from '../data/provider'
-import { holding, mix, past, readDeals, splitsSince, type Asset, type Deal, type Holding } from '../engine/portfolio'
+import { apart, holding, mix, past, readDeals, splitsSince, type Asset, type Deal, type Holding } from '../engine/portfolio'
 import { download } from '../state/share'
 import { DEMO, NOSAVE, uid, useStore } from '../state/store'
 import { useAge, useQuotes } from './hooks'
@@ -18,23 +18,28 @@ const count = (q: number) => q.toLocaleString('en-US', { maximumFractionDigits: 
 
 /* ------------------------------------------------------------ data */
 
-const load = async (s: string): Promise<Asset> => { const [bars, ev] = await Promise.all([allDays(s), eventsOf(s).catch(() => ({ div: [], split: [] }))]); return { bars, ev } }
+const load = async (s: string): Promise<Asset> => { let lost = false; const [bars, ev] = await Promise.all([allDays(s), eventsOf(s).catch(() => { lost = true; return { div: [], split: [] } })]); return apart({ bars, ev, lost }) }
 function useAssets(symbols: string[]) {
   const [have, set] = useState<ReadonlyMap<string, Asset>>(new Map()), [bad, setBad] = useState<ReadonlyMap<string, string>>(new Map()), key = symbols.join(), [n, again] = useState(0)
   useEffect(() => {
-    let off = false
+    let off = false, soon: ReturnType<typeof setTimeout> | undefined
     const go = async () => {
       const got = new Map<string, Asset>(), miss = new Map<string, string>()
       await Promise.all(symbols.map(async s => { try { got.set(s, await load(s)) } catch (e) { miss.set(s, (e as FeedError).message) } }))
       // What was there before is better than nothing when one answer fails.
-      if (!off) { set(was => new Map([...[...was].filter(([s]) => symbols.includes(s)), ...got])); setBad(miss) }
+      if (off) return
+      set(was => new Map([...[...was].filter(([s]) => symbols.includes(s)), ...[...got].map(([s, a]): [string, Asset] => { const w = was.get(s); return [s, a.lost && w && !w.lost ? { ...a, ev: w.ev, lost: false } : a] })])); setBad(miss)
+      clearTimeout(soon)
+      if ([...got.values()].some(a => a.lost)) soon = setTimeout(() => void go(), 2e4)
     }
     void go()
     const t = setInterval(() => { if (!document.hidden) void go() }, 5 * 6e4)
-    return () => { off = true; clearInterval(t) }
+    return () => { off = true; clearInterval(t); clearTimeout(soon) }
   }, [key, n])
-  return { have, bad, retry: () => again(x => x + 1) }
+  return { have, bad, lost: symbols.filter(s => have.get(s)?.lost), retry: () => again(x => x + 1) }
 }
+/** Prices of the time came in cents. Multiplied back from today's share, they have more decimals. */
+const cents = (p: number) => +p.toFixed(p < 1 ? 4 : 2)
 /** The bar of a day, or of the last trading day before it. */
 const barOf = (a: Asset, t: number) => { let r = a.bars[0]; for (const b of a.bars) { if (b.t > t) break; r = b } return r }
 
@@ -44,10 +49,11 @@ const barOf = (a: Asset, t: number) => { let r = a.bars[0]; for (const b of a.ba
 export async function enter(symbol: string, qty: number, price?: number, t = today()): Promise<string | null> {
   const a = await load(symbol).catch((e: FeedError) => e.message)
   if (typeof a === 'string') return a
+  if (a.lost) return `The splits of ${label(symbol)} could not be loaded just now. Please try again.`
   if (!Number.isFinite(t) || t > today() + DAY || t < Date.UTC(1950, 0, 1)) return 'This day is not in the past.'
-  const f = splitsSince(a.ev.split, t), b = a.bars.length && t >= a.bars[0].t ? barOf(a, t) : null, p = price ?? (b ? b.c * f : NaN), S = useStore.getState()
+  const f = splitsSince(a.ev.split, t), b = a.bars.length && t >= a.bars[0].t ? barOf(a, t) : null, p = price ?? (b ? cents(b.c * f) : NaN), S = useStore.getState()
   if (!(p >= 0)) return `The price of ${label(symbol)} is not known for this day.${a.bars.length ? ` It starts on ${date(a.bars[0].t)}.` : ''} Enter what you paid.`
-  if (qty < 0) { const h = holding(symbol, S.deals.filter(d => d.symbol === symbol && d.t <= t), a.ev, t); if (-qty * f > h.qty * (1 + 1e-6)) return h.qty ? `You had ${count(h.qty / f)} shares of ${label(symbol)} on that day.` : `You had no shares of ${label(symbol)} on that day.` }
+  if (qty < 0) { const h = holding(symbol, S.deals.filter(d => d.symbol === symbol && d.t <= t), a, t); if (-qty * f > h.qty * (1 + 1e-6)) return h.qty ? `You had ${count(h.qty / f)} shares of ${label(symbol)} on that day.` : `You had no shares of ${label(symbol)} on that day.` }
   S.set({ deals: [...S.deals, { id: uid(), symbol, qty, price: +p.toPrecision(10), t }] })
   return null
 }
@@ -58,7 +64,7 @@ function Entry({ draft, done }: { draft: Draft; done: () => void }) {
   useEffect(() => { if (!draft.symbol) ref.current?.focus() }, [])
   useEffect(() => { let off = false; if (!q.trim() || sym) { setFound([]); return } const t = setTimeout(() => void searchSymbols(q.trim(), SRC).then(r => { if (!off) setFound(r.results.slice(0, 6)) }), 180); return () => { off = true; clearTimeout(t) } }, [q, sym])
   useEffect(() => { let off = false; setAsset(null); if (sym) load(sym).then(a => { if (!off) setAsset(a) }, e => { if (!off) setErr((e as FeedError).message) }); return () => { off = true } }, [sym])
-  const t = Date.parse(`${day}T00:00:00Z`), b = asset?.bars.length && Number.isFinite(t) && t >= asset.bars[0].t ? barOf(asset, t) : null, f = asset ? splitsSince(asset.ev.split, t) : 1, close = b ? b.c * f : NaN, p = price.trim() ? +price.replace(',', '.') : close
+  const t = Date.parse(`${day}T00:00:00Z`), b = asset?.bars.length && Number.isFinite(t) && t >= asset.bars[0].t ? barOf(asset, t) : null, f = asset ? splitsSince(asset.ev.split, t) : 1, close = b ? cents(b.c * f) : NaN, p = price.trim() ? +price.replace(',', '.') : close
   const far = b && price.trim() && Number.isFinite(p) && (p > b.h * f * 1.15 || p < b.l * f * 0.85)
   const pick = (s: SymbolInfo) => { setSym(s.id); setQ(label(s.id)); setErr('') }
   const add = () => {
@@ -93,7 +99,7 @@ function Paste({ done }: { done: () => void }) {
     const out: Deal[] = [], no: string[] = [], left: string[] = [], ok = new Map<string, Asset | null>()
     await Promise.all([...new Set(r.deals.map(d => d.ticker))].map(async k => ok.set(k, await real(k) ? await load(`${SRC}:${k}`).catch(() => null) : null)))
     for (const d of r.deals) {
-      const a = ok.get(d.ticker), t = d.t ?? today(), b = a?.bars.length && t >= a.bars[0].t ? barOf(a, t) : null, p = d.price ?? (b && a ? b.c * splitsSince(a.ev.split, t) : null)
+      const a = ok.get(d.ticker), t = d.t ?? today(), b = a?.bars.length && t >= a.bars[0].t ? barOf(a, t) : null, p = d.price ?? (b && a ? cents(b.c * splitsSince(a.ev.split, t)) : null)
       if (!a?.bars.length || p === null || t > today() + DAY) { left.push(d.raw); no.push(`${d.ticker}${a?.bars.length ? (p === null ? ', no price for that day' : ', a day to come') : ', not found here'}`) }
       else out.push({ id: uid(), symbol: `${SRC}:${d.ticker}`, qty: d.qty, price: +p.toPrecision(10), t })
     }
@@ -119,17 +125,17 @@ function example(): Deal[] {
 
 export function PortfolioPage() {
   const deals = useStore(s => s.deals), S = useStore.getState(), [draft, setDraft] = useState<Draft | null>(null), [paste, setPaste] = useState(false), [view, setView] = useState<'value' | 'index'>('value'), [gone, setGone] = useState<Deal | null>(null), [busy, setBusy] = useState(false)
-  const syms = useMemo(() => [...new Set(deals.map(d => d.symbol))].sort(), [deals]), y = yard(`${SRC}:`), { have, bad, retry } = useAssets(useMemo(() => (syms.length ? [...new Set([...syms, y.id])] : []), [syms])), quotes = useQuotes(syms), { d: st } = useStudy(syms.length > 0, DEMO), age = useAge(y.id)
+  const syms = useMemo(() => [...new Set(deals.map(d => d.symbol))].sort(), [deals]), y = yard(`${SRC}:`), { have, bad, lost, retry } = useAssets(useMemo(() => (syms.length ? [...new Set([...syms, y.id])] : []), [syms])), quotes = useQuotes(syms), { d: st } = useStudy(syms.length > 0, DEMO), age = useAge(y.id)
   const ready = syms.length > 0 && syms.every(s => have.has(s) || bad.has(s)), now = Date.now()
   const k = useMemo(() => {
     if (!ready) return null
-    const own = deals.filter(d => have.get(d.symbol)?.bars.length), rows = syms.filter(s => have.get(s)?.bars.length).map(s => { const a = have.get(s)!, h = holding(s, own.filter(d => d.symbol === s), a.ev, now), b = a.bars, c = b[b.length - 1].c; return { ...h, price: c, value: h.qty * c, bars: b } }).sort((a, b) => b.value - a.value)
+    const own = deals.filter(d => have.get(d.symbol)?.bars.length), rows = syms.filter(s => have.get(s)?.bars.length).map(s => { const a = have.get(s)!, h = holding(s, own.filter(d => d.symbol === s), a, now), b = a.bars, c = b[b.length - 1].c; return { ...h, price: c, value: h.qty * c, bars: a.flat ?? b, given: (a.given ?? []).filter(g => g[0] > h.since) } }).sort((a, b) => b.value - a.value)
     const mk = have.get(y.id), p = past(own, s => have.get(s), mk), total = rows.reduce((s, r) => s + r.value, 0), m = mix(rows.map(r => ({ symbol: r.symbol, value: r.value, bars: r.bars })), mk?.bars)
     return { rows, p, total, m, gain: p ? total + p.sold + p.paid - p.bought : 0, income: rows.reduce((s, r) => s + r.income, 0) }
   }, [have, deals, ready])
   const day = k ? k.rows.reduce((s, r) => { const q = quotes.get(r.symbol); return s + (q ? r.value - r.value / (1 + q.chg / 100) : 0) }, 0) : 0
   const sectors = useMemo(() => { const m = new Map<string, number>(); for (const r of k?.rows ?? []) if (r.value > 0) { const s = st?.q.get(r.symbol)?.sector ?? 'Other'; m.set(s, (m.get(s) ?? 0) + r.value) } return [...m].sort((a, b) => b[1] - a[1]) }, [k, st])
-  const fill = async () => { setBusy(true); const e = example(), a = new Map(await Promise.all([...new Set(e.map(d => d.symbol))].map(async s => [s, await load(s).catch(() => null)] as const))); setBusy(false); S.set({ deals: e.flatMap(d => { const x = a.get(d.symbol), b = x?.bars.length ? barOf(x, d.t) : null; return x && b ? [{ ...d, price: +(b.c * splitsSince(x.ev.split, d.t)).toFixed(2) }] : [] }) }) }
+  const fill = async () => { setBusy(true); const e = example(), a = new Map(await Promise.all([...new Set(e.map(d => d.symbol))].map(async s => [s, await load(s).catch(() => null)] as const))); setBusy(false); S.set({ deals: e.flatMap(d => { const x = a.get(d.symbol), b = x?.bars.length ? barOf(x, d.t) : null; return x && b ? [{ ...d, price: cents(b.c * splitsSince(x.ev.split, d.t)) }] : [] }) }) }
   const save = () => { const q = (s: string) => (/[",]/.test(s) ? `"${s}"` : s); if (download('portfolio.csv', new Blob([['Date,Type,Symbol,Shares,Price', ...[...deals].sort((a, b) => a.t - b.t).map(d => [iso(d.t), d.qty < 0 ? 'Sell' : 'Buy', q(label(d.symbol)), Math.abs(d.qty), d.price].join())].join('\n')], { type: 'text/csv' }))) S.toast('Portfolio saved.') }
   const remove = (d: Deal) => { S.set({ deals: deals.filter(x => x !== d) }); setGone(d) }
   const trial = deals.length > 0 && deals.every(d => d.id.startsWith('ex-')), forms = <>{draft && <Entry key={draft.n} draft={draft} done={() => setDraft(null)} />}{paste && <Paste done={() => setPaste(false)} />}</>, open = (symbol: string, side: Draft['side']) => { setPaste(false); setDraft({ symbol, side, n: Date.now() }); document.querySelector('.view .scroll')?.scrollTo({ top: 0 }) }
@@ -141,6 +147,7 @@ export function PortfolioPage() {
     : k && p ? <>
       {trial && <p className="note warn">These are example purchases at the closing prices of the time. <button type="button" className="btn small" onClick={() => { S.set({ deals: [] }); setGone(null) }}>Remove them</button></p>}
       {bad.size > 0 && <p className="note warn" role="alert">{[...bad.keys()].map(label).join(', ')} could not be loaded{[...bad.keys()].some(s => !have.has(s)) ? ' and is left out of all sums' : ''}. {[...bad.values()][0]} <button type="button" className="btn small" onClick={retry}>Try again</button></p>}
+      {lost.length > 0 && <p className="note warn" role="alert">The dividends and splits of {lost.map(label).join(', ')} could not be loaded, so gains and comparisons are wrong for now. <button type="button" className="btn small" onClick={retry}>Try again</button></p>}
       <div className="split"><section className="lede"><h2>Your portfolio</h2>{words(k, sectors, y.name).map((w, i) => <p key={i}>{w}</p>)}</section>
         <section className="card"><Plot title={view === 'value' ? 'Value' : 'What 100 became'} x={i => date(p.t[at[i]])} tick={times(at.map(i => p.t[i]))} H={230} zero={view === 'value'}
           lines={view === 'value' ? [{ name: 'Put in', v: at.map(i => p.put[i]), color: 'var(--c2)' }, { name: 'Value', v: at.map(i => p.value[i]), color: 'var(--c1)' }] : [...(p.market ? [{ name: y.name, v: at.map(i => p.market![i] * 100), color: 'var(--c2)' }] : []), { name: 'Yours', v: at.map(i => p.index[i] * 100), color: 'var(--c1)' }]}
@@ -158,7 +165,7 @@ export function PortfolioPage() {
         <p className="note">Gain is for the shares you still have, without dividends. Risk is the part of all ups and downs of the last year that came from this stock. If it is higher than its part of the money, the stock moves more than the rest, or together with it.</p></section>
       <div className="cols"><section className="card"><h3>Where the money is</h3><ul className="parts">{sectors.map(([s, v]) => <li key={s}><span>{s}</span><i><u style={{ width: `${(v / k.total) * 100}%` }} /></i><b>{((v / k.total) * 100).toFixed(0)}%</b></li>)}</ul></section>
         <section className="card"><h3>Purchases and sales</h3><div className="wide"><table className="tb"><thead><tr><th>Day</th><th /><th>Stock</th><th className="r">Shares</th><th className="r">Price</th><th className="r">Sum</th><th /></tr></thead><tbody>{[...deals].sort((a, b) => b.t - a.t).map(d => <tr key={d.id}><td>{date(d.t)}</td><td>{d.qty < 0 ? 'Sold' : 'Bought'}</td><td>{label(d.symbol)}</td><td className="r">{count(Math.abs(d.qty))}</td><td className="r">{px(d.price)}</td><td className="r">{money(Math.abs(d.qty) * d.price)}</td><td className="r"><IconBtn n="trash" size={15} label={`Remove ${label(d.symbol)}, ${date(d.t)}`} onClick={() => remove(d)} /></td></tr>)}</tbody></table></div></section></div>
-      <p className="note end">Before taxes and fees. All amounts are added up as they are, so this only works for stocks in the same currency. It is not financial advice.</p>
+      <p className="note end">{k.rows.some(r => r.given.length) && `${k.rows.filter(r => r.given.length).map(r => `${label(r.symbol)} (${r.given.map(g => date(g[0], false)).join(', ')})`).join(', ')} handed out a part of the company. Its value on that day is counted as a dividend, and what became of it since is not. `}Before taxes and fees. All amounts are added up as they are, so this only works for stocks in the same currency. It is not financial advice.</p>
     </>
     : ready ? <Empty title="No prices">{[...bad.values()][0]} <button type="button" className="btn small" onClick={retry}>Try again</button></Empty>
     : <div className="state"><span className="spin" />Loading all daily prices of your stocks</div>}
@@ -167,18 +174,18 @@ export function PortfolioPage() {
 function Back({ d, done }: { d: Deal; done: () => void }) {
   return <p className="note" role="status">{d.qty < 0 ? 'Sale' : 'Purchase'} of {count(Math.abs(d.qty))} {label(d.symbol)} removed. <button type="button" className="btn small" onClick={() => { const S = useStore.getState(); S.set({ deals: [...S.deals, d] }); done() }}>Put it back</button></p>
 }
-type Own = Holding & { price: number; value: number }
+type Own = Holding & { given: [number, number][]; price: number; value: number }
 function Row({ r, total, risk, chg, trade }: { r: Own; total: number; risk?: number; chg?: number; trade: (s: string, side: 'buy' | 'sell') => void }) {
   const S = useStore.getState(), g = r.value - r.cost
   return <tr><td><button type="button" className="lnk" title="Open the report" onClick={() => { S.setSymbol(r.symbol); S.set({ view: 'report' }) }}><b>{label(r.symbol)}</b><small>{nameOf(r.symbol)}</small></button></td>
-    {r.qty ? <><td className="r">{count(r.qty)}</td><td className="r">{px(r.cost / r.qty)}</td><td className="r">{px(r.price)}</td><td className={cx('r', chg !== undefined && tone(chg))}>{chg === undefined ? '' : pct(chg)}</td><td className="r">{sum(r.value)}</td><td className="r">{((r.value / total) * 100).toFixed(0)}%</td><td className="r">{risk === undefined ? '' : `${risk.toFixed(0).replace('-', '−')}%`}</td><td className={cx('r', tone(g))}>{plus(g)}</td><td className={cx('r', tone(g))}>{r.cost > 0 ? pct((g / r.cost) * 100, 1) : ''}</td></>
+    {r.qty ? <><td className="r">{count(r.qty)}</td><td className="r">{px(r.cost / r.qty)}</td><td className="r">{px(r.price)}</td><td className={cx('r', chg !== undefined && tone(chg))}>{chg === undefined ? '' : pct(chg)}</td><td className="r">{sum(r.value)}</td><td className="r">{((r.value / total) * 100).toFixed(0)}%</td><td className="r">{risk === undefined ? '' : `${(Math.round(risk) || 0).toFixed(0).replace('-', '−')}%`}</td><td className={cx('r', tone(g))}>{plus(g)}</td><td className={cx('r', tone(g))}>{r.cost > 0 ? pct((g / r.cost) * 100, 1) : ''}</td></>
       : <><td className="mut" colSpan={7}>All sold</td><td className={cx('r', tone(r.real))} title="Gain of what was sold">{plus(r.real)}</td><td /></>}
     <td className="r">{r.div ? sum(r.div) : ''}</td><td className="r nowrap"><IconBtn n="plus" size={15} label={`Add a purchase of ${label(r.symbol)}`} onClick={() => trade(r.symbol, 'buy')} />{r.qty > 0 && <button type="button" className="btn small ghost" onClick={() => trade(r.symbol, 'sell')}>Sold</button>}</td></tr>
 }
 /** What the numbers say, in sentences. */
 function words(k: { rows: Own[]; p: ReturnType<typeof past>; total: number; gain: number; income: number; m: ReturnType<typeof mix> }, sectors: [string, number][], other: string): string[] {
   const p = k.p!, out: string[] = [], held = k.rows.filter(r => r.qty > 0), top = held[0], part = top ? (top.value / k.total) * 100 : 0, risk = top && k.m?.risk.get(top.symbol), lead = k.m && [...k.m.risk].sort((a, b) => b[1] - a[1])[0]
-  out.push(`${held.length ? `Your shares are worth ${sum(k.total)}.` : 'You have sold everything.'} You bought for ${sum(p.bought)}${p.sold ? ` and sold for ${sum(p.sold)}` : ''}${p.paid >= 0.5 ? `, and received ${sum(p.paid)} in dividends` : ''}. In all, that is a ${k.gain < 0 ? 'loss' : 'gain'} of ${sum(Math.abs(k.gain))}${p.rate !== null ? `, or ${pct(p.rate, 1)} a year on the money` : ''}.`)
+  out.push(`${held.length ? `Your shares are worth ${sum(k.total)}.` : 'You have sold everything.'} You bought for ${sum(p.bought)}${p.sold ? ` and sold for ${sum(p.sold)}` : ''}${p.paid >= 0.5 ? `, and received ${sum(p.paid)} in dividends${k.rows.some(r => r.given.length) ? ' and parts of companies' : ''}` : ''}. In all, that is a ${k.gain < 0 ? 'loss' : 'gain'} of ${sum(Math.abs(k.gain))}${p.rate !== null ? `, or ${pct(p.rate, 1)} a year on the money` : ''}.`)
   if (p.instead !== null) out.push(`The same money in the ${other} at the same times would have ${p.instead < 0 ? 'lost' : 'gained'} ${sum(Math.abs(p.instead))}. ${Math.abs(k.gain - p.instead) < p.bought * 0.005 ? 'That is about the same.' : `Your choice did ${k.gain > p.instead ? 'better' : 'worse'} by ${sum(Math.abs(k.gain - p.instead))}.`}`)
   if (held.length > 1 && top) out.push(`${label(top.symbol)} is ${part.toFixed(0)}% of the money${risk ? ` and brings ${risk.toFixed(0)}% of the risk` : ''}.${lead && lead[0] !== top.symbol && lead[1] > 30 ? ` Most of the risk comes from ${label(lead[0])}, with ${lead[1].toFixed(0)}%.` : ''}${sectors.length > 1 && sectors[0][0] !== 'Other' && sectors[0][1] / k.total > 0.5 ? ` ${sectors[0][0]} makes up ${((sectors[0][1] / k.total) * 100).toFixed(0)}% of it all.` : ''}`)
   if (k.m) out.push(`With today’s mix, the worst day of the last year would have been ${pct(k.m.worst.v, 1)}, and the deepest fall ${pct(k.m.fall, 0)}.${k.m.calm > 5 ? ` Because the stocks do not all move together, the whole moves ${k.m.calm.toFixed(0)}% less than its parts.` : ''}`)

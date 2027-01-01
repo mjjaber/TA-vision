@@ -301,4 +301,18 @@ describe('requests in words', () => {
     for (let k = 0; k < 4000; k++) { const t = Array.from({ length: 2 + Math.floor(r() * 12) }, () => w[Math.floor(r() * w.length)]).join(' '), q = ask(t); if (q) for (const c of 'conds' in q ? q.conds : 'buy' in q ? [...q.buy, ...q.sell] : []) { expect(tell(c)).not.toMatch(/NaN|undefined/); ev.run(c) } }
     expect(ask('a '.repeat(5000))).toBeNull()
   }, 60000)
+
+  it('takes no time or chart pattern for a company, and a low dividend for one that is paid', () => {
+    for (const q of ['day', 'week', 'month', 'quarter', 'year']) expect(ask(`biggest drop of the ${q}`)).toMatchObject({ k: 'screen' })
+    expect(ask('stocks trading with a double bottom')).toMatchObject({ k: 'screen', also: [{ k: 'pattern' }] }); expect(ask('best month of the year')).toBeNull(); expect(ask('report on Schwab U.S. Dividend Equity ETF')).toMatchObject({ k: 'go', view: 'report' }); expect(ask('biggest drop of Tesla')).toMatchObject({ k: 'go', view: 'report', part: 'falls', names: ['Tesla'] })
+    for (const q of ['stocks that pay a dividend below 2%', 'stocks paying less than 2%', 'stocks with a dividend under 2%']) expect(ask(q)).toMatchObject({ also: [{ k: 'yield', op: '<', v: 2 }, { k: 'yield', op: '>', v: 0 }] }); expect(ask("stocks that don't pay dividends")).toMatchObject({ also: [{ k: 'yield', op: '<', v: 0.01 }] })
+    for (const q of ['which stocks pay dividends monthly', 'stocks paying dividends weekly', 'stocks that pay dividends every month']) { const a = ask(q)!; expect(a.interval).toBeUndefined(); expect(a.notes?.[0]).toContain('How often a stock pays') }
+  })
+
+  it('draws the chart the way it is asked for', () => {
+    const look = (q: string) => { const a = ask(q); return a?.k === 'chart' ? [a.names.join(), a.look?.type, a.look?.log, a.interval] : a && a.k }
+    expect(look('renko chart of KO')).toEqual(['KO', 'renko', undefined, undefined]); expect(look('Apple in heikin ashi weekly')).toEqual(['Apple', 'heikin', undefined, '1W']); expect(look('show me a point and figure chart of Ford')).toEqual(['Ford', 'pnf', undefined, undefined])
+    expect(look('line chart of Apple since 2015 on a log scale')).toEqual(['Apple', 'line', true, undefined]); expect(look('nvda candles weekly log scale')).toEqual(['nvda', undefined, true, '1W']); expect(look('switch to heikin ashi')).toEqual(['', 'heikin', undefined, undefined]); expect(look('Apple and Microsoft as line charts')).toEqual(['Apple,Microsoft', 'line', undefined, undefined])
+    expect(look('candlestick patterns on Apple')).toEqual(['Apple', undefined, undefined, undefined]); for (const q of ['Bar Harbor', 'buy when heikin ashi turns green', 'Target']) expect(look(q)).toBeNull(); expect(look('stocks with a bullish candlestick')).toBe('screen')
+  })
 })

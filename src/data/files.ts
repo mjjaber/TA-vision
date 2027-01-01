@@ -134,6 +134,7 @@ export const collected: Omit<Provider, 'id' | 'name'> & { list(id: string, n: nu
       return jitter(REFRESH)
     }, keep, jitter(REFRESH))
   },
+  written: async sym => stamp(await row(sym)),
   async events(sym) {
     const q = await row(sym), r = await fetch(`${at(fileOf(sym, 'events'))}?t=${Math.round(stamp(q) / 1000)}`, { signal: AbortSignal.timeout(20000) }).catch(e => { throw failed('The dividends', e) })
     if (!r.ok) throw r.status === 404 ? new FeedError('Dividends and splits of this stock are not collected yet.', 'symbol') : failed('The dividends', new Error(`HTTP ${r.status}`))

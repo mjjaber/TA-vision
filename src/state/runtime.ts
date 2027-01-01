@@ -1,7 +1,7 @@
 /** Everything live behind one chart: its data, derived bars, indicator results and overlays. */
 import { decimals, type Chart, type IndView } from '../chart/Chart'
 import { eventsOf, fetchBars, getSeries, over, providerOf, release, type Series } from '../data/feed'
-import { adjusted, falling, share, splitText } from '../engine/dividends'
+import { falling, share, splitText, spun } from '../engine/dividends'
 import { C, defaults, indicatorById, makeCtx, projectHTF } from '../engine/indicators'
 import { baseInterval, bucketEnd, iv, type Interval } from '../engine/intervals'
 import { footprint, niceStep } from '../engine/profile'
@@ -40,6 +40,8 @@ function align(bars: Bar[], other: Bar[]): Arr {
 }
 const TIMELESS = new Set(['renko', 'range', 'linebreak', 'kagi', 'pnf'])
 
+const dayOf = (t = 0) => Math.floor(t / 864e5)
+
 export class CellRuntime {
   series: Series | null = null
   /** Bars at the chart's interval, before any chart-type transform. */
@@ -53,6 +55,10 @@ export class CellRuntime {
   /** Dividends and splits of every symbol on this chart, once they are known. */
   private paid = new Map<string, Events>()
   private asked = new Set<string>()
+  /** those that could not be loaded */
+  private missing = new Set<string>()
+  /** day of the newest bar when they were last asked for */
+  private learnt = 0
   private marks: { t: number; dir: 1 | -1 }[] = []
   private env: Src
   private subs = new Set<() => void>()
@@ -80,28 +86,50 @@ export class CellRuntime {
 
   /* ------------------------------------------------------------ dividends */
 
-  /** Does this stock pay, as far as is known? */
-  get pays() { return !!this.paid.get(this.cell.symbol)?.div.length }
+  private get shown() { return [this.cell.symbol, ...this.cell.compares.map(c => c.symbol)] }
+  /** Does a stock on this chart pay, as far as is known? */
+  get pays() { return this.shown.some(s => this.paid.get(s)?.div.length) }
   /** Are older prices lowered by what was paid since? Footprints are built from single trades, which stay as they were. */
   get adj() { return !!this.cell.adj && this.pays && this.cell.type !== 'footprint' }
-  private learn(symbol: string) {
+  /** Lines without their dividends although prices are adjusted: an index counts none, and some could not be loaded yet. */
+  get bare(): { symbol: string; failed: boolean }[] { return this.adj || (this.cell.adj && this.missing.size) ? this.shown.flatMap(symbol => (this.missing.has(symbol) ? [{ symbol, failed: true }] : symbol.includes(':^') ? [{ symbol, failed: false }] : []) as { symbol: string; failed: boolean }[]) : [] }
+  /** Ask for the dividends of a stock. An answer is kept by the source, so asking again costs next to nothing. */
+  private learn(symbol: string, misses = 0) {
     if (this.asked.has(symbol)) return
     this.asked.add(symbol)
     void eventsOf(symbol).then(e => {
-      if (this.dead || (!e.div.length && !e.split.length)) return
+      this.asked.delete(symbol)
+      if (this.missing.delete(symbol)) this.emit()
+      const was = this.paid.get(symbol)
+      if (this.dead || e === was || (!was && !e.div.length && !e.split.length) || JSON.stringify(e) === JSON.stringify(was)) return
       this.paid.set(symbol, e)
       if (this.cell.adj) this.history(); else this.push()
       this.emit()
-    }, () => { this.asked.delete(symbol) })
+    }, () => { this.missing.add(symbol); this.emit(); setTimeout(() => { this.asked.delete(symbol); if (!this.dead && this.shown.includes(symbol)) this.learn(symbol, misses + 1) }, Math.min(6e5, 1e4 * 2 ** misses)) })
   }
-  private less(b: Bar[], symbol: string, ms: number): Bar[] { const e = this.cell.adj && this.cell.type !== 'footprint' ? this.paid.get(symbol) : undefined; return e ? adjusted(b, e.div, ms) : b }
+  /** New prices can come with a new dividend or split. */
+  private relearn() { this.learnt = dayOf(this.series?.bars.at(-1)?.t); for (const s of new Set(this.shown)) this.learn(s) }
+  /** What was paid and split. Replay knows nothing of what comes after its own time. */
+  private known(symbol: string): Events | undefined {
+    const e = this.paid.get(symbol), { on, now } = this.env.replay
+    if (!e || !on) return e
+    let x = this.then.get(symbol)
+    if (x?.e !== e || x.now !== now) this.then.set(symbol, (x = { e, now, was: { div: e.div.filter(d => d[0] < now), split: e.split.filter(d => d[0] < now) } }))
+    return x.was
+  }
+  private then = new Map<string, { e: Events; now: number; was: Events }>()
+  /** The bars of a series as this chart shows them. */
+  private line(s: Series | null | undefined, symbol: string, i: Interval, plain = false): Bar[] {
+    const e = !plain && this.cell.adj && this.cell.type !== 'footprint' ? this.known(symbol) : undefined, b = !s ? [] : e ? s.less(e.div) : s.bars
+    return this.env.replay.on ? cut(b, i, this.env.replay.now) : b
+  }
   /** Lowered prices have endless decimals, so the real ones tell how many to show. */
   private get dp() { return decimals(this.series?.bars.length ? this.series.bars : this.raw) }
   private events(): { i: number; k: 'D' | 'S'; text: string }[] {
-    const e = this.paid.get(this.cell.symbol), b = this.raw
+    const e = this.known(this.cell.symbol), b = this.raw
     if (!e || !this.env.settings.events || this.bars.length !== b.length || TIMELESS.has(this.cell.type)) return []
     const plain = this.source()
-    return [...falling(b, e.div, this.iv.ms).map(([i, a]) => ({ i, k: 'D' as const, text: `Dividend ${share(a)}${i && plain[i - 1]?.c > 0 ? `, ${((a / plain[i - 1].c) * 100).toFixed(2)}%` : ''}` })), ...falling(b, e.split, this.iv.ms).map(([i, r]) => ({ i, k: 'S' as const, text: `Split ${splitText(r)}` }))].sort((x, y) => x.i - y.i)
+    return [...falling(b, e.div, this.iv).map(([i, a]) => ({ i, k: 'D' as const, text: `Dividend ${share(a)}${i && plain[i - 1]?.c > 0 ? `, ${((a / plain[i - 1].c) * 100).toFixed(2)}%` : ''}` })), ...falling(b, e.split, this.iv).map(([i, r]) => ({ i, k: 'S' as const, text: spun(r) ? `Spin-off. Older prices are divided by ${+r.toPrecision(4)}` : `Split ${splitText(r)}` }))].sort((x, y) => x.i - y.i)
   }
 
   private open() {
@@ -113,8 +141,8 @@ export class CellRuntime {
     if (this.series) release(this.series)
     const s = (this.series = getSeries(this.cell.symbol, this.cell.interval))
     this.off = s.on(k => {
-      if (k === 'tick') { if (!this.env.replay.on) this.tick() }
-      else if (k === 'history') this.history()
+      if (k === 'tick') { if (!this.env.replay.on) this.tick(); if (dayOf(s.bars.at(-1)?.t) !== this.learnt) this.relearn() }
+      else if (k === 'history') { this.history(); this.relearn() }
       else { if (this.chart) this.chart.live = s.live && !this.env.replay.on; this.emit() }
     })
     this.raw = []; this.bars = []; this.results.clear(); this.boxKey = ''; this.trades = null
@@ -130,7 +158,7 @@ export class CellRuntime {
     if (`${cell.symbol}|${cell.interval}` !== this.symKey) { this.wire(); this.open(); if (cell.weights !== p.weights || cell.mode !== p.mode || cell.invert !== p.invert || cell.type !== p.type || env.settings !== e.settings) this.apply(cell.type !== p.type); return }
     const rep = env.replay.on !== e.replay.on || (env.replay.on && env.replay.now !== e.replay.now)
     const shape = cell.type !== p.type || cell.box !== p.box
-    if (rep || shape || !cell.adj !== !p.adj) this.history(shape && (TIMELESS.has(cell.type) || TIMELESS.has(p.type)) || env.replay.on !== e.replay.on)
+    if (rep || shape || !cell.adj !== !p.adj) this.history(shape && (TIMELESS.has(cell.type) || TIMELESS.has(p.type)) || env.replay.on !== e.replay.on, !cell.adj !== !p.adj)
     else if (cell.inds !== p.inds || cell.compares !== p.compares || env.settings !== e.settings) { this.wire(); this.compute(true) }
     if (cell.weights !== p.weights || cell.mode !== p.mode || cell.invert !== p.invert || shape || env.settings !== e.settings) this.apply()
   }
@@ -158,19 +186,22 @@ export class CellRuntime {
   }
   get boxSize() { return TIMELESS.has(this.cell.type) && this.cell.type !== 'linebreak' ? this.box : 0 }
   /** The prices as they were paid. */
-  private source(): Bar[] { const b = this.series?.bars ?? []; return this.env.replay.on ? cut(b, this.iv, this.env.replay.now) : b }
-  private history(reset = false) {
+  private source(): Bar[] { return this.line(this.series, this.cell.symbol, this.iv, true) }
+  private history(reset = false, keep = false) {
     if (this.series?.status !== 'ready') { this.emit(); return }
-    this.raw = this.less(this.source(), this.cell.symbol, this.iv.ms)
+    // Other prices make another number of bricks, so the same place has to be found by its time.
+    const c = this.chart, at = keep && c && TIMELESS.has(this.cell.type) && c.right < this.bars.length - 1 ? c.timeAt(c.right) : null
+    this.raw = this.line(this.series, this.cell.symbol, this.iv)
     this.bars = this.derive(this.raw)
     this.wire()
-    this.chart?.setBars(this.bars, this.iv, reset, this.dp)
+    c?.setBars(this.bars, this.iv, reset, this.dp)
+    if (c && at !== null) c.right = c.indexAt(at)
     this.compute(true)
     for (const x of this.extra.values()) this.reach(x)
     this.emit()
   }
   private tick() {
-    this.raw = this.less(this.source(), this.cell.symbol, this.iv.ms)
+    this.raw = this.line(this.series, this.cell.symbol, this.iv)
     const heavy = TIMELESS.has(this.cell.type)
     if (!heavy) { this.bars = this.derive(this.raw); this.chart?.setBars(this.bars, this.iv, false, this.dp) }
     this.emit()
@@ -238,9 +269,7 @@ export class CellRuntime {
           const p = { ...defaults(def), ...i.params }
           const ext = i.tf && !def.own && iv(i.tf).ms > this.iv.ms ? this.extra.get(`${this.cell.symbol}|${i.tf}`) : null
           if (ext) {
-            let hb = ext.s.bars
-            if (this.env.replay.on) hb = cut(hb, iv(i.tf!), this.env.replay.now)
-            hb = this.less(hb, this.cell.symbol, iv(i.tf!).ms)
+            const hb = this.line(ext.s, this.cell.symbol, iv(i.tf!))
             r.out = hb.length ? projectHTF(def.calc(makeCtx(hb, { ms: iv(i.tf!).ms, up: s.up, down: s.down }), p), hb, bars, i.wait ?? true) : null
             if (ext.s.status === 'error') r.error = ext.s.error?.message
           } else r.out = def.calc(def.real && shaped ? (real ??= makeCtx(this.raw, { ms: this.iv.ms, done, up: s.up, down: s.down, view: this.view, extra })) : ctx, p)
@@ -259,6 +288,7 @@ export class CellRuntime {
     if (!c) return
     c.live = !!this.series?.live && !this.env.replay.on
     c.done = this.done
+    c.fine = this.adj
     const v: IndView[] = []
     for (const r of this.results.values()) if (r.def && r.out && !r.inst.hidden) v.push({ id: r.inst.uid, pane: r.pane, underlay: r.def.underlay && r.pane === 'main', overlay: r.def.overlay, plots: r.def.plots, out: r.out, style: r.inst.style })
     // Keep an empty pane for a hidden indicator, so that hiding does not rearrange the chart.
@@ -266,7 +296,7 @@ export class CellRuntime {
     if (this.trades && this.bars === this.raw) v.push({ id: '__trades', pane: 'main', overlay: true, plots: [], out: { plots: [], ...tradeMarks(this.trades, this.env.settings.up, this.env.settings.down, this.raw) }, style: {} })
     if (this.marks.length && this.bars === this.raw) { const at = new Map(this.raw.map((b, i) => [b.t, i])); v.push({ id: '__marks', pane: 'main', overlay: true, plots: [], style: {}, out: { plots: [], markers: this.marks.flatMap((m): Marker[] => { const i = at.get(m.t); return i === undefined ? [] : [{ i, pos: m.dir === 1 ? 'below' : 'above', shape: m.dir === 1 ? 'up' : 'down', color: m.dir === 1 ? this.env.settings.up : this.env.settings.down, text: m.dir === 1 ? 'Bought' : 'Sold' }] }) } }) }
     c.setInds(v, this.cell.weights)
-    c.compares = this.cell.compares.map(q => { const e = this.extra.get(`${q.symbol}|${this.cell.interval}`); let b = e?.s.bars ?? []; if (this.env.replay.on) b = cut(b, this.iv, this.env.replay.now); return { symbol: q.symbol, color: q.color, v: align(this.bars, this.less(b, q.symbol, this.iv.ms)) } })
+    c.compares = this.cell.compares.map(q => { const e = this.extra.get(`${q.symbol}|${this.cell.interval}`); return { symbol: q.symbol, color: q.color, v: align(this.bars, this.line(e?.s, q.symbol, this.iv)) } })
     c.events = this.events()
   }
   setTrades(t: Trade[] | null) { if (t !== this.trades) { this.trades = t; this.push() } }

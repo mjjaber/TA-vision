@@ -1,4 +1,5 @@
 import { aggregate, baseInterval, bucketStart, iv, type Interval } from '../engine/intervals'
+import { adjusted } from '../engine/dividends'
 import type { Bar, Events } from '../engine/types'
 import { learn } from './names'
 import { FeedError, jitter, loop, type Provider, type Quote, type Stop, type SymbolInfo } from './provider'
@@ -30,15 +31,15 @@ export function tokens(s: string): Tok[] | null {
   return out
 }
 export const isFormula = (s: string) => { const t = tokens(s); return !!t && t.length > 1 }
+/** The tickers in what may be a formula without sources. */
+export function loose(q: string): string[] { const t = q.trim().toUpperCase(); return t.includes(':') || t === 'S/R' || !/[A-Z^]/.test(t) || !/[/*+(]| - /.test(t) ? [] : t.match(/\^?[A-Z][A-Z0-9.^=-]*/g) ?? [] }
 /**
  * “aapl/msft” with the source in front of each ticker, or null if it is no formula of known tickers. Without spaces, a
  * minus sign belongs to the ticker, as in BRK-B.
  */
 export function shortFormula(q: string, src: string, known: (id: string) => boolean): string | null {
-  const t = q.trim().toUpperCase()
-  if (t.includes(':') || t === 'S/R' || !/[A-Z^]/.test(t) || !/[/*+(]| - /.test(t)) return null
-  const w = t.match(/\^?[A-Z][A-Z0-9.^=-]*/g) ?? []
-  if (!w.every(x => known(`${src}:${x}`))) return null
+  const t = q.trim().toUpperCase(), w = loose(q)
+  if (!w.length || !w.every(x => known(`${src}:${x}`))) return null
   const s = t.replace(/\^?[A-Z][A-Z0-9.^=-]*/g, x => `${src}:${x}`).replace(/\s*([/*+])\s*/g, ' $1 ')
   return isFormula(s) && parseFormula(s) ? s : null
 }
@@ -194,6 +195,16 @@ export class Series {
     else for (let i = n - 1; i >= 0 && r[i].t >= b.t; i--) if (r[i].t === b.t) { r[i] = b; break }
   }
   private get same() { return this.base!.key === this.interval.key }
+  /** The bars without what was paid out: older ones are lowered. It is done on the bars of the source, so that a week or a month with a payment in it is lowered only up to that day. */
+  less(div: Events['div']): Bar[] {
+    if (!div.length || !this.base) return this.bars
+    const m = this.low, last = this.raw[this.raw.length - 1]
+    if (m && m.div === div && m.epoch === this.epoch && m.n === this.raw.length && m.last === last) return m.bars
+    const a = adjusted(this.raw, div, this.base), bars = this.same ? a : aggregate(a, this.interval, this.p?.session)
+    this.low = { div, epoch: this.epoch, n: this.raw.length, last, bars }
+    return bars
+  }
+  private low: { div: Events['div']; epoch: number; n: number; last: Bar; bars: Bar[] } | null = null
   private rebuild() { this.bars = this.same ? this.raw : aggregate(this.raw, this.interval, this.p?.session) }
   private tick(b: Bar) {
     this.put(b)
@@ -301,14 +312,15 @@ export const allDays = (symbol: string): Promise<Bar[]> => { const p = isFormula
 
 /* ------------------------------------------------------------ dividends and splits */
 
-const paid = new Map<string, { at: number; p: Promise<Events> }>()
-/** Dividends and splits of a stock. Empty for what has none, such as formulas and practice data. They change a few times a year, so one answer is good for hours. */
-export function eventsOf(symbol: string): Promise<Events> {
-  const hit = paid.get(symbol), p = isFormula(symbol) ? null : providerOf(symbol)
-  if (hit && Date.now() - hit.at < 4 * 36e5) return hit.p
-  if (!p?.events) return Promise.resolve({ div: [], split: [] })
+const paid = new Map<string, { at: number; v: number; p: Promise<Events> }>()
+/** Dividends and splits of a stock. Empty for what has none, such as formulas and practice data. They change a few times a year, but after a split the amounts have to be for the same share as the prices, so an answer is kept only until the source has written new ones. */
+export async function eventsOf(symbol: string): Promise<Events> {
+  const p = isFormula(symbol) ? null : providerOf(symbol)
+  if (!p?.events) return { div: [], split: [] }
+  const v = (await p.written?.(ticker(symbol))) ?? 0, hit = paid.get(symbol)
+  if (hit && hit.v === v && Date.now() - hit.at < 36e5) return hit.p
   const e = p.events(ticker(symbol))
-  paid.set(symbol, { at: Date.now(), p: e })
+  paid.set(symbol, { at: Date.now(), v, p: e })
   e.catch(() => { if (paid.get(symbol)?.p === e) paid.delete(symbol) })
   return e
 }

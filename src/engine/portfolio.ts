@@ -1,10 +1,27 @@
 /** What someone owns: every purchase and sale, what became of it, and how risky the mix is. */
-import { growth, payer } from './dividends'
+import { falling, growth, payer, spun } from './dividends'
 import type { Bar, Events } from './types'
 
 const DAY = 864e5
 export interface Deal { id: string; symbol: string; /** shares, negative for a sale */ qty: number; /** paid or received for one share on that day, before any later split */ price: number; /** the day, midnight UTC */ t: number }
-export interface Asset { bars: Bar[]; ev: Events }
+export interface Asset { bars: Bar[]; ev: Events; /** its dividends and splits could not be loaded */ lost?: boolean; /** parts of the company that were handed out: day and value for one share. They are in the dividends too */ given?: [number, number][]; /** the prices as if that had not happened */ flat?: Bar[] }
+/**
+ * After a spin-off nobody has more shares, but something of value was received. So the prices before it are brought back to
+ * what they were, and the value on that day counts as paid out. What became of the new shares is not known here.
+ */
+export function apart(a: Asset): Asset {
+  const out = a.ev.split.filter(s => spun(s[1]) && s[0] > (a.bars[0]?.t ?? Infinity)).sort((x, y) => y[0] - x[0])
+  if (!out.length) return a
+  const given: [number, number][] = []
+  let { bars } = a, { div } = a.ev
+  for (const s of out) {
+    const i = falling(bars, [s])[0]?.[0], [t, r] = s
+    if (!i) continue
+    given.unshift([t, bars[i - 1].c * (r - 1)])
+    bars = bars.map((b, k) => (k < i ? { ...b, o: b.o * r, h: b.h * r, l: b.l * r, c: b.c * r } : b)); div = div.map(d => (d[0] < t ? [d[0], d[1] * r] : d))
+  }
+  return { ...a, bars, flat: a.bars, given, ev: { div: [...div, ...given].sort((x, y) => x[0] - y[0]), split: a.ev.split.filter(s => !out.includes(s)) } }
+}
 
 /** How many shares of today one share of that day has become. */
 export function splitsSince(split: Events['split'], t: number): number { let f = 1; for (const [d, r] of split) if (d > t) f *= r; return f }
@@ -20,7 +37,7 @@ export interface Holding {
   /** first purchase */ since: number
   /** more was sold than was there */ over: boolean
 }
-export function holding(symbol: string, deals: Deal[], ev: Events, now: number): Holding {
+export function holding(symbol: string, deals: Deal[], { ev, given = [] }: Pick<Asset, 'ev' | 'given'>, now: number): Holding {
   const h: Holding = { symbol, qty: 0, cost: 0, real: 0, div: 0, income: 0, since: 0, over: false }
   let k = 0
   // Who buys on the day itself does not get the dividend any more, and who sells on that day still does.
@@ -37,7 +54,7 @@ export function holding(symbol: string, deals: Deal[], ev: Events, now: number):
     if (!h.qty) h.cost = 0
   }
   pay(now)
-  const y = payer(ev.div, now)
+  const y = payer(ev.div.filter(d => !given.includes(d)), now)
   h.income = y && !y.over ? h.qty * (y.year - y.extra) : 0
   return h
 }

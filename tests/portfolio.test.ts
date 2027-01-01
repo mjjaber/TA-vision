@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { dayOf, holding, mix, past, rate, readDeals, splitsSince, type Asset, type Deal } from '../src/engine/portfolio'
+import { apart, dayOf, holding, mix, past, rate, readDeals, splitsSince, type Asset, type Deal } from '../src/engine/portfolio'
 import { restore } from '../src/state/store'
 import type { Bar, Events } from '../src/engine/types'
 
@@ -10,18 +10,27 @@ const deal = (i: number, qty: number, price: number, symbol = 'A'): Deal => ({ i
 
 describe('a holding', () => {
   it('keeps the average price, and the gain of what was sold', () => {
-    const h = holding('A', [deal(0, 10, 100), deal(2, 10, 200), deal(4, -5, 180)], none, D0 + 9 * DAY)
-    expect(h).toMatchObject({ qty: 15, cost: 2250, real: 5 * (180 - 150), div: 0, over: false }); expect(holding('A', [deal(0, 10, 100), deal(1, -10, 90)], none, D0)).toMatchObject({ qty: 0, cost: 0, real: -100 })
-    expect(holding('A', [deal(0, 1, 100), deal(1, -3, 90)], none, D0)).toMatchObject({ qty: 0, over: true, real: -10 })
+    const h = holding('A', [deal(0, 10, 100), deal(2, 10, 200), deal(4, -5, 180)], { ev: none }, D0 + 9 * DAY)
+    expect(h).toMatchObject({ qty: 15, cost: 2250, real: 5 * (180 - 150), div: 0, over: false }); expect(holding('A', [deal(0, 10, 100), deal(1, -10, 90)], { ev: none }, D0)).toMatchObject({ qty: 0, cost: 0, real: -100 })
+    expect(holding('A', [deal(0, 1, 100), deal(1, -3, 90)], { ev: none }, D0)).toMatchObject({ qty: 0, over: true, real: -10 })
+  })
+  it('counts a part of the company that was handed out as received, not as more shares', () => {
+    // 125 before, 100 after 20% of it was handed out. The source divided what came before by 1.25163, and then doubled the shares.
+    const r = 1.25163, b = Array.from({ length: 20 }, (_, i) => { const c = 50 + (i >= 10 ? i - 10 : 0); return { t: D0 + i * DAY, o: c, h: c, l: c, c, v: 1 } }), a = { bars: b, ev: { split: [[D0 + 10 * DAY, r], [D0 + 15 * DAY, 2]] as [number, number][], div: [[D0 + 5 * DAY, 0.5]] as [number, number][] } }, x = apart(a)
+    expect(x.ev.split).toEqual([[D0 + 15 * DAY, 2]]); expect(x.bars[9].c).toBeCloseTo(50 * r); expect(x.bars[10].c).toBe(50); expect(x.given![0][1]).toBeCloseTo(50 * (r - 1)); expect(x.ev.div[0][1]).toBeCloseTo(0.5 * r); expect(x.flat).toBe(b); expect(a.ev.split).toHaveLength(2)
+    // Ten shares bought for 125.163 each are twenty today, and the value of both parts is where it was.
+    const h = holding('A', [deal(0, 10, 100 * r)], x, D0 + 19 * DAY); expect(h.qty).toBe(20); expect(h.cost).toBeCloseTo(1000 * r); expect(h.div).toBeCloseTo(20 * (0.5 * r + 50 * (r - 1)))
+    const p = past([deal(0, 10, 100 * r)], () => x)!; expect(p.value[9]).toBeCloseTo(1000 * r); expect(p.value[10]).toBeCloseTo(1000); expect(p.index[10]).toBeCloseTo(p.index[9], 9); expect(h.income).toBeLessThan(20)
+    const plain = { bars: b, ev: { split: [[D0 + 10 * DAY, 1.5], [D0 + 11 * DAY, 0.487], [D0 + 12 * DAY, 1.01]] as [number, number][], div: [] } }; expect(apart(plain)).toBe(plain)
   })
   it('follows share splits', () => {
     // Ten shares at 1,000 before a split of 4 for 1 are forty at 250. Who buys on the day of the split pays the new price.
     const ev = { ...none, split: [[D0 + 5 * DAY, 4]] as [number, number][] }; expect(splitsSince(ev.split, D0)).toBe(4); expect(splitsSince(ev.split, D0 + 5 * DAY)).toBe(1)
-    expect(holding('A', [deal(0, 10, 1000), deal(5, 2, 260), deal(3, -5, 1200)], ev, D0 + 9 * DAY)).toMatchObject({ qty: 22, cost: 20 * 250 + 520, real: 1000 })
+    expect(holding('A', [deal(0, 10, 1000), deal(5, 2, 260), deal(3, -5, 1200)], { ev }, D0 + 9 * DAY)).toMatchObject({ qty: 22, cost: 20 * 250 + 520, real: 1000 })
   })
   it('gets dividends only for shares that were there the day before', () => {
     const ev = { ...none, div: [1, 3, 5, 7].map((i): [number, number] => [D0 + i * DAY, 1]) }
-    expect(holding('A', [deal(3, 10, 50), deal(5, -4, 50)], ev, D0 + 6 * DAY).div).toBe(10); expect(holding('A', [deal(3, 10, 50), deal(5, -4, 50)], ev, D0 + 8 * DAY).div).toBe(16)
+    expect(holding('A', [deal(3, 10, 50), deal(5, -4, 50)], { ev }, D0 + 6 * DAY).div).toBe(10); expect(holding('A', [deal(3, 10, 50), deal(5, -4, 50)], { ev }, D0 + 8 * DAY).div).toBe(16)
   })
 })
 
@@ -41,7 +50,7 @@ describe('the past of a portfolio', () => {
     for (let k = 0; k < 40; k++) {
       const m = new Map(['A', 'B', 'C'].map(x => { let c = 50 + 100 * r(); return [x, asset(Array.from({ length: 300 }, () => (c *= 0.97 + 0.0603 * r())), { div: [40, 130, 220].map((i): [number, number] => [D0 + Math.floor(i + 30 * r()) * DAY, +r().toFixed(2)]), split: r() < 0.5 ? [[D0 + Math.floor(300 * r()) * DAY, r() < 0.5 ? 3 : 0.5]] : [] })] as const })), deals: Deal[] = []
       for (let i = 0; i < 12; i++) deals.push(deal(Math.floor(r() * 300), Math.round((r() < 0.3 ? -1 : 1) * (1 + 20 * r())), 20 + 100 * r(), 'ABC'[Math.floor(r() * 3)]))
-      const p = past(deals, x => m.get(x), m.get('A'))!, end = D0 + 299 * DAY, h = [...new Set(deals.map(d => d.symbol))].map(x => holding(x, deals.filter(d => d.symbol === x), m.get(x)!.ev, end)), v = h.reduce((q, x) => q + x.qty * m.get(x.symbol)!.bars.at(-1)!.c, 0)
+      const p = past(deals, x => m.get(x), m.get('A'))!, end = D0 + 299 * DAY, h = [...new Set(deals.map(d => d.symbol))].map(x => holding(x, deals.filter(d => d.symbol === x), m.get(x)!, end)), v = h.reduce((q, x) => q + x.qty * m.get(x.symbol)!.bars.at(-1)!.c, 0)
       expect(p.value.at(-1)).toBeCloseTo(v, 4); expect(p.paid).toBeCloseTo(h.reduce((q, x) => q + x.div, 0), 4); expect(v + p.sold + p.paid - p.bought).toBeCloseTo(h.reduce((q, x) => q + x.qty * m.get(x.symbol)!.bars.at(-1)!.c - x.cost + x.real + x.div, 0), 4); expect(p.index.every(x => x > 0 && Number.isFinite(x))).toBe(true)
     }
   })

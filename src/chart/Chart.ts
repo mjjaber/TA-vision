@@ -253,7 +253,10 @@ export class Chart {
     return this.inv(a + (b - a) * (this.invert && pane.id === 'main' ? f : 1 - f), pane)
   }
   paneAt(y: number): Pane { return this.panes.find(p => y >= p.top && y < p.top + p.h) ?? this.panes[this.panes.length - 1] }
-  fmt = (p: number) => (Math.abs(p) >= 1e5 && this.dp === 0 ? p.toFixed(0) : p.toFixed(this.dp))
+  fmt = (p: number) => p.toFixed(this.digits(p))
+  digits(p: number): number { const a = Math.abs(p); return this.fine && a > 0 && a < 1 ? Math.min(8, Math.max(this.dp, 1 - Math.floor(Math.log10(a)))) : this.dp }
+  /** Show more decimals of very small prices. Old ones that were lowered by dividends can be fractions of a cent. */
+  fine = false
   private fmtPane(v: number, p: Pane): string {
     if (p.id === 'main') return this.fmt(v)
     const r = p.max - p.min
@@ -471,7 +474,9 @@ export class Chart {
     }
   }
   /** What was paid on the bar under the pointer. */
-  private tellEvents(g: CanvasRenderingContext2D, i: number, p: Pane) {
+  private tellEvents(g: CanvasRenderingContext2D, i: number, p: Pane, mx: number, my: number) {
+    // A badge is wider than its bar. On it, the nearest payment counts.
+    if (Math.abs(my - (p.top + p.h - 11)) < 16 && !this.events.some(e => e.i === i)) { const near = this.events.reduce<number | null>((m, e) => (m === null || Math.abs(this.xi(e.i) - mx) < Math.abs(this.xi(m) - mx) ? e.i : m), null); if (near !== null && Math.abs(this.xi(near) - mx) <= 9) i = near }
     const s = this.events.filter(e => e.i === i).map(e => e.text)
     if (!s.length || p.h < 90) return
     g.font = `500 11px ${FONT}`
@@ -860,7 +865,7 @@ export class Chart {
       const v = this.price(y, p)
       this.tag(g, y, p.id === 'main' && this.mode === 'pct' ? `${((v / this.pctBase() - 1) * 100).toFixed(2)}%` : this.fmtPane(v, p), th.label, th.labelText)
       this.timeTag(g, x, this.timeAt(i))
-      if (p.id === 'main') this.tellEvents(g, i, p)
+      if (p.id === 'main') this.tellEvents(g, i, p, m.x, m.y)
       if (this.picking) { g.fillStyle = alpha(th.accent, 0.08); g.fillRect(x, 0, plotW - x, this.H - AXIS_H) }
     } else if (this.ghostCross !== null) {
       const x = Math.round(this.xi(Math.round(this.indexAt(this.ghostCross)))) + 0.5

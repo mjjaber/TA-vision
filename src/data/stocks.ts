@@ -1,4 +1,5 @@
 import { bucketStart, iv, type Interval } from '../engine/intervals'
+import { converted } from '../engine/dividends'
 import type { Bar, Events } from '../engine/types'
 import { collected } from './files'
 import { learn } from './names'
@@ -68,10 +69,10 @@ export function yahooBars(x: any, i: Interval): Bar[] {
 /** Dividends and share splits of a Yahoo chart answer, on the exchange's own dates. */
 export function yahooEvents(x: any): Events {
   const date = (t: number) => bucketStart((t + (x?.meta?.gmtoffset ?? 0) + 7200) * 1000, iv('1D')), all = (o: unknown) => Object.values((o ?? {}) as Record<string, any>).filter(e => e?.date > 0).sort((a, b) => a.date - b.date)
-  return {
+  return converted({
     div: all(x?.events?.dividends).filter(e => e.amount > 0).map(e => [date(e.date), +(+e.amount).toPrecision(6)]),
     split: all(x?.events?.splits).filter(e => e.numerator > 0 && e.denominator > 0 && e.numerator !== e.denominator).map(e => [date(e.date), +(e.numerator / e.denominator).toPrecision(6)]),
-  }
+  })
 }
 /** Times are rounded to the minute, so that viewers of the same chart can share one answer from the proxy. */
 const MIN = 6e4, down = (t: number) => Math.floor(t / MIN) * MIN, soon = () => down(Date.now()) + 2 * MIN
@@ -148,7 +149,7 @@ const now = () => (hourly() ? collected : live)
 export const yahooProvider: Provider = {
   id: 'STOCK', name: 'Yahoo Finance', session: true,
   get note() { return now().note }, get intervals() { return now().intervals }, get every() { return now().every },
-  history: (...a) => now().history(...a), stream: (...a) => now().stream(...a), quotes: (...a) => now().quotes(...a), search: (...a) => now().search(...a), events: s => now().events!(s), asOf: s => now().asOf!(s), whole: (s, t) => now().whole?.(s, t) ?? true, over: (...a) => now().over?.(...a) ?? false,
+  history: (...a) => now().history(...a), stream: (...a) => now().stream(...a), quotes: (...a) => now().quotes(...a), search: (...a) => now().search(...a), events: s => now().events!(s), written: async s => (await now().written?.(s)) ?? 0, asOf: s => now().asOf!(s), whole: (s, t) => now().whole?.(s, t) ?? true, over: (...a) => now().over?.(...a) ?? false,
 }
 
 /* ------------------------------------------------------------ market lists */

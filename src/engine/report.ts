@@ -1,5 +1,5 @@
 /** What the past prices of one stock say about it. Everything here looks back; where it was tested whether it also looks ahead, the result is noted. */
-import { median, share, type Payer } from './dividends'
+import { lately, median, share, type Payer } from './dividends'
 import { chance, standOut } from './study'
 import * as ta from './ta'
 import type { Arr, Bar } from './types'
@@ -92,7 +92,7 @@ export function risk(bars: Bar[], market: Bar[] = []): Risk {
 
 /** Bars compared, bars shown afterwards, and how many moments. */
 export const LOOK = 40, NEXT = 20, MANY = 20
-export interface Moments { at: number[]; /** percent from the moment on, for the bars from -LOOK to NEXT, as large as the stock moves now */ paths: number[][]; now: number[]; /** share that rose, and the middle result, in percent */ up: number; mid: number; /** the same after any moment */ any: number; anyMid: number }
+export interface Moments { at: number[]; /** percent from the moment on, for the bars from -LOOK to NEXT, as they really were */ paths: number[][]; now: number[]; /** share that rose, and the middle result, in percent */ up: number; mid: number; /** the same after any moment */ any: number; anyMid: number }
 /**
  * The times at which the last bars looked most like the newest ones, measured in usual moves, so that calm and wild years can be
  * compared. Checked on 471 companies, each against its own past, on 176 days since 1999: whether the next 20 days
@@ -105,7 +105,7 @@ export function moments(bars: Bar[]): Moments | null {
   let e = 0
   for (let i = 1; i < n; i++) { const x = (lc[i] - lc[i - 1]) ** 2; e = i < LOOK ? (e * (i - 1) + x) / i : e * 0.97 + x * 0.03; u[i] = Math.max(1e-4, Math.sqrt(e)) }
   const shape = (i: number, k: number) => (lc[i] - lc[i - (k + 1) * step]) / (u[i] * Math.sqrt((k + 1) * step)), mine = Array.from({ length: W }, (_, k) => shape(q, k)), d = new Float64Array(last + 1).fill(Infinity), rest: number[] = []
-  for (let i = LOOK; i <= last; i++) { let s = 0; for (let k = 0; k < W; k++) s += (mine[k] - shape(i, k)) ** 2; d[i] = s; rest.push((lc[i + NEXT] - lc[i]) / u[i]) }
+  for (let i = LOOK; i <= last; i++) { let s = 0; for (let k = 0; k < W; k++) s += (mine[k] - shape(i, k)) ** 2; d[i] = s; rest.push(lc[i + NEXT] - lc[i]) }
   const at: number[] = []
   while (at.length < MANY) {
     let m = -1
@@ -115,8 +115,8 @@ export function moments(bars: Bar[]): Moments | null {
     // The days around it are the same moment.
     for (let i = Math.max(0, m - LOOK / 2); i <= Math.min(last, m + LOOK / 2); i++) d[i] = Infinity
   }
-  const pc = (x: number) => (Math.exp(x) - 1) * 100, path = (i: number, to: number) => Array.from({ length: LOOK + to + 1 }, (_, k) => pc(((lc[i - LOOK + k] - lc[i]) / u[i]) * u[q])), paths = at.map(i => path(i, NEXT)), ends = paths.map(p => p[LOOK + NEXT])
-  return { at, paths, now: path(q, 0), up: (100 * ends.filter(x => x > 0).length) / ends.length, mid: median(ends), any: (100 * rest.filter(x => x > 0).length) / rest.length, anyMid: pc(median(rest) * u[q]) }
+  const pc = (x: number) => (Math.exp(x) - 1) * 100, path = (i: number, to: number) => Array.from({ length: LOOK + to + 1 }, (_, k) => pc(lc[i - LOOK + k] - lc[i])), paths = at.map(i => path(i, NEXT)), ends = paths.map(p => p[LOOK + NEXT])
+  return { at, paths, now: path(q, 0), up: (100 * ends.filter(x => x > 0).length) / ends.length, mid: median(ends), any: (100 * rest.filter(x => x > 0).length) / rest.length, anyMid: pc(median(rest)) }
 }
 
 /* ------------------------------------------------------------ in words */
@@ -135,8 +135,8 @@ export function story(f: Facts): string[] {
   const one = gain(bars, value, monthsBack(last, 12)), ten = gain(bars, value, monthsBack(last, 120), true), m1 = market ? gain(market.bars, market.value, monthsBack(last, 12)) : null, m10 = market ? gain(market.bars, market.value, monthsBack(last, 120), true) : null, div = pays && !pays.over ? ', dividends included' : ''
   if (one !== null) out.push(`Over the last year it returned ${pc(one)}${div}${m1 !== null ? `, and the ${market!.name} ${pc(m1)}` : ''}.${ten !== null ? ` Over ten years that was ${pc(ten)} a year${m10 !== null ? ` against ${pc(m10)}` : ''}.` : ''}`)
   const r = risk(bars, market?.bars), worst = falls(c).reduce<Fall | null>((w, x) => (!w || x.depth < w.depth ? x : w), null)
-  const beta = r.beta === null || r.corr === null ? '' : r.corr < 0.2 ? 'Over the last year it hardly moved with the market. ' : `Over the last year it moved about ${Math.abs(r.beta).toFixed(1)}% for every 1% of the market. `
+  const beta = r.beta === null || r.corr === null ? '' : Math.abs(r.corr) < 0.2 ? 'Over the last year it hardly moved with the market. ' : r.corr < 0 ? `Over the last year it moved against the market, by about ${Math.abs(r.beta).toFixed(1)}% for every 1%. ` : `Over the last year it moved about ${Math.abs(r.beta).toFixed(1)}% for every 1% of the market. `
   if (worst) out.push(`${beta}Its deepest fall was ${pc(worst.depth, 0)}, from ${month(bars[worst.from].t)} to ${month(bars[worst.low].t)}${worst.back === null ? ', and it has not been back at that height since' : `. It took ${lasted(bars[worst.back].t - bars[worst.from].t)} until it was back at the old height`}.`)
-  if (f.paysKnown) out.push(!pays ? 'It has not paid a dividend in the time covered here.' : pays.over ? `It used to pay a dividend, the last one in ${month(pays.last[0])}.` : `Its dividends of the last year add up to ${share(pays.year)} a share, ${((pays.year / c[n]) * 100).toFixed(1)}% of the price${pays.extra > 0 ? `, with ${share(pays.extra)} paid on top of the usual ones` : ''}${pays.grew !== null && Math.abs(pays.grew) >= 0.5 ? `. They have ${pays.grew > 0 ? 'grown' : 'shrunk'} by ${Math.abs(pays.grew).toFixed(0)}% a year over five years` : ''}.`)
+  if (f.paysKnown) out.push(!pays ? 'It has not paid a dividend in the time covered here.' : pays.over ? (lately(pays, last) ? `The last dividend known here is from ${month(pays.last[0])}. It may have stopped since, or the source may have a gap.` : `It used to pay a dividend, the last one in ${month(pays.last[0])}.`) : `Its dividends of the last year add up to ${share(pays.year)} a share, ${((pays.year / c[n]) * 100).toFixed(1)}% of the price${pays.extra > 0 ? `, with ${share(pays.extra)} paid on top of the usual ones` : ''}${pays.grew !== null && Math.abs(pays.grew) >= 0.5 ? `. They have ${pays.grew > 0 ? 'grown' : 'shrunk'} by ${Math.abs(pays.grew).toFixed(0)}% a year over five years` : ''}.`)
   return out
 }

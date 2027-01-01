@@ -152,7 +152,7 @@ export const ChartCell = memo(function ChartCell({ cell, index, many, area }: { 
         <button type="button" className={cx(auto && 'on')} aria-pressed={auto} title="Fit prices automatically" onClick={() => chart.current?.setAuto(!auto)}>A</button>
         <button type="button" className={cx(cell.mode === 'log' && 'on')} aria-pressed={cell.mode === 'log'} title="Logarithmic scale" onClick={() => S.cell(cell.id, { mode: cell.mode === 'log' ? 'linear' : 'log' })}>L</button>
         <button type="button" className={cx(cell.mode === 'pct' && 'on')} aria-pressed={cell.mode === 'pct'} title="Percent scale" onClick={() => S.cell(cell.id, { mode: cell.mode === 'pct' ? 'linear' : 'pct' })}>%</button>
-        {r?.pays && cell.type !== 'footprint' && <button type="button" className={cx(cell.adj && 'on')} aria-pressed={!!cell.adj} aria-label="Adjust prices for dividends" title="Adjust for dividends: older prices are lowered by what was paid since, so that the chart shows the whole return. Alerts keep using the plain prices." onClick={() => S.cell(cell.id, { adj: !cell.adj })}>D</button>}
+        {(r?.pays || (cell.adj && !!r?.bare.length)) && cell.type !== 'footprint' && <button type="button" className={cx(cell.adj && 'on')} aria-pressed={!!cell.adj} aria-label="Adjust prices for dividends" title="Adjust for dividends: older prices are lowered by what was paid since, so that the chart shows the whole return. Alerts keep using the plain prices." onClick={() => S.cell(cell.id, { adj: !cell.adj })}>D</button>}
       </div>
       {menu && <Float at={() => menu} onClose={() => setMenu(null)}><CellMenu cell={cell} menu={menu} chart={chart.current!} r={r!} /></Float>}
     </section>
@@ -173,7 +173,7 @@ const val = (x: number | undefined, dp: number, main: boolean) => (x === undefin
 function Legend({ cell, r, panes, hover }: { cell: Cell; r: CellRuntime; panes: PaneBox[]; hover: { i: number | null; subs: Set<() => void> } }) {
   const [, tick] = useTick(), [pick, setPick] = useState<boolean | null>(null)
   useEffect(() => { hover.subs.add(tick); return () => { hover.subs.delete(tick) } }, [hover])
-  const b = r.bars, n = b.length, i = hover.i !== null && hover.i >= 0 && hover.i < n ? hover.i : n - 1, q = b[i], dp = r.chart?.dp ?? 2
+  const b = r.bars, n = b.length, i = hover.i !== null && hover.i >= 0 && hover.i < n ? hover.i : n - 1, q = b[i], dp = r.chart?.digits(q?.c ?? 1) ?? 2
   const prev = b[i - 1]?.c ?? q?.o, chg = q ? (q.c / prev - 1) * 100 : 0
   const S = useStore.getState(), live = r.series?.live, replaying = useStore(s => s.replay.on), name = useName(cell.symbol)
   const p = isFormula(cell.symbol) ? null : providerOf(cell.symbol), age = useAge(cell.symbol)
@@ -189,6 +189,7 @@ function Legend({ cell, r, panes, hover }: { cell: Cell; r: CellRuntime; panes: 
         {cell.symbol.includes('SIM:') ? <span className="tag sim">Simulated</span> : replaying ? <span className="tag">Replay</span> : r.series?.status === 'ready' && <span className={cx('dot', live ? 'live' : 'off')} title={!live ? 'No answer from the source. Trying again.' : age ? `Collected about once an hour while the US market is open. Newest price: ${age}` : `Updating from ${p?.name ?? 'the sources'}. Some exchanges are delayed.`} />}
         {q && <span className="ohlc">{!tiny && <><i>O</i>{q.o.toFixed(dp)} <i>H</i>{q.h.toFixed(dp)} <i>L</i>{q.l.toFixed(dp)} </>}<i>C</i>{q.c.toFixed(dp)} <em className={tone(chg)}>{chg >= 0 ? '+' : '−'}{Math.abs(chg).toFixed(2)}%</em></span>}
         {r.adj && <span className="tag" title="Older prices are lowered by the dividends paid since. The newest price is the real one.">{tiny ? 'Adj.' : 'Dividend-adjusted'}</span>}
+        {r.bare.map(b => <span key={b.symbol} className={cx('tag', b.failed && 'sim')} title={b.failed ? 'The dividends could not be loaded. Trying again.' : 'An index does not count the dividends of its companies. A fund that follows it, such as SPY, does.'}>{b.failed ? `No dividends of ${label(b.symbol)} yet` : `${label(b.symbol)} without dividends`}</span>)}
         {r.boxSize > 0 && <span className="lsrc">Box {px(r.boxSize)}</span>}
       </div>
       {!shut && cell.compares.map(c => { const e = r.compareState(c.symbol), k = r.chart?.compares.find(x => x.symbol === c.symbol)?.v[i]; return <div className="lrow" key={c.symbol}><i className="mk" style={{ backgroundColor: c.color }} /><span className="ln">{label(c.symbol)}</span><span className="lv">{e?.status === 'error' ? 'Not available' : val(k, 2, false)}</span><span className="la"><IconBtn n="x" size={14} label={`Remove ${label(c.symbol)}`} onClick={() => S.cell(cell.id, { compares: cell.compares.filter(x => x !== c) })} /></span></div> })}
@@ -269,7 +270,7 @@ function CellMenu({ cell, menu, chart, r }: { cell: Cell; menu: { price: number;
     <Group>Chart</Group>
     {!isFormula(cell.symbol) && <Item icon="list" onClick={() => s.set({ view: 'report' })}>Report on {label(cell.symbol)}</Item>}
     <Item icon="refresh" kbd="Home" onClick={() => chart.reset()}>Reset view</Item>
-    {r.pays && cell.type !== 'footprint' && <Item icon="wallet" on={!!cell.adj} onClick={() => s.cell(cell.id, { adj: !cell.adj })}>Adjust for dividends</Item>}
+    {(r.pays || (cell.adj && r.bare.length > 0)) && cell.type !== 'footprint' && <Item icon="wallet" on={!!cell.adj} onClick={() => s.cell(cell.id, { adj: !cell.adj })}>Adjust for dividends</Item>}
     <Item icon="flip" on={cell.invert} onClick={() => s.cell(cell.id, { invert: !cell.invert })}>Invert scale</Item>
     <Item icon="copy" onClick={() => { void navigator.clipboard?.writeText(String(price)).catch(() => {}) }}>Copy price</Item>
     <Item icon="download" onClick={() => exportCsv(r)}>Download data as CSV</Item>

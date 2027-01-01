@@ -3,6 +3,7 @@
  * see .github/workflows/pages.yml. It keeps what it has: each run only asks for the last days again, and a stock
  * that fails keeps its older file.
  */
+import { converted } from '../src/engine/dividends'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileOf, FILES, pack, packEvents, RECENT, unpack, unpackEvents, type Index, type Part, type Row } from '../src/data/files'
@@ -45,8 +46,9 @@ export function join2(old: Bar[], fresh: Bar[]): Bar[] | null {
 export function joinEvents(old: Events | null, fresh: Events, whole: boolean): Events {
   // An answer without any is more likely a gap at Yahoo than the end of decades of dividends.
   if (!old || (whole && (fresh.div.length || fresh.split.length))) return fresh
-  const put = (a: [number, number][], b: [number, number][]) => [...new Map([...a, ...b])].sort((x, y) => x[0] - y[0])
-  return { div: put(old.div, fresh.div), split: put(old.split, fresh.split) }
+  // A date that was corrected by a day or two comes with the same amount.
+  const put = (a: [number, number][], b: [number, number][]) => [...new Map([...a.filter(x => !b.some(y => y[1] === x[1] && Math.abs(y[0] - x[0]) <= 5 * 864e5)), ...b])].sort((x, y) => x[0] - y[0])
+  return converted({ div: put(old.div, fresh.div), split: put(old.split, fresh.split) })
 }
 
 export async function collect(o: Options): Promise<Result> {
@@ -125,8 +127,9 @@ export async function collect(o: Options): Promise<Result> {
     // No bars at all is an answer only for what never had any, as some indices within a day.
     return all && (all.length || !was.length) ? keep((was.length && !(anew && i === '1D') && join2(was, all)) || all) : null
   }
-  // Indices first: everything else is compared with them.
-  await lanes([...want].sort((a, b) => +b.startsWith('^') - +a.startsWith('^')), async s => {
+  // Indices and the fund first: everything else is compared with them.
+  const turn = (s: string) => (s.startsWith('^') ? 0 : s === 'SPY' ? 1 : 2)
+  await lanes([...want].sort((a, b) => turn(a) - turn(b)), async s => {
     const q = fresh.get(s), was = had.get(s), anew = was?.e !== EDITION, bare = !existsSync(join(o.out, fileOf(s, 'events')))
     // After the close everything is read once more, because the closing auction comes a little later.
     if (!q || (was && !anew && !bare && was.t === q.t && (was.z || !q.z))) { if (was) rows.set(s, { ...was, u: undefined, ...big.get(s) }); if (!was || !q) failed.push(s); return }

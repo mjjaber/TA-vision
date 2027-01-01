@@ -92,7 +92,7 @@ async function prepare(a: Ask, src: string): Promise<Ready> {
   if (apart) notes.push('One alert has the same rule for all its symbols, so please ask for them one at a time.')
   const done = (title: string, body: string[], go: (() => void) | undefined): Ready => ({ title, lines: [...body, ...(a.info ?? [])], note: notes.join(' '), go: blocked || a.turned || a.never || apart || two ? undefined : go })
   switch (a.k) {
-    case 'go': if (a.view === 'report') return done(`Open the report on ${who(sym)}`, [a.part ? { dividends: 'What it has paid, and how that grew', months: 'How each month of the year went', falls: 'How deep it fell, and how long it took to come back', like: 'The stocks that moved most like it over the last year' }[a.part] : 'Returns, dividends, falls, months of the year, and the stocks that move like it'], () => { if (S.replay.on || S.replay.picking) stopReplay(); if (sym !== cur.symbol) S.setSymbol(sym); section.part = a.part ?? 'top'; S.set({ view: 'report' }) })
+    case 'go': if (a.view === 'report') return done(`Open the report on ${who(sym)}`, [a.part ? { dividends: 'What it has paid, and how that grew', months: 'How each month of the year went', falls: 'How deep it fell, and how long it took to come back', like: 'The stocks that moved most like it over the last year' }[a.part] : 'Returns, dividends, falls, months of the year, and the stocks that move like it'], () => { if (S.replay.on || S.replay.picking) stopReplay(); if (sym !== cur.symbol) S.setSymbol(sym); section.show(sym, a.part ?? 'top'); S.set({ view: 'report' }) })
       if (a.view === 'portfolio') return done('Open your portfolio', ['What it is worth, what it earned, and where the risk comes from'], () => S.set({ view: 'portfolio' }))
       return done(a.view === 'market' ? 'Open the Market page' : 'Open the heatmap', [a.view === 'market' ? 'How many stocks rise, which sectors are strong, and the signals of the day' : 'Every company as a tile, coloured by its change'], () => S.set({ view: a.view }))
     case 'own': {
@@ -114,11 +114,11 @@ async function prepare(a: Ask, src: string): Promise<Ready> {
     }
     case 'chart': {
       const n = Math.max(1, ids.length)
-      return done(n > 1 ? `Open charts of ${list(ids.map(label))}` : here ? `Change the chart of ${label(sym)}` : `Open ${who(sym)}`, [...when, ...on, ...a.inds.map(tellStudy), ...(a.adj ? ['Prices adjusted for dividends'] : [])], () => showing(a.period, () => {
+      return done(n > 1 ? `Open charts of ${list(ids.map(label))}` : here ? `Change the chart of ${label(sym)}` : `Open ${who(sym)}`, [...when, ...on, ...a.inds.map(tellStudy), ...(a.look?.name ? [`Drawn as ${a.look.name}`] : []), ...(a.look?.log ? ['On a logarithmic scale'] : []), ...(a.adj ? ['Prices adjusted for dividends'] : [])], () => showing(a.period, () => {
         charts()
         if (n > 1) setGrid({ 2: '2h', 3: '3l', 4: '4' }[n]!)
         const at = n > 1 ? 0 : useStore.getState().active
-        S.edit(l => ({ ...l, sync: n > 1 ? { ...l.sync, symbol: false } : l.sync, cells: l.cells.map((c, k) => (n > 1 || k === at || (l.sync.symbol && ids.length > 0) || (l.sync.interval && bars) ? { ...c, symbol: ids.length && (n > 1 || k === at || l.sync.symbol) ? ids[n > 1 ? k : 0] : c.symbol, interval: bars && (n > 1 || k === at || l.sync.interval) ? bars : c.interval, inds: n > 1 || k === at ? study(c, a.inds) : c.inds, ...(a.adj && (n > 1 || k === at) ? { adj: true } : {}), ...(n > 1 && c.mode === 'pct' ? { compares: [], mode: 'linear' as const } : ids.length && k === at ? alone(c, ids[0]) : {}) } : c)) }))
+        S.edit(l => ({ ...l, sync: n > 1 ? { ...l.sync, symbol: false } : l.sync, cells: l.cells.map((c, k) => (n > 1 || k === at || (l.sync.symbol && ids.length > 0) || (l.sync.interval && bars) ? { ...c, symbol: ids.length && (n > 1 || k === at || l.sync.symbol) ? ids[n > 1 ? k : 0] : c.symbol, interval: bars && (n > 1 || k === at || l.sync.interval) ? bars : c.interval, inds: n > 1 || k === at ? study(c, a.inds) : c.inds, ...(a.adj && (n > 1 || k === at) ? { adj: true } : {}), ...(n > 1 && c.mode === 'pct' ? { compares: [], mode: 'linear' as const } : ids.length && k === at ? alone(c, ids[0]) : {}), ...(a.look && (n > 1 || k === at) ? { ...(a.look.type ? { type: a.look.type } : {}), ...(a.look.log ? { mode: 'log' as const } : {}) } : {}) } : c)) }))
       }))
     }
     case 'compare': {
@@ -126,7 +126,7 @@ async function prepare(a: Ask, src: string): Promise<Ready> {
       if (ids.length === 1 && a.names.length > 1 && !lost.length) { notes.push(`${list(said.map(n => `“${n}”`))} are the same stock, ${who(ids[0]).replace(/\.$/, '')}.`); return done('Compare symbols', [], undefined) }
       if (!rest.length || rest[0] === first) { notes.push('Name at least two symbols.'); return done('Compare symbols', [], undefined) }
       const colors = ['#ff9800', '#2962ff', '#ab47bc', '#26a69a', '#ec407a']
-      return done(`Compare ${list([first, ...rest].map(label))}`, [list([first, ...rest].map(s => nameOf(s) || label(s))), a.adj ? 'In percent, in one chart, dividends included' : 'In percent, in one chart', ...when, ...on], () => showing(a.period, () => { charts(); S.cell(cur.id, { symbol: first, ...(bars ? { interval: bars } : {}), mode: 'pct', ...(a.adj ? { adj: true } : {}), compares: rest.map((symbol, k) => ({ symbol, color: colors[k % colors.length] })) }) }))
+      return done(`Compare ${list([first, ...rest].map(label))}`, [list([first, ...rest].map(s => nameOf(s) || label(s))), a.adj ? `In percent, in one chart, dividends included${[first, ...rest].some(s => s.includes(':^')) ? ', except for the index, which counts none' : ''}` : 'In percent, in one chart', ...when, ...on], () => showing(a.period, () => { charts(); S.cell(cur.id, { symbol: first, ...(bars ? { interval: bars } : {}), mode: 'pct', adj: !!a.adj, compares: rest.map((symbol, k) => ({ symbol, color: colors[k % colors.length] })) }) }))
     }
     case 'test': {
       if (!a.buy.length) notes.push('Say when to enter, such as “buy when RSI crosses above 30”.')

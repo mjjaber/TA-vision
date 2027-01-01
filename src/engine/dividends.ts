@@ -1,62 +1,117 @@
 /** Dividends and share splits: what they did to the value of a share, and how much a stock pays. */
+import { bucketEnd, iv, type Interval } from './intervals'
 import * as ta from './ta'
 import type { Arr, Bar, Events } from './types'
 
-const DAY = 864e5
+const DAY = 864e5, D1 = iv('1D')
 export const median = (a: number[]) => { if (!a.length) return NaN; const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2 }
 
-/** Where payments fall in a row of bars: the index of the first bar without the right to each, and the amount. `ms` is the length of a bar. */
-export function falling(bars: Bar[], list: [number, number][], ms = DAY): [number, number][] {
+/** Where payments fall in a row of bars: the index of the first bar without the right to each, and the amount. */
+export function falling(bars: Bar[], list: [number, number][], by: Interval = D1): [number, number][] {
   const out: [number, number][] = [], n = bars.length
   let i = 0
   for (const [t, a] of list) {
     if (!n || t < bars[0].t) continue
     while (i < n && bars[i].t < t) i++
-    // A bar of a week or a month holds the days after its own start too. The newest one ends at some point.
-    const k = ms > DAY && bars[i]?.t !== t && (i < n || t < bars[n - 1].t + ms * 1.04) ? i - 1 : i
+    let k = i
+    // A bar of a week or a month holds the days after its own start too.
+    if (by.ms > DAY) { if (i && bars[i]?.t !== t && t < bucketEnd(bars[i - 1].t, by)) k-- }
+    // In Sydney and Tokyo a trading day begins before midnight in London, which is the time that dates stand for here.
+    else if (by.ms < DAY && i) { while (k && bars[k - 1].t > t - DAY && (k === n || bars[k].t - bars[k - 1].t < 7 * 36e5)) k--; if (k === n || bars[k].t < t - 4 * 36e5) k = i }
     if (k < n) out.push([k, a])
   }
   return out
 }
+/**
+ * What each payment did to the price: the bar it falls on, and the part of the value of a share that was left afterwards.
+ * More than the whole price, or a large payment without a fall of the price, is a mistake in the data and left out.
+ */
+function cuts(bars: Bar[], div: Events['div'], by?: Interval): [number, number][] {
+  const sum = new Map<number, number>()
+  for (const [i, a] of falling(bars, div, by)) if (i) sum.set(i, (sum.get(i) ?? 0) + a)
+  return [...sum].flatMap(([i, a]): [number, number][] => { const p = bars[i - 1].c, c = bars[i].c; return !(c > 0) || a >= p || (a > p * 0.2 && p - c < a / 2) ? [] : [[i, c / (c + a)]] })
+}
 /** Value over time of one share bought at the start, with every dividend put back into the same stock. */
 export function growth(bars: Bar[], div: Events['div'] = []): Arr {
-  const v = ta.from(bars, b => b.c), add = new Map<number, number>()
-  for (const [i, a] of falling(bars, div)) if (i) add.set(i, (add.get(i) ?? 0) + a)
+  const v = ta.from(bars, b => b.c), by = new Map(cuts(bars, div))
   let n = 1
-  for (let i = 0; i < v.length; i++) { const a = add.get(i); if (a && v[i] > 0) n *= 1 + a / v[i]; v[i] *= n }
+  for (let i = 0; i < v.length; i++) { n /= by.get(i) ?? 1; v[i] *= n }
   return v
 }
-/** Prices as if every dividend had stayed in the company: older prices are lowered by what was paid since. The newest ones stay as they are. */
-export function adjusted(bars: Bar[], div: Events['div'], ms = DAY): Bar[] {
-  const at = falling(bars, div, ms).filter(x => x[0] > 0)
-  if (!at.length) return bars
+/** Prices as if every dividend had stayed in the company: older prices are lowered by what was paid since. The newest ones stay as they are. Gives the same returns as `growth`. */
+export function adjusted(bars: Bar[], div: Events['div'], i?: Interval): Bar[] {
+  const by = new Map(cuts(bars, div, i)), first = new Set(div.map(d => d[0]))
+  if (!by.size) return bars
   const out = bars.slice()
-  let f = 1, k = at.length - 1
-  for (let i = bars.length - 1; i >= 0; i--) {
-    if (f !== 1) { const b = bars[i]; out[i] = { ...b, o: b.o * f, h: b.h * f, l: b.l * f, c: b.c * f } }
-    // A payment of more than the price itself is a mistake in the data.
-    for (; k >= 0 && at[k][0] === i; k--) { const c = bars[i - 1].c, r = 1 - at[k][1] / c; if (r > 0.2) f *= r }
+  let f = 1
+  for (let k = bars.length - 1; k >= 0; k--) {
+    const b = bars[k], q = by.get(k) ?? 1
+    if (f !== 1) out[k] = { ...b, o: b.o * f, h: b.h * f, l: b.l * f, c: b.c * f }
+    // The days of a long bar before the payment still had the right to it. What they were is not known, so this is as near as it gets.
+    if (q !== 1 && i && i.ms > DAY && !first.has(b.t)) { const x = out[k], o = x.o * q; out[k] = { ...x, o, h: Math.max(x.h * q, o, x.c), l: Math.min(x.l, o) } }
+    f *= q
   }
   return out
 }
-export interface Payer { /** payments in a year */ often: number; /** sum of the last year's payments, for one share, and how much of it was paid on top of the usual ones */ year: number; extra: number; last: [number, number]; /** percent a year that the usual payments grew over five years */ grew: number | null; /** sum of each calendar year */ years: [number, number][]; /** none for so long that it seems to have ended */ over: boolean }
+/** Older prices without what was paid out in very large pieces, as when a company is split up, because that is no fall. The older dividends are lowered with them. */
+export function even(bars: Bar[], div: Events['div']): { bars: Bar[]; div: Events['div']; /** day, amount, and its part of the price */ big: [number, number, number][] } {
+  const at = new Map(falling(bars, div).map(([i, a]) => [`${bars[i].t}|${a}`, i])), big = div.filter(([t, a]) => { const i = at.get(`${t}|${a}`) ?? falling(bars, [[t, a]])[0]?.[0]; return !!i && a > bars[i - 1].c * 0.1 && cuts(bars, [[t, a]]).length > 0 })
+  if (!big.length) return { bars, div, big: [] }
+  const by = cuts(bars, big).map(([i, f]): [number, number] => [bars[i].t, f])
+  return { bars: adjusted(bars, big), div: div.filter(d => !big.includes(d)).map(([t, a]) => [t, by.reduce((x, [u, f]) => (u > t ? x * f : x), a)]), big: big.map(d => [...d, d[1] / bars[falling(bars, [d])[0][0] - 1].c]) }
+}
+
+/**
+ * When a company hands a part of itself to its holders, the source divides the older prices by an uneven number such as 1.281,
+ * as if it were a split. Nobody has more shares afterwards. The small ones are dividends paid in shares.
+ */
+export const spun = (r: number) => r >= 1.02 && !Array.from({ length: 20 }, (_, k) => r * (k + 1)).some(x => Math.abs(x - Math.round(x)) < 2e-3)
+/**
+ * Before a spin-off, prices are divided by an uneven number such as 1.324, and the source sometimes forgets to do the same
+ * with the dividends. Those that were not divided are still round amounts.
+ */
+export function converted(e: Events): Events {
+  const tidy = (v: number, k: number) => Math.abs(v * k - Math.round(v * k)) < 1e-6 * k, plain = (r: number) => [1, 2, 3, 4, 5].some(k => Math.abs(r * k - Math.round(r * k)) < 2e-3)
+  // A spin-off and a split in the same days are one event for what came before.
+  const steps: [number, number][] = []
+  for (const [t, r] of e.split) { const p = steps.at(-1); if (p && t - p[0] < 15 * DAY) { p[0] = t; p[1] *= r } else steps.push([t, r]) }
+  let div = e.div
+  for (const [t, r] of steps) {
+    const was = div.filter(d => d[0] < t).slice(-8).map(d => d[1])
+    if (plain(r) || plain(1 / r) || !was.length || !was.every(v => tidy(v, 1000)) || was.every(v => tidy(v / r, 1000))) continue
+    div = div.map(d => (d[0] < t ? [d[0], +(d[1] / r).toPrecision(6)] : d))
+  }
+  // Some payments are listed on two days in a row.
+  return { div: div.filter((d, i) => !i || d[0] - div[i - 1][0] > 5 * DAY || Math.abs(d[1] / div[i - 1][1] - 1) > 1e-3), split: e.split }
+}
+
+/** Payments far above the usual ones, without one like it at the same time of another year. The large one at the end of every year of a fund is usual. */
+function special(div: Events['div']): boolean[] {
+  const Y = 365.25 * DAY
+  return div.map(([t, a]) => a > 2.5 * median(div.filter(d => Math.abs(d[0] - t) < 345 * DAY).map(d => d[1])) && !div.some(([u, b]) => b > a * 0.4 && [1, 2].some(k => Math.abs(Math.abs(u - t) - k * Y) < 45 * DAY)))
+}
+export interface Payer { /** payments in a year */ often: number; /** sum of the last twelve months, for one share, and how much of it was paid on top of the usual ones */ year: number; extra: number; last: [number, number]; /** percent a year that the usual payments grew over five years */ grew: number | null; /** sum of each calendar year */ years: [number, number][]; /** nothing for more than a year. It stopped, or the source has a gap */ over: boolean }
 export function payer(div: Events['div'], now: number): Payer | null {
   const n = div.length
   if (!n) return null
   // A special payment often comes within days of a usual one, so short gaps do not count.
   const gaps = div.slice(-9).map((d, i, a) => (i ? (d[0] - a[i - 1][0]) / DAY : NaN)).filter(x => x > 20), gap = median(gaps), often = !gaps.length ? 1 : gap < 45 ? 12 : gap < 135 ? 4 : gap < 270 ? 2 : 1
-  const last = div[n - 1], sum = (a: number[]) => a.reduce((s, x) => s + x, 0), over = now - last[0] > (365 / often) * 1.6 * DAY + 20 * DAY
-  // The dates move by some days from year to year.
-  const until = (t: number) => { const a = div.filter(d => d[0] <= t && d[0] > t - 345 * DAY).map(d => d[1]), m = median(a); return { all: sum(a), usual: sum(a.filter(x => x <= m * 2.5)), extra: sum(a.filter(x => x > m * 2.5)), n: a.length } }
-  const year = until(last[0]), then = until(last[0] - 5 * 365.25 * DAY + 20 * DAY), years = new Map<number, number>()
+  const last = div[n - 1], sum = (a: Events['div']) => a.reduce((s, x) => s + x[1], 0), odd = special(div), usual = div.filter((_, i) => !odd[i])
+  // The dates move by some days from year to year, and for who pays once a year by more. The payment of a year before the last one does not count again.
+  const from = Math.max(now - (now - last[0] > 379 * DAY ? 400 : 379) * DAY, last[0] - 345 * DAY), year = div.filter(d => d[0] > from), over = !year.length
+  // All of a year up to its last payment. Of twelve, one can slip into the next year.
+  const yearTo = (to: number) => { const z = usual.findLast(d => d[0] <= to)?.[0] ?? -Infinity, a = usual.filter(d => d[0] <= z && d[0] > z - 345 * DAY); return z > to - 90 * DAY - (365 / often) * DAY && a.length >= often * 0.9 ? sum(a) / (often === 12 ? a.length : 1) : NaN }, was = yearTo(last[0] - 5 * 365.25 * DAY + 20 * DAY), is = yearTo(last[0])
+  const years = new Map<number, number>()
   for (const [t, a] of div) { const y = new Date(t).getUTCFullYear(); years.set(y, (years.get(y) ?? 0) + a) }
   // Years without a payment belong in the row too.
   for (let y = new Date(div[0][0]).getUTCFullYear(); y < new Date(now).getUTCFullYear(); y++) if (!years.has(y)) years.set(y, 0)
-  return { often, year: year.all, extra: year.extra, last, grew: then.n >= often && !over ? ((year.usual / then.usual) ** 0.2 - 1) * 100 : null, years: [...years].sort((a, b) => a[0] - b[0]), over }
+  return { often, year: sum(year), extra: sum(div.filter((d, i) => odd[i] && d[0] > from)), last, grew: !over && was > 0 && is > 0 ? ((is / was) ** 0.2 - 1) * 100 : null, years: [...years].sort((a, b) => a[0] - b[0]), over }
 }
+/** Did it pay until not long ago? Then a missing payment may also be a gap in the source. */
+export const lately = (p: Payer, now: number) => p.over && now - p.last[0] < 3 * 365.25 * DAY
 /** An amount for one share, without needless zeros. */
 export const share = (v: number) => (v >= 1 ? v.toFixed(2) : String(+v.toPrecision(3)))
 /** "2 for 1", "3 for 2", "1 for 10" */
 export function splitText(r: number): string { for (let d = 1; d <= 50; d++) { const n = r * d; if (n > 0.99 && Math.abs(n - Math.round(n)) < 1e-4 * Math.max(1, r)) return `${Math.round(n)} for ${d}` } return `${+r.toPrecision(4)} for 1` }
-/** Percent of the price that the usual dividends of the last year were. 0 for a stock that pays none. A special payment says nothing about the next year, so it does not count. */
-export function yieldOf(div: Events['div'], price: number, now: number): number { const p = payer(div, now); return p && !p.over && price > 0 ? ((p.year - p.extra) / price) * 100 : 0 }
+/** Percent of the price that the usual dividends of the last year were. 0 for a stock that pays none, and undefined if that is not clear. A special payment says nothing about the next year, so it does not count. */
+export function yieldOf(div: Events['div'], price: number, now: number): number | undefined { const p = payer(div, now); return !p || !(price > 0) ? 0 : p.over ? (lately(p, now) ? undefined : 0) : ((p.year - p.extra) / price) * 100 }

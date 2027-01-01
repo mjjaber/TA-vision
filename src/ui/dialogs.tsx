@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { DEFAULT_STYLE, toolById } from '../chart/drawings'
 import { nameOf } from '../data/names'
-import { available, isFormula, label, parseFormula, shortFormula, PROVIDERS, searchSymbols, type SymbolInfo } from '../data/feed'
+import { available, isFormula, label, loose, parseFormula, shortFormula, PROVIDERS, searchSymbols, type SymbolInfo } from '../data/feed'
 import { builtIn, hourly } from '../data/stocks'
 import { defaults, INDICATORS, indicatorById } from '../engine/indicators'
 import { ALL_INTERVALS, iv, parseInterval } from '../engine/intervals'
@@ -59,7 +59,16 @@ function Search({ m }: { m: Extract<NonNullable<Modal>, { k: 'search' }> }) {
     enter.current = false
     if (!text.trim() && src !== 'SIM') { setRes([]); setFailed([]); setBusy(false); setMade(`${src}|${q}`); return }
     // Not at once: an update from here for every key would reach React's limit of 50 nested updates on a slow device.
-    const t = setTimeout(() => { setBusy(true); searchSymbols(text.trim(), src || undefined).then(r => { if (off) return; setRes(r.results); setFailed(r.failed.map(f => f.error.message)); setHi(0); setBusy(false); setMade(`${src}|${q}`); if (enter.current && r.results[0]) pickRef.current(r.results[0].id) }) }, 180)
+    const t = setTimeout(async () => {
+      setBusy(true)
+      // Tickers without a source make a formula once each of them is known.
+      const from = src || 'STOCK', some = loose(q), parts = some.length < 9 ? some.filter(x => !nameOf(`${from}:${x}`)) : []
+      await Promise.all(parts.map(x => searchSymbols(x, from).catch(() => null)))
+      if (off) return
+      const f = shortFormula(q, from, id => !!nameOf(id))
+      if (f) { setRes([]); setFailed([]); setBusy(false); setMade(`${src}|${q}`); if (enter.current && symbolOk(f)) pickRef.current(f); return }
+      searchSymbols(text.trim(), src || undefined).then(r => { if (off) return; setRes(r.results); setFailed(r.failed.map(f => f.error.message)); setHi(0); setBusy(false); setMade(`${src}|${q}`); if (enter.current && r.results[0]) pickRef.current(r.results[0].id) })
+    }, 180)
     return () => { off = true; clearTimeout(t) }
   }, [q, src])
   const pick = (id: string) => {

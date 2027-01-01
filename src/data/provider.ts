@@ -26,6 +26,8 @@ export interface Provider {
   search(q: string): Promise<SymbolInfo[]>
   /** Dividends and share splits, oldest first. Without this, the source does not know them. */
   events?(sym: string): Promise<Events>
+  /** When the source last wrote something about it. Another answer means that what was kept is out of date. */
+  written?(sym: string): Promise<number>
   /** Time of the newest price known for a symbol. Prices can be minutes or hours older than the clock. */
   asOf?(sym: string): number | undefined
   /** Is everything that happened before `t` known? Without this, prices count as up to date. */

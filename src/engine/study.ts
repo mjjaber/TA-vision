@@ -338,7 +338,7 @@ export function market(stocks: Stock[], spy: string, at: number, o: { least?: nu
     marks.push({
       s: q.s, ...(q.price !== undefined ? { p: q.price, g: q.chg, t: q.time } : {}), ...(counts(q) ? { c: 1 as const } : {}), ...(newest(q) === day ? {} : { late: newest(q) > day ? 2 as const : 1 as const }), r: [5, 21, 63, 252].map(k => { const x = ret(k); return x === null ? null : r2(x) }),
       u: mv[i] > 0 ? r2(mv[i] * 100, 3) : null, z: mv[i - 1] > 0 ? r2(Math.log(1 + q.chg / 100) / (mv[i - 1] * TYPICAL), 1) : null, rv: d > 0 && vol[d - 1] > 0 ? r2(b[d].v / vol[d - 1], 1) : null, b: beta,
-      hi: r2((c[i] / b.slice(-252).reduce((m, x) => Math.max(m, x.h), 0) - 1) * 100, 1), a: [side(s50), side(s200)], ...(q.div ? { y: r2(yieldOf(q.div, c[i], b[i].t)) } : {}),
+      hi: r2((c[i] / b.slice(-252).reduce((m, x) => Math.max(m, x.h), 0) - 1) * 100, 1), a: [side(s50), side(s200)], ...(q.div && yieldOf(q.div, c[i], b[i].t) !== undefined ? { y: r2(yieldOf(q.div, c[i], b[i].t)!) } : {}),
       sig: Object.entries(hits).flatMap(([id, a]) => { const k = a.at(-1); return k !== undefined && i - k < FRESH ? [[id, i - k] as [string, number]] : [] }).sort((x, y) => x[1] - y[1]),
     })
   }

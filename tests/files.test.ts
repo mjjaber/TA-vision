@@ -141,7 +141,7 @@ describe('collecting', () => {
   it('accepts a closing price that an exchange reports again an hour later, and no other', async () => {
     const again = () => { const x = index(); for (const r of x.rows) delete r.e; writeFileSync(join(out, 'index.json'), JSON.stringify(x)) }
     const y = yahoo(); y.w.close = y.w.now; await go(y); again(); y.w.now += 57 * 6e4
-    expect(await go(y)).toMatchObject({ updated: 3, failed: [] }); again(); y.w.now += 6e4; y.w.echo = 1.02; expect((await go(y)).failed).toEqual(['AAA', 'BBB', 'SPY'])
+    expect(await go(y)).toMatchObject({ updated: 3, failed: [] }); again(); y.w.now += 6e4; y.w.echo = 1.02; expect((await go(y)).failed).toEqual(['SPY', 'AAA', 'BBB'])
   })
   it('measures the change of the day by the closing prices of the chart', async () => {
     const y = yahoo(); await go(y); const d = file('AAA', '1D'), r = index().rows[0]; expect(r.g).toBeCloseTo((r.p / d.at(-2)!.c - 1) * 100, 2); expect(r.g).not.toBe(1.5)
