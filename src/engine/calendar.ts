@@ -96,7 +96,8 @@ function after(bars: Bar[], i: Interval): ((t: number, done: boolean) => number)
   if (at.slice(1).some((x, k) => x - at[k] < i.ms * 0.9) || at[at.length - 1] >= DAY * 1.5) return null
   // In Sydney Monday begins on Sunday evening in London, so the middle of a session tells its day.
   const mid = (at[0] + at[at.length - 1]) / 2, dayOf = (d: number) => Math.floor((d + mid) / DAY) * DAY, weekend = days.some(d => [0, 6].includes(new Date((d[0] + d[d.length - 1]) / 2).getUTCDay()))
-  const zone = zoneOf(from, at[0]), us = zone === 'us' && american(most[0]), shut = (d: number) => !weekend && (zone === 'us' ? closed : abroad)(dayOf(d)), past = at[at.length - 1] - at[0] >= OPEN
+  // Toronto opens with New York, but works on Thanksgiving and not for half a day after it.
+  const zone = zoneOf(from, at[0]), us = zone === 'us' && american(most[0]) && (weekend || !days.some(d => closed(d[0]))), shut = (d: number) => !weekend && (zone === 'us' ? closed : abroad)(dayOf(d)), past = at[at.length - 1] - at[0] >= OPEN
   let known = NaN, list: number[] = []
   /** The bar times of a day: an hour earlier or later after the clocks change, and fewer before some holidays. */
   const on = (d: number) => {

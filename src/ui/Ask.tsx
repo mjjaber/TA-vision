@@ -3,15 +3,18 @@ import { available, label, lastQuote, searchSymbols } from '../data/feed'
 import { fits, nameOf } from '../data/names'
 import { hourly, markets, SECTORS } from '../data/stocks'
 import { ask, tell, tellAlso, tellStudy, type Ask, type Study } from '../engine/ask'
-import { tellRank } from '../engine/lexicon'
+import { bounds, sizeFor, tellPeriod, tellRank, type Period } from '../engine/lexicon'
 import { iv } from '../engine/intervals'
-import { activeCell, DEMO, inst, setGrid, useStore, type Cell } from '../state/store'
+import { runtimes } from '../state/runtime'
+import { activeCell, DEMO, inst, layoutOf, setGrid, useStore, type Cell } from '../state/store'
+import { wanted } from './ChartCell'
 
 /** A request in words, ready to be carried out. `go` is missing if something needed is not there. */
 export interface Ready { title: string; lines: string[]; /** what was left out, or is still needed */ note: string; go?: () => void }
 
-export const EXAMPLES = DEMO ? ['Stocks above the 50-day average with RSI below 60', 'Best performing stocks this month', 'Weekly chart with RSI and Bollinger Bands', 'Buy the golden cross, sell the death cross'] : ['Tech stocks above the 200-day average with RSI below 40', 'Best performing stocks this month', 'Alert me when Apple closes above 350', 'NVDA weekly with RSI and Bollinger Bands', 'Compare Apple and Microsoft', 'Buy the golden cross and sell the death cross on SPY']
+export const EXAMPLES = DEMO ? ['Stocks above the 50-day average with RSI below 60', 'Best performing stocks this month', 'Weekly chart with RSI and Bollinger Bands', 'Buy the golden cross, sell the death cross'] : ['Tech stocks above the 200-day average with RSI below 40', 'Best performing stocks this month', 'Alert me when Apple closes above 350', 'NVDA weekly with RSI and Bollinger Bands', 'Compare Apple and Microsoft since 2020', 'Test the golden cross on SPY over the last 10 years']
 
+const date = (t: number) => new Date(t).toISOString().slice(0, 10)
 const list = (a: string[]) => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} and ${a.at(-1)}`)
 const same = (i: { id: string; params: Record<string, unknown> }, s: Study) => i.id === s.id && Object.entries(s.p).every(([k, v]) => i.params[k] === v)
 
@@ -20,6 +23,24 @@ function study(c: Cell, inds: Study[]): Cell['inds'] {
   const out = c.inds.map(i => (inds.some(s => same(i, s)) ? { ...i, hidden: false } : i))
   for (const s of inds) if (!out.some(i => same(i, s))) out.push(inst(s.id, s.p))
   return out
+}
+
+/** Someone who asks for another stock does not ask for the comparison with the one before. */
+const alone = (c: Cell, symbol: string): Partial<Cell> => (c.symbol !== symbol && c.compares.length ? { compares: [], mode: c.mode === 'pct' ? 'linear' : c.mode } : {})
+
+/** Changes charts, and shows a stretch of time in them as soon as the prices are there. */
+function showing(p: Period | undefined, change: () => void) {
+  const before = new Map(layoutOf(useStore.getState()).cells.map(c => [c.id, c]))
+  change()
+  if (!p) return
+  const b = bounds(p), S = useStore.getState(), l = layoutOf(S)
+  for (const c of l.cells) {
+    const was = before.get(c.id)
+    if (was === c && c.id !== activeCell(S).id) continue
+    wanted.set(c.id, [b.from, b.to, b.days])
+    // Nothing else would tell a chart that keeps its prices.
+    if (was && was.symbol === c.symbol && was.interval === c.interval) runtimes.get(c.id)?.compute(true)
+  }
 }
 
 const size = (k: string) => `On ${{ '1D': 'daily', '1W': 'weekly', '1M': 'monthly', '1h': 'hourly' }[k] ?? iv(k).label.replace(/^(\d+) (\w+?)s?$/, '$1-$2')} bars`
@@ -55,6 +76,14 @@ async function prepare(a: Ask, src: string): Promise<Ready> {
   const sym = ids[0] ?? cur.symbol, here = a.k !== 'screen' && !a.names.length, blocked = lost.length > 0 && !ids.length
   let bars = a.interval
   if (bars && !available(a.k === 'screen' ? (DEMO ? 'SIM:QUARTZ' : 'STOCK:AAPL') : sym, bars)) { notes.push(`There are no prices for ${iv(bars).label} here.`); bars = undefined }
+  const time = a.period ? bounds(a.period) : undefined
+  if (time && !bars && a.k !== 'screen' && a.k !== 'alert') {
+    const k = sizeFor(time.from, time.to)
+    if (a.k !== 'test') bars = available(sym, k) ? k : '1D'
+    // Strategies are mostly meant for daily bars. A few years of weekly ones are too few.
+    else if (cur.interval !== '1D' && (iv(cur.interval).ms > 864e5 || time.to - time.from > 60 * 864e5)) bars = '1D'
+  }
+  const when = a.period ? [tellPeriod(a.period)] : []
   const who = (id: string) => (blocked ? list(lost) : nameOf(id) ? `${label(id)}, ${nameOf(id)}` : label(id)), on = bars ? [size(bars)] : [], charts = () => S.set({ view: 'charts' })
   const apart = a.k === 'alert' && a.apart
   if (apart) notes.push('One alert has the same rule for all its symbols, so please ask for them one at a time.')
@@ -76,30 +105,30 @@ async function prepare(a: Ask, src: string): Promise<Ready> {
     }
     case 'chart': {
       const n = Math.max(1, ids.length)
-      return done(n > 1 ? `Open charts of ${list(ids.map(label))}` : here ? `Change the chart of ${label(sym)}` : `Open ${who(sym)}`, [...on, ...a.inds.map(tellStudy)], () => {
+      return done(n > 1 ? `Open charts of ${list(ids.map(label))}` : here ? `Change the chart of ${label(sym)}` : `Open ${who(sym)}`, [...when, ...on, ...a.inds.map(tellStudy)], () => showing(a.period, () => {
         charts()
         if (n > 1) setGrid({ 2: '2h', 3: '3l', 4: '4' }[n]!)
         const at = n > 1 ? 0 : useStore.getState().active
-        S.edit(l => ({ ...l, sync: n > 1 ? { ...l.sync, symbol: false } : l.sync, cells: l.cells.map((c, k) => (n > 1 || k === at || (l.sync.symbol && ids.length > 0) || (l.sync.interval && bars) ? { ...c, symbol: ids.length && (n > 1 || k === at || l.sync.symbol) ? ids[n > 1 ? k : 0] : c.symbol, interval: bars && (n > 1 || k === at || l.sync.interval) ? bars : c.interval, inds: n > 1 || k === at ? study(c, a.inds) : c.inds, ...(n > 1 && c.mode === 'pct' ? { compares: [], mode: 'linear' as const } : {}) } : c)) }))
-      })
+        S.edit(l => ({ ...l, sync: n > 1 ? { ...l.sync, symbol: false } : l.sync, cells: l.cells.map((c, k) => (n > 1 || k === at || (l.sync.symbol && ids.length > 0) || (l.sync.interval && bars) ? { ...c, symbol: ids.length && (n > 1 || k === at || l.sync.symbol) ? ids[n > 1 ? k : 0] : c.symbol, interval: bars && (n > 1 || k === at || l.sync.interval) ? bars : c.interval, inds: n > 1 || k === at ? study(c, a.inds) : c.inds, ...(n > 1 && c.mode === 'pct' ? { compares: [], mode: 'linear' as const } : ids.length && k === at ? alone(c, ids[0]) : {}) } : c)) }))
+      }))
     }
     case 'compare': {
       const [first, ...rest] = ids.length > 1 || a.names.length > 1 ? ids : [cur.symbol, ...ids]
       if (ids.length === 1 && a.names.length > 1 && !lost.length) { notes.push(`${list(said.map(n => `“${n}”`))} are the same stock, ${who(ids[0]).replace(/\.$/, '')}.`); return done('Compare symbols', [], undefined) }
       if (!rest.length || rest[0] === first) { notes.push('Name at least two symbols.'); return done('Compare symbols', [], undefined) }
       const colors = ['#ff9800', '#2962ff', '#ab47bc', '#26a69a', '#ec407a']
-      return done(`Compare ${list([first, ...rest].map(label))}`, [list([first, ...rest].map(s => nameOf(s) || label(s))), 'In percent, in one chart', ...on], () => { charts(); S.cell(cur.id, { symbol: first, ...(bars ? { interval: bars } : {}), mode: 'pct', compares: rest.map((symbol, k) => ({ symbol, color: colors[k % colors.length] })) }) })
+      return done(`Compare ${list([first, ...rest].map(label))}`, [list([first, ...rest].map(s => nameOf(s) || label(s))), 'In percent, in one chart', ...when, ...on], () => showing(a.period, () => { charts(); S.cell(cur.id, { symbol: first, ...(bars ? { interval: bars } : {}), mode: 'pct', compares: rest.map((symbol, k) => ({ symbol, color: colors[k % colors.length] })) }) }))
     }
     case 'test': {
       if (!a.buy.length) notes.push('Say when to enter, such as “buy when RSI crosses above 30”.')
       else if (!a.sell.length && !a.stop && !a.target && !a.trail && !a.hold && !a.turn) notes.push('Without a rule for leaving, the trade stays open until the end.')
       const [enter, leave] = a.short ? ['Sell short', 'Buy back'] : ['Buy', 'Sell']
-      return done(`Test a strategy on ${who(sym)}`, [...(a.buy.length ? [`${enter} when: ${a.buy.map(tell).join(' and ')}`] : []), ...(a.sell.length ? [`${leave} when: ${a.sell.map(tell).join(' and ')}`] : []), ...(a.turn ? [`Sell short when: ${a.turn.buy.map(tell).join(' and ')}`, ...(a.turn.sell.length ? [`Buy back when: ${a.turn.sell.map(tell).join(' and ')}`] : []), ...(a.sell.length && a.turn.sell.length ? [] : ['Each side ends when the other begins'])] : []), ...(a.stop ? [`Stop loss ${a.stop}%`] : []), ...(a.target ? [`Profit target ${a.target}%`] : []), ...(a.trail ? [`Trailing stop ${a.trail}%`] : []), ...(a.hold ? [`${leave} after ${a.hold} ${a.hold === 1 ? 'bar' : 'bars'}${a.sell.length || a.stop || a.target || a.trail ? ' at the latest' : ''}`] : []), size(bars ?? cur.interval)], a.buy.length ? () => {
+      return done(`Test a strategy on ${who(sym)}`, [...(a.buy.length ? [`${enter} when: ${a.buy.map(tell).join(' and ')}`] : []), ...(a.sell.length ? [`${leave} when: ${a.sell.map(tell).join(' and ')}`] : []), ...(a.turn ? [`Sell short when: ${a.turn.buy.map(tell).join(' and ')}`, ...(a.turn.sell.length ? [`Buy back when: ${a.turn.sell.map(tell).join(' and ')}`] : []), ...(a.sell.length && a.turn.sell.length ? [] : ['Each side ends when the other begins'])] : []), ...(a.stop ? [`Stop loss ${a.stop}%`] : []), ...(a.target ? [`Profit target ${a.target}%`] : []), ...(a.trail ? [`Trailing stop ${a.trail}%`] : []), ...(a.hold ? [`${leave} after ${a.hold} ${a.hold === 1 ? 'bar' : 'bars'}${a.sell.length || a.stop || a.target || a.trail ? ' at the latest' : ''}`] : []), ...when, size(bars ?? cur.interval)], a.buy.length ? () => {
         charts()
-        if (sym !== cur.symbol) S.setSymbol(sym)
+        if (sym !== cur.symbol) { S.cell(cur.id, alone(cur, sym)); S.setSymbol(sym) }
         if (bars) S.setInterval(bars)
         const t = useStore.getState().tester
-        S.set({ dock: 'tester', tester: { ...t, mode: 'rules', rules: a.short ? { long: [], exitLong: [], short: a.buy, exitShort: a.sell } : { long: a.buy, exitLong: a.sell, short: a.turn?.buy ?? [], exitShort: a.turn?.sell ?? [] }, settings: { ...t.settings, side: a.turn ? 'both' : a.short ? 'short' : 'long', sl: a.stop ?? 0, tp: a.target ?? 0, trail: a.trail ?? 0, hold: a.hold ?? 0 } } })
+        S.set({ dock: 'tester', tester: { ...t, mode: 'rules', from: time ? date(time.from) : '', to: time && time.to < Date.now() - 864e5 ? date(time.to) : '', rules: a.short ? { long: [], exitLong: [], short: a.buy, exitShort: a.sell } : { long: a.buy, exitLong: a.sell, short: a.turn?.buy ?? [], exitShort: a.turn?.sell ?? [] }, settings: { ...t.settings, side: a.turn ? 'both' : a.short ? 'short' : 'long', sl: a.stop ?? 0, tp: a.target ?? 0, trail: a.trail ?? 0, hold: a.hold ?? 0 } } })
       } : undefined)
     }
   }

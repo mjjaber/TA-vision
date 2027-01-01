@@ -22,19 +22,19 @@ Open <http://localhost:8080>. For development, run `npm run dev` and `npm start 
 
 | Usually paid for | Here |
 |---|---|
-| More indicators per chart | 110 built in, as many at once as you like, also on a higher timeframe or on another indicator |
+| More indicators per chart | 111 built in, as many at once as you like, also on a higher timeframe or on another indicator |
 | Automatic analysis | Support and resistance, trendlines, chart patterns with targets, candlestick patterns, divergences, market structure, Fibonacci, anchored VWAP, signals, ratings, regime and the expected range |
 | Tested signals | 48 chart signals, each tested on the past prices of about 500 companies against the average company, 5, 20 and 60 days later. The result is shown even when there is “no clear difference” |
 | Market page | A written briefing for the day, breadth, sectors, unusual moves, strength ranks, and every signal of the day with its record |
-| Requests in plain English | `tech stocks above the 200-day average with RSI below 40`, `alert me when Apple closes above 350`, `buy SPY when it breaks above the 20-day high, sell when it breaks below the 10-day low`. Also `stocks within 5% of the 200-day average`, `best performing stocks this month`, `stocks with a double bottom`, `stocks near support`, `buy when RSI is below 30 and sell after 5 days`, or just `test RSI on AAPL`, which uses the usual rules. Press Ctrl + K. It shows how it read your words before anything happens. No AI service is involved |
+| Requests in plain English | `tech stocks above the 200-day average with RSI below 40`, `alert me when Apple closes above 350`, `buy SPY when it breaks above the 20-day high, sell when it breaks below the 10-day low`. Also `stocks within 5% of the 200-day average`, `best performing stocks this month`, `stocks with a double bottom`, `stocks near support`, `stocks with a golden cross this week`, `stocks down 30% from their high`, `compare Apple and Microsoft since 2020`, `buy when RSI is below 30 and sell after 5 days`, or just `test the golden cross on SPY over the last 10 years`, which uses the usual rules. Press Ctrl + K. It shows how it read your words before anything happens. No AI service is involved |
 | Multi-chart layouts | 14 grids, 1 to 16 charts, with linked symbol, interval, crosshair and time |
 | Custom intervals | Such as `7m` or `3h`. The site on GitHub Pages starts at 5 minutes, your own server at 1 |
 | Advanced chart types | Renko, Kagi, line break, point and figure, range bars, volume footprint, Heikin Ashi and more |
 | Volume tools | Volume profile, market profile and footprint |
-| Market overview | A heatmap by sector, and a screener with market value, ratings, chart patterns, the change over a week to a year, and your own rules |
+| Market overview | A heatmap by sector, and a screener with market value, ratings, chart patterns, the change over a week to a year, and your own rules, for now, for any of the last days or for each of them |
 | Bar replay | On any interval, with practice trades |
 | Alerts | Unlimited, on price, drawings, indicators or several conditions, with webhooks |
-| Strategy testing | Ready-made, rule-based or scripted strategies, long and short, with stops, a limit on how long a trade is held, fees, slippage and an optimiser |
+| Strategy testing | Ready-made, rule-based or scripted strategies, long and short, over any period you choose, with stops, a limit on how long a trade is held, fees, slippage and an optimiser |
 | Scripts | A Pine-style language for your own indicators and strategies |
 | Formulas | Spreads and ratios, such as `STOCK:AAPL / STOCK:MSFT` |
 | Export | CSV, pictures and backup files |
@@ -64,7 +64,7 @@ If a source fails, the chart says so. It never swaps in simulated prices.
 - **There is no live trading**, and no social network, news or company accounts.
 - **Most signals do not help.** The signal test measures it, and with the prices up to the end of 2026 none of the 48 clearly did what it promises. Companies that failed are missing from it, because the list holds today’s largest, and costs and dividends are left out.
 - **The expected range is about the size of moves, not their direction.** It held about 8 of 10 past moves. News can take a price far outside it.
-- **Plain-English requests know a fixed set of words.** Look at the reading before you press Enter. Words it does not know are named, and a request with “or” or “not” is usually refused, because leaving the word out would turn the meaning round. An alert has one rule for all its stocks and watches each on its own, so ask for two stocks with two limits one at a time. All-time highs are only known in the screener.
+- **Plain-English requests know a fixed set of words.** Look at the reading before you press Enter. Words it does not know are named, and a request with “or” or “not” is usually refused, because leaving the word out would turn the meaning round. An alert has one rule for all its stocks and watches each on its own, so ask for two stocks with two limits one at a time. All-time highs are only known in the screener and in strategy tests.
 - Patterns, ratings and signals are calculations on past prices. They are not financial advice.
 
 ## Put it online

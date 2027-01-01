@@ -10,9 +10,10 @@ export type Operand =
   | { k: 'line'; t1: number; p1: number; t2: number; p2: number }
 
 export type Op = 'xup' | 'xdn' | 'x' | '>' | '<' | 'rise' | 'fall'
-export type Cond =
+export type Cond = (
   | { k: 'cmp'; a: Operand; op: Op; b: Operand }
   | { k: 'signal'; id: string; p: Params; sig: string }
+) & { /** enough if it held on any of so many bars, the last one included */ past?: number; /** it has to hold on all of them */ all?: true }
 
 export const OPS: { v: Op; label: string; unary?: boolean }[] = [
   { v: 'xup', label: 'crosses above' }, { v: 'xdn', label: 'crosses below' }, { v: 'x', label: 'crosses' },
@@ -21,10 +22,14 @@ export const OPS: { v: Op; label: string; unary?: boolean }[] = [
 ]
 
 /** How many bars back these rules look, as far as their settings say. */
-export const reach = (cs: Cond[]) => Math.max(0, ...cs.flatMap(c => (c.k === 'signal' ? [c.p] : [c.a, c.b].map(o => (o.k === 'ind' ? o.p : {})))).flatMap(p => Object.values(p)).filter((v): v is number => typeof v === 'number'))
+export const reach = (cs: Cond[]) => Math.max(0, ...cs.map(c => (c.past ?? 0) + Math.max(0, ...(c.k === 'signal' ? [c.p] : [c.a, c.b].map(o => (o.k === 'ind' ? o.p : {}))).flatMap(p => Object.values(p)).filter((v): v is number => typeof v === 'number'))))
 
+/** Averages that never quite forget their start need several times their length before they are right. */
+const WINDOW = new Set(['sma', 'wma', 'prior', 'fromhl', 'roc', 'vol', 'rvol', 'donchian', 'bb', 'mom'])
+/** How many bars have to be loaded before these rules are right. */
+export const needs = (cs: Cond[]) => Math.max(0, ...cs.map(c => (c.past ?? 0) + (reach([{ ...c, past: 0 }]) * ((c.k === 'cmp' ? [c.a, c.b] : []).every(o => o.k !== 'ind' || WINDOW.has(o.id) || (o.id === 'madist' && (o.p.type ?? 'SMA') === 'SMA')) && c.k === 'cmp' ? 1.1 : 4))))
 /** Do they look at everything there is, such as the highest price ever? */
-export const endless = (cs: Cond[]) => cs.some(c => c.k === 'cmp' && [c.a, c.b].some(o => o.k === 'ind' && o.id === 'prior' && o.p.len === 0))
+export const endless = (cs: Cond[]) => cs.some(c => c.k === 'cmp' && [c.a, c.b].some(o => o.k === 'ind' && (o.id === 'prior' || o.id === 'fromhl') && o.p.len === 0))
 
 /** One evaluation pass over a set of bars; indicator outputs are cached between conditions. */
 export class CondEval {
@@ -53,6 +58,13 @@ export class CondEval {
     }
   }
   run(c: Cond): Uint8Array {
+    const r = this.now(c), k = Math.round(c.past ?? 0)
+    if (!(k > 1)) return r
+    const out = new Uint8Array(r.length)
+    for (let i = 0, last = -Infinity, run = 0; i < r.length; i++) { if (r[i]) { last = i; run++ } else run = 0; out[i] = +(c.all ? run >= k : i - last < k) }
+    return out
+  }
+  private now(c: Cond): Uint8Array {
     const n = this.ctx.n
     if (c.k === 'signal') return this.indicator(c.id, c.p).signals?.find(s => s.k === c.sig)?.at ?? new Uint8Array(n)
     const r = new Uint8Array(n)
@@ -92,7 +104,9 @@ export function describeOperand(o: Operand): string {
   const plot = d.plots.find(p => p.k === o.plot)
   return `${d.short}${args.length ? ` ${args.join(' ')}` : ''}${d.plots.length > 1 && plot && plot.label !== d.short ? ` ${plot.label}` : ''}`
 }
+const lately = (c: Cond) => (c.past && c.past > 1 ? `, ${c.all ? 'on each of' : 'in'} the last ${c.past} bars` : '')
 export function describe(c: Cond): string {
+  if (c.past && c.past > 1) return describe({ ...c, past: undefined }) + lately(c)
   if (c.k === 'signal') {
     const d = indicatorById.get(c.id)
     return `${d?.short ?? c.id}: ${d?.signals?.find(s => s.k === c.sig)?.label ?? c.sig}`

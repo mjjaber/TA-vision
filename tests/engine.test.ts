@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { aggregate, baseInterval, bucketEnd, bucketStart, iv, parseInterval } from '../src/engine/intervals'
 import { Broker, DEFAULT_SETTINGS, monteCarlo, optimize, runRules, runStrategy, STRATEGIES, type BacktestSettings } from '../src/engine/backtest'
-import { CondEval } from '../src/engine/conditions'
+import { CondEval, describe as describe_, needs } from '../src/engine/conditions'
+import { conds } from '../src/state/clean'
 import { heikinAshi, kagi, lineBreak, pointFigure, rangeBars, renko } from '../src/engine/transforms'
 import { footprint, volumeProfile } from '../src/engine/profile'
 import { candlePatterns, chartPatterns, divergences, fairValueGaps, levels, marketStructure, trendlines } from '../src/engine/auto'
@@ -100,6 +101,23 @@ describe('broker', () => {
     const two = go(b, { hold: 4, size: 1, pyramiding: 2 }, (k, i) => { if (i === 0) k.order('A', 1); if (i === 2) k.order('B', 1) })
     expect(two.trades.map(t => [t.i1, t.i2])).toEqual([[1, 5], [3, 7]])
     expect(go(b, { hold: 0 }, (k, i) => { if (i === 0) k.order('L', 1) }).trades[0].open).toBe(true)
+  })
+  it('tests a period after warming up on what came before', () => {
+    const bars = path([100, 130, 105, 135, 110, 140, 115, 145], 12), rules = { long: [{ k: 'cmp' as const, a: { k: 'ind' as const, id: 'sma', plot: 'v', p: { len: 3 } }, op: 'xup' as const, b: { k: 'ind' as const, id: 'sma', plot: 'v', p: { len: 20 } } }], exitLong: [{ k: 'cmp' as const, a: { k: 'ind' as const, id: 'sma', plot: 'v', p: { len: 3 } }, op: 'xdn' as const, b: { k: 'ind' as const, id: 'sma', plot: 'v', p: { len: 20 } } }], short: [], exitShort: [] }
+    const all = runRules(bars, rules, DEFAULT_SETTINGS, H), late = runRules(bars, rules, DEFAULT_SETTINGS, H, 40), want = all.trades.filter(t => t.i1 > 40)
+    expect(want.length).toBeGreaterThan(0); expect(late.trades.map(t => [t.t1, t.t2, t.p1, t.why])).toEqual(want.map(t => [t.t1, t.t2, t.p1, t.why])); expect(late.trades[0].i1).toBe(want[0].i1 - 40)
+    expect(late.equity).toHaveLength(bars.length - 40); expect(late.equity[0]).toBe(DEFAULT_SETTINGS.capital); expect(late.stats.buyHoldPct).toBeCloseTo((bars.at(-1)!.c / bars[40].o - 1) * 100, 9)
+    expect(runRules(bars, rules, DEFAULT_SETTINGS, H, bars.length).trades).toEqual([])
+  })
+  it('remembers that a rule held on any or on each of the last bars', () => {
+    const b = mk([1, 2, 3, 9, 9, 9, 2, 2, 2, 2].map(c => [c, c, c, c])), e = new CondEval(b, H), c = { k: 'cmp' as const, a: { k: 'price' as const, f: 'close' }, op: '>' as const, b: { k: 'num' as const, v: 5 } }
+    expect([...e.run(c)]).toEqual([0, 0, 0, 1, 1, 1, 0, 0, 0, 0]); expect([...e.run({ ...c, past: 3 })]).toEqual([0, 0, 0, 1, 1, 1, 1, 1, 0, 0]); expect([...e.run({ ...c, past: 3, all: true })]).toEqual([0, 0, 0, 0, 0, 1, 0, 0, 0, 0])
+    expect(describe_({ ...c, past: 3 })).toBe('Close is above 5, in the last 3 bars'); expect(describe_({ ...c, past: 3, all: true })).toBe('Close is above 5, on each of the last 3 bars')
+    expect(conds([{ ...c, past: 3, all: true }, { ...c, past: 'x' }])).toEqual([{ ...c, past: 3, all: true }, c])
+  })
+  it('asks for more bars when an average never quite forgets its start', () => {
+    const c = (id: string, p: Record<string, number | string>) => [{ k: 'cmp' as const, a: { k: 'price' as const, f: 'close' }, op: '>' as const, b: { k: 'ind' as const, id, plot: 'v', p } }]
+    expect(needs(c('sma', { len: 400 }))).toBeCloseTo(440); expect(needs(c('ema', { len: 400 }))).toBe(1600); expect(needs(c('madist', { len: 200, type: 'EMA' }))).toBe(800); expect(needs(c('madist', { len: 200, type: 'SMA' }))).toBeCloseTo(220); expect(needs([])).toBe(0)
   })
   it('never spends more than equity at 100%', () => {
     const r = go(flat, { sizeMode: 'percent', size: 100, commission: 1 }, (k, i) => { if (i === 0) k.order('L', 1) })

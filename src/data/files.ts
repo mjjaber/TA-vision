@@ -135,8 +135,8 @@ export const collected: Omit<Provider, 'id' | 'name'> & { list(id: string, n: nu
   async quotes(syms) { const { by } = await index(); return syms.flatMap((s): Quote[] => { const q = by.get(s); return q ? [quote(q)] : [] }) },
   asOf: sym => got?.by.get(sym)?.t,
   whole: (sym, t) => { const q = got?.by.get(sym); return !!q && (q.t >= t || !!q.z) },
-  // The closing auction can come a little after the last bar.
-  over: (sym, from, to) => { const q = got?.by.get(sym); return !!q?.z && q.t >= from && q.t < to + 36e5 },
+  // The closing auction can come a little after the last bar. On London's half days, the last ones before Christmas and New Year, the index is stamped four hours later.
+  over: (sym, from, to) => { const q = got?.by.get(sym); return !!q?.z && q.t >= from && q.t < to + (/^12-(?:24|31)T(?:0|1[0-2])/.test(new Date(from).toISOString().slice(5)) ? 5 : 1) * 36e5 },
   async search(text) {
     const q = text.trim().toUpperCase(), w = plain(text), ws = w.split(' '), { index: x } = await index()
     if (!q) return []

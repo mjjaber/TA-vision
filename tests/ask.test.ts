@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { ask, tell, tellAlso, tellStudy, type Ask } from '../src/engine/ask'
 import { CondEval, type Cond } from '../src/engine/conditions'
-import { tellRank } from '../src/engine/lexicon'
+import { bounds, sizeFor, stretch, tellPeriod, tellRank } from '../src/engine/lexicon'
 import { indicatorById } from '../src/engine/indicators'
 import type { Bar } from '../src/engine/types'
 
@@ -11,7 +11,7 @@ function read(text: string): string {
   if (!a) return 'search'
   const c = (x: Cond[]) => x.map(tell).join(' & ')
   const body = a.k === 'screen' ? [a.src, c(a.conds), a.also.map(tellAlso).join(' & '), a.rank && tellRank(a.rank)] : a.k === 'alert' ? [a.names.join('|'), c(a.conds), a.close && 'on close', a.every && 'every time'] : a.k === 'chart' ? [a.names.join('|'), a.inds.map(tellStudy).join(' & ')] : a.k === 'compare' ? [a.names.join('|')] : a.k === 'go' ? [a.view] : [a.names.join('|'), a.short && 'short', c(a.buy), 'then', c(a.sell), a.stop && `stop ${a.stop}`, a.target && `target ${a.target}`, a.trail && `trail ${a.trail}`, a.hold && `hold ${a.hold}`, a.turn && `short ${c(a.turn.buy)} then ${c(a.turn.sell)}`]
-  return [a.k, a.interval, ...body, a.unread.length && `?${a.unread.join('/')}`, a.turned && 'TURNED', a.mixed && 'MIXED', a.k === 'alert' && a.apart && 'APART', a.never && 'NEVER', a.notes?.length && `NOTE ${a.notes.join(' ')}`, a.info?.length && `INFO ${a.info.join(' | ')}`].filter(Boolean).join(' · ')
+  return [a.k, a.interval, ...body, a.period && `«${tellPeriod(a.period)}»`, a.unread.length && `?${a.unread.join('/')}`, a.turned && 'TURNED', a.mixed && 'MIXED', a.k === 'alert' && a.apart && 'APART', a.never && 'NEVER', a.notes?.length && `NOTE ${a.notes.join(' ')}`, a.info?.length && `INFO ${a.info.join(' | ')}`].filter(Boolean).join(' · ')
 }
 const all = (t: [string, string][]) => { for (const [text, want] of t) expect([text, read(text)]).toEqual([text, want]) }
 
@@ -81,7 +81,7 @@ describe('requests in words', () => {
     ['buy when price breaks above the 20 day high, sell when it breaks below the 10 day low', 'test · 1D · Close crosses above the highest price of the 20 bars before · then · Close crosses below the lowest price of the 10 bars before'],
     ['stocks at a new 50-day high', 'screen · 1D · Close is above the highest price of the 50 bars before'], ['stocks above the highest high of the last 30 days', 'screen · 1D · Close is above the highest price of the 30 bars before'], ['stocks making new 52 week highs', 'screen · 1D · Close is above the highest price of the 250 bars before'],
     ["alert me when aapl falls below yesterday's low", 'alert · 1D · aapl · Close crosses below the lowest price of the bar before'], ['alert me when aapl breaks its 3 month high', 'alert · 1D · aapl · Close is above the highest price of the 63 bars before'],
-    ['stocks above the donchian channel', 'screen · Close is above the highest price of the 20 bars before'], ['stocks near their 52-week low', 'screen · ?near their 52 week low'], ['stocks within 3% of the 20 day high', 'screen · ?within 3% of the 20 day high'],
+    ['stocks above the donchian channel', 'screen · Close is above the highest price of the 20 bars before'], ['stocks near their 52-week low', 'screen · ?near their 52 week low'], ['stocks within 3% of the 20 day high', 'screen · 1D · Close is less than 3% below the highest price of the last 20 bars'],
   ]))
   it('gives a number to the thing it belongs to', () => all([
     ['stocks with volume above 50 day average', 'screen · 1D · Volume is above Vol 50 Average'], ['companies over 10 billion', 'screen · Market value above 10 billion'], ['stocks with over 1 million volume', 'screen · Volume is above 1 million'], ['stocks with under 30 rsi', 'screen · RSI 14 is below 30'],
@@ -142,6 +142,44 @@ describe('requests in words', () => {
     ['go short on a death cross and go long on a golden cross', 'test · Golden cross · then · short Death cross then '], ['short spy when rsi is above 70 and buy back when rsi is below 50', 'test · spy · short · RSI 14 is above 70 · then · RSI 14 is below 50'],
     ['buy spy when rsi below 30 and exit long when rsi above 70', 'test · spy · RSI 14 is below 30 · then · RSI 14 is above 70'],
   ]))
+  it('knows which time to show or to test', () => all([
+    ['nvidia versus amd this year', 'compare · nvidia|amd · «This year so far»'], ['compare walmart to target and costco over the last 3 years', 'compare · walmart|target|costco · «The last 3 years»'], ['coke and pepsi since 2020', 'compare · coke|pepsi · «Since 2020»'],
+    ['tsla 5y', 'chart · tsla · «The last 5 years»'], ['jpm 3 month chart', 'chart · jpm · «The last 3 months»'], ['jpm 1 month chart', 'chart · 1M · jpm'], ['nvda between 2021 and 2023', 'chart · nvda · «From 2021 to 2023»'], ['booking between 2000 and 2050', 'alert · booking · Close is above 2000 & Close is below 2050'],
+    ['show me SPY from 2007 to 2010 with the 200 day average', 'chart · 1D · SPY · SMA 200 · «From 2007 to 2010»'], ['alert me when booking is between 2000 and 2020', 'alert · booking · Close is above 2000 & Close is below 2020'],
+    ['backtest golden cross on SPY over the last 10 years', 'test · SPY · Golden cross · then · Death cross · «The last 10 years» · INFO You did not say when to sell, so it is when the opposite happens'],
+    ['buy AAPL when rsi below 30 and sell after 5 days since 2015', 'test · 1D · AAPL · RSI 14 is below 30 · then · hold 5 · «Since 2015» · INFO “5 days” is counted as 5 trading days'],
+    ['buy tgt two days after a 52 week low', 'test · 1D · tgt · Close is below the lowest price of the 250 bars before · then · ?2 days'], ['walmart vs target from 2008 to 2012', 'compare · walmart|target · «From 2008 to 2012»'], ['compare walmart to target from march 2008 to june 2012', 'compare · walmart|target · «From March 2008 to June 2012»'], ['apple 2008-2012', 'chart · apple · «From 2008 to 2012»'],
+    ['Century 21', 'search'], ['Since Hardware', 'search'], ['mcdonalds and starbucks', 'search'],
+  ]))
+  it('counts back from now, from the start of the year and between dates', () => {
+    const now = Date.UTC(2026, 2, 31, 15), day = (t: number) => new Date(t).toISOString().slice(0, 10), span = (text: string) => { const b = bounds(stretch(text)!.p, now); return [day(b.from), day(b.to), b.days, sizeFor(b.from, b.to, now)] }
+    expect(span('last month')).toEqual(['2026-02-28', '2026-03-31', 0, '1h']); expect(span('last 5 days')).toEqual(['2026-03-26', '2026-03-31', 5, '15m']); expect(span('ytd')).toEqual(['2026-01-01', '2026-03-31', 0, '4h']); expect(span('this week')).toEqual(['2026-03-30', '2026-03-31', 0, '5m'])
+    expect(span('since march 2020')).toEqual(['2020-03-01', '2026-03-31', 0, '1W']); expect(span('since october')).toEqual(['2025-10-01', '2026-03-31', 0, '1D']); expect(span('in 2008')).toEqual(['2008-01-01', '2008-12-31', 0, '1D']); expect(span('from 2021 to 2023')).toEqual(['2021-01-01', '2023-12-31', 0, '1D'])
+    expect(span('over the last 20 years')).toEqual(['2006-03-31', '2026-03-31', 0, '1M']); expect(stretch('since yesterday')).toBe(null); expect(stretch('2 days after')).toBe(null)
+  })
+  it('tells once in some days from all of them', () => all([
+    ['stocks with a golden cross this week', 'screen · 1D · Golden cross, in the last 5 bars · INFO “This week” is counted as the last 5 trading days'], ['stocks that recently had a golden cross', 'screen · 1D · Golden cross, in the last 5 bars · INFO “Recently” is counted as the last 5 trading days'],
+    ['stocks with rsi under 30 in the last 10 days', 'screen · 1D · RSI 14 is below 30, in the last 10 bars · INFO “Last 10 days” is counted as the last 10 trading days'], ['stocks with rsi under 30 for 3 days', 'screen · 1D · RSI 14 is below 30, on each of the last 3 bars'],
+    ['below the 200 day for more than 20 days', 'screen · 1D · Close is below SMA 200, on each of the last 21 bars'], ['alert me when apple closes under 300 two days in a row', 'alert · 1D · apple · Close is below 300, on each of the last 2 bars · on close'],
+    ['golden cross for 3 days', 'screen · Golden cross · ?for 3 days'], ['look for 50 day crossing above 200 day', 'screen · 1D · SMA 50 crosses above SMA 200'],
+  ]))
+  it('measures from highs, lows and averages', () => all([
+    ['alert me when apple falls 10% below its 50 day average', 'alert · 1D · apple · Close is more than 10% below SMA 50'], ['between 5 and 10% above the 50 day', 'screen · 1D · Close is more than 5% above SMA 50 & Close is less than 10% above SMA 50'], ['stocks up between 5 and 10% today', 'screen · Change today above 5% & Change today below 10%'],
+    ['alert me when tsla is down more than 10 percent from 52 week high', 'alert · 1D · tsla · Close is more than 10% below the highest price of the last 250 bars'], ['stocks up 50% from their lows', 'screen · 1D · Close is more than 50% above the lowest price of the last 250 bars'], ['stocks 30% below their all time high', 'screen · 1D · Close is more than 30% below the highest price of all bars'],
+    ['backtest buying apple at all time highs', 'test · 1D · apple · Close is above the highest price of all bars before · then'],
+    ['buy spy above the 200 day, sell when it falls 5% below the 200 day', 'test · 1D · spy · Close is above SMA 200 · then · Close is more than 5% below SMA 200'], ['buy spy when rsi is below 30, sell when it falls 5% below my entry', 'test · spy · RSI 14 is below 30 · then · stop 5'], ['buy spy when rsi below 30 sell when down 8% from the peak', 'test · spy · RSI 14 is below 30 · then · trail 8'],
+    ['stocks with a rising 200 day', 'screen · 1D · SMA 200 rises 5 bars in a row · INFO “Rising” is counted as higher on each of the last 5 bars'], ['stocks up 12 days in a row', 'screen · 1D · Close rises 12 bars in a row'],
+    ['buy when price is 5% below the 20 day and sell when it is above', 'test · 1D · Close is more than 5% below SMA 20 · then · Close is above SMA 20'], ['stocks near 52w high', 'screen · Within 2% of the 250-bar high'], ['52w low', 'screen · 1D · Close is below the lowest price of the 250 bars before'],
+  ]))
+  it('reads volume against its average, and lines of settings', () => all([
+    ['stocks trading above average volume', 'screen · Volume is above Vol 20 Average'], ['buy when volume goes above average, sell when it falls below average', 'test · Volume crosses above Vol 20 Average · then · Volume crosses below Vol 20 Average'], ['volume twice the average', 'screen · RVOL 20 is above 2'], ['stocks with volume above 2 times the 50 day average', 'screen · RVOL 50 is above 2'],
+    ['volume of 5m', 'screen · Volume is above 5 million'], ['nvda 5m with volume', 'chart · 5m · nvda · Volume'], ['aapl rsi 50 sma', 'chart · aapl · Relative Strength Index & SMA 50'], ['aapl rsi 14 sma 50', 'chart · aapl · RSI 14 & SMA 50'], ['tsla 5 min vwap 9 ema', 'chart · 5m · tsla · VWAP & EMA 9'],
+    ['backtest donchian 55 20 on gold', 'test · 1D · gold · Close is above the highest price of the 55 bars before · then · Close is below the lowest price of the 20 bars before'],
+  ]))
+  it('tells a list from an alert, and an order from a list', () => all([
+    ['let me know which stocks are oversold', 'screen · RSI 14 is below 30'], ['tell me apple shares above 300', 'alert · apple · Close is above 300'], ['let me know as soon as stocks are oversold', 'alert · RSI 14 is below 30 · NOTE This would watch one symbol, here the one on the chart. To look through all stocks, ask for “stocks with …”.'],
+    ['buy golden cross, sell death cross', 'test · Golden cross · then · Death cross'], ['buy hammer stop 3% target 6%', 'test · Hammer · then · stop 3 · target 6'], ['strong buy stocks with golden cross', 'screen · Golden cross · Rated Strong buy'], ['best buy golden cross', 'alert · best buy · Golden cross'], ['enter on golden cross exit on death cross', 'test · Golden cross · then · Death cross'],
+  ]))
   it('understands the everyday words for what a stock does', () => all([
     ['stocks that fell the most this week', 'screen · 1D · Largest fall over 5 bars first · INFO A week is counted as 5 trading days, up to now'], ['tech gainers', 'screen · Technology · Largest rise today first'], ['large cap tech stocks', 'screen · Technology · Largest market value first'], ['biggest companies', 'screen · large_cap_stocks'],
     ['stocks breaking out', 'screen · Breaks above resistance'], ['alert me when TSLA breaks out', 'alert · TSLA · Breaks above resistance'], ['alert me when AAPL breaks out above 350', 'alert · AAPL · Close crosses above 350'], ['alert me when apple breaks down 300', 'alert · apple · Close crosses below 300'], ['breakout', 'search'],
@@ -172,7 +210,7 @@ describe('requests in words', () => {
   ]))
   it('says how it counts, and what it cannot do', () => all([
     ['stocks at an all time high', 'screen · 1D · Close is above the highest price of all bars before'],
-    ['alert me when apple hits an all time high', 'alert · apple · ?all time high · NOTE All-time highs are only known in the screener. Say “52-week high” instead.'],
+    ['alert me when apple hits an all time high', 'alert · apple · ?all time high · NOTE All-time highs are only known in the screener and in strategy tests. Say “52-week high” instead.'],
     ['stocks up $5 today', 'screen · ?up $5 · NOTE Moves are counted in percent here, not in dollars or points.'],
     ['biotech stocks above the 200 day average', 'screen · 1D · Healthcare · Close is above SMA 200 · NOTE “biotech” is taken for the whole sector, Healthcare.'],
     ['stocks up 10% this year', 'screen · 1D · Change over 250 bars is above 10% · INFO “This year” is counted as the last 250 trading days'],

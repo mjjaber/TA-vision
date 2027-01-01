@@ -43,7 +43,7 @@ export interface Settings { theme: 'dark' | 'light'; up: string; down: string; t
 export type Panel = 'watch' | 'analysis' | 'alerts' | 'trade' | 'objects'
 export type Dock = 'tester' | 'script' | 'data'
 export type View = 'charts' | 'market' | 'screener' | 'heatmap'
-export interface Tester { mode: 'preset' | 'rules' | 'script'; strategy: string; params: Record<string, Params>; rules: RuleSet; scriptId: string; settings: BacktestSettings; show: boolean }
+export interface Tester { mode: 'preset' | 'rules' | 'script'; strategy: string; params: Record<string, Params>; rules: RuleSet; scriptId: string; settings: BacktestSettings; show: boolean; /** the period that is tested, as dates; empty for no limit */ from: string; to: string }
 
 export interface Persisted {
   layouts: Layout[]; cur: string; active: number; settings: Settings; lists: Watchlist[]; list: string; alerts: Alert[]; log: LogEntry[]; scripts: Script[]
@@ -132,7 +132,7 @@ function initial(): Persisted {
     lists: LISTS.map(l => ({ ...l, symbols: [...l.symbols] })),
     list: 'main', alerts: [], log: [], scripts: EXAMPLES.map(e => ({ ...e, id: uid() })), templates: [], favInds: ['rsi', 'macd', 'ema', 'auto_sr', 'auto_patterns'], favIvs: ['1m', '5m', '15m', '1h', '4h', '1D', '1W'],
     panel: typeof innerWidth !== 'undefined' && innerWidth > 1000 ? 'watch' : null, dock: null, dockH: 300, view: 'charts', account: newAccount(),
-    tester: { mode: 'preset', strategy: 'supertrend', params: {}, rules: { long: [], exitLong: [], short: [], exitShort: [] }, scriptId: '', settings: { ...DEFAULT_SETTINGS }, show: true }, recent: [], toolFav: {},
+    tester: { mode: 'preset', strategy: 'supertrend', params: {}, rules: { long: [], exitLong: [], short: [], exitShort: [] }, scriptId: '', settings: { ...DEFAULT_SETTINGS }, show: true, from: '', to: '' }, recent: [], toolFav: {},
   }
 }
 
@@ -167,7 +167,7 @@ function cleanTester(x: any, or: Tester): Tester {
   if (!obj(x)) return or
   const r = obj(x.rules) ? x.rules : {}, s = obj(x.settings) ? x.settings : {}, d = or.settings, n = clean.num
   return {
-    mode: oneOf(x.mode, ['preset', 'rules', 'script'] as const, or.mode), strategy: clean.text(x.strategy, 60, or.strategy), scriptId: clean.text(x.scriptId, 40), show: x.show !== false,
+    mode: oneOf(x.mode, ['preset', 'rules', 'script'] as const, or.mode), strategy: clean.text(x.strategy, 60, or.strategy), scriptId: clean.text(x.scriptId, 40), show: x.show !== false, from: clean.date(x.from), to: clean.date(x.to),
     params: Object.fromEntries(Object.entries(obj(x.params) ? x.params : {}).slice(0, 100).filter(([, v]) => obj(v)).map(([k, v]) => [k, Object.fromEntries(Object.entries(v as object).filter(([, q]) => ['string', 'boolean'].includes(typeof q) || Number.isFinite(q)))])),
     rules: { long: clean.conds(r.long) ?? [], exitLong: clean.conds(r.exitLong) ?? [], short: clean.conds(r.short) ?? [], exitShort: clean.conds(r.exitShort) ?? [] },
     settings: { capital: n(s.capital, 1, 1e15, d.capital), sizeMode: oneOf(s.sizeMode, ['percent', 'cash', 'units'] as const, d.sizeMode), size: n(s.size, 0, 1e12, d.size), commission: n(s.commission, 0, 10, d.commission), slippage: n(s.slippage, 0, 10, d.slippage), side: oneOf(s.side, ['both', 'long', 'short'] as const, d.side), sl: n(s.sl, 0, 100, d.sl), tp: n(s.tp, 0, 1000, d.tp), trail: n(s.trail, 0, 100, d.trail), hold: Math.round(n(s.hold, 0, 1e5, d.hold)), pyramiding: Math.round(n(s.pyramiding, 1, 20, d.pyramiding)) },

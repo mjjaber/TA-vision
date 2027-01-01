@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { label } from '../data/feed'
 import { monteCarlo, optimize, runRules, runStrategy, STRATEGIES, type BacktestResult, type OptRow, type Trade } from '../engine/backtest'
 import { defaults } from '../engine/indicators'
+import { endless, needs } from '../engine/conditions'
 import { iv } from '../engine/intervals'
 import { runScript } from '../engine/script/run'
 import { compile, errorOf } from '../state/scripts'
@@ -30,6 +31,8 @@ export function DockPanel({ d }: { d: DockId }) {
 
 /* ------------------------------------------------------------ strategy tester */
 
+const day = (t: number) => new Date(t).toISOString().slice(0, 10)
+
 function Tester() {
   const t = useStore(s => s.tester), scripts = useStore(s => s.scripts), cell = useStore(activeCell), S = useStore.getState(), r = useActive(1000)
   const set = (p: Partial<typeof t>) => S.set({ tester: { ...useStore.getState().tester, ...p } })
@@ -39,18 +42,25 @@ function Tester() {
   const script = strats.find(s => s.id === t.scriptId) ?? strats[0]
   const key = r?.raw.length ? `${r.cell.symbol}|${r.cell.interval}|${r.raw.length}|${r.raw[r.raw.length - 1].t}|${r.raw[0].t}` : ''
   // The forming bar is left out: its close is not final.
-  const bars = useMemo(() => r?.raw.slice(0, -1) ?? [], [key])
+  const all = useMemo(() => { const a = r?.raw.slice(0, -1) ?? [], end = t.to ? Date.parse(t.to) + 864e5 : Infinity; return a.length && a[a.length - 1].t >= end ? a.filter(b => b.t < end) : a }, [key, t.to])
+  // Bars before the period only warm the rules up.
+  const start = useMemo(() => { const at = t.from ? Date.parse(t.from) : -Infinity, k = all.findIndex(b => b.t >= at); return k < 0 ? all.length : k }, [all, t.from]), bars = useMemo(() => (start ? all.slice(start) : all), [all, start])
+  // How far back to load: to the period and what its rules look back on before it, or to the first price for all-time highs.
+  const rules = t.mode === 'rules' ? [...t.rules.long, ...t.rules.exitLong, ...t.rules.short, ...t.rules.exitShort] : [], ms0 = iv(cell.interval).ms
+  const back = endless(rules) ? 0 : t.from ? Date.parse(t.from) - Math.max(300, needs(rules)) * ms0 * (ms0 < 864e5 ? 5.5 : ms0 < 6048e5 ? 1.5 : 1) : Infinity
+  useEffect(() => { const s = r?.series; if (s?.status === 'ready' && !s.done && r!.raw.length && r!.raw[0].t > back) void s.until(back, 20000) }, [back, key])
   const out = useMemo((): { res: BacktestResult | null; err?: string } => {
-    if (bars.length < 30) return { res: null }
+    if (all.length < 30) return { res: null }
+    if (bars.length < 2) return { res: null, err: `There are no prices here for the period you chose. They go from ${day(r!.raw[0].t)} to ${day(r!.raw[r!.raw.length - 1].t)}.` }
     try {
       const ms = r!.iv.ms
-      if (t.mode === 'preset') return { res: runStrategy(bars, def, params, t.settings, ms) }
-      if (t.mode === 'rules') return t.rules.long.length || t.rules.short.length ? { res: runRules(bars, t.rules, t.settings, ms) } : { res: null, err: 'Add at least one rule for entering a long or a short trade.' }
+      if (t.mode === 'preset') return { res: runStrategy(all, def, params, t.settings, ms, start) }
+      if (t.mode === 'rules') return t.rules.long.length || t.rules.short.length ? { res: runRules(all, t.rules, t.settings, ms, start) } : { res: null, err: 'Add at least one rule for entering a long or a short trade.' }
       if (!script) return { res: null, err: 'None of your scripts is a strategy. Start one with strategy("Name") in the script editor.' }
-      const q = runScript(script.source, bars, { ms, symbol: label(cell.symbol), interval: cell.interval, settings: {}, budget: 10000, params: t.params[`script:${script.id}`] })
+      const q = runScript(script.source, all, { ms, start, symbol: label(cell.symbol), interval: cell.interval, settings: {}, budget: 10000, params: t.params[`script:${script.id}`] })
       return { res: q.backtest ?? null }
     } catch (e) { return { res: null, err: errorOf(e).msg } }
-  }, [bars, t.mode, t.strategy, t.params, t.rules, t.settings, script])
+  }, [all, start, t.mode, t.strategy, t.params, t.rules, t.settings, script])
   const sp = useMemo(() => { try { return script ? compile(script).params : [] } catch { return [] } }, [script])
   useEffect(() => { const q = runtimes.get(cell.id); q?.setTrades(t.show ? out.res?.trades ?? null : null); return () => { q?.setTrades(null) } }, [out, t.show, cell.id])
   const more = async () => { if (!r?.series) return; setBusy(true); const n = r.series.bars.length; for (let k = 0; k < 10 && !r.series.done; k++) { await r.series.more(); setDeep(r.series.bars.length) } setBusy(false); if (r.series.bars.length === n) S.toast('The source has no older bars at this interval.') }
@@ -69,16 +79,20 @@ function Tester() {
         <Field label="Close after"><Num suffix="bars" value={t.settings.hold} min={0} max={1e5} step={1} onChange={v => set({ settings: { ...t.settings, hold: Math.round(v) } })} /></Field>
         <Field label="Max entries"><Num value={t.settings.pyramiding} min={1} max={20} step={1} onChange={v => set({ settings: { ...t.settings, pyramiding: Math.round(v) } })} /></Field>
       </div></>}
+      <h3>Period</h3><div className="params">
+        <Field label="From"><input className="in" type="date" value={t.from} max={t.to || undefined} onChange={e => set({ from: e.target.value })} /></Field>
+        <Field label="To"><input className="in" type="date" value={t.to} min={t.from || undefined} onChange={e => set({ to: e.target.value })} /></Field>
+      </div>{t.from || t.to ? <button type="button" className="btn small" onClick={() => set({ from: '', to: '' })}>Use all history</button> : <p className="note">Empty means all loaded history.</p>}
     </div>
     <div className="tres">
       <div className="tbar one"><Seg label="Report" value={tab} onChange={setTab} options={[{ v: 'over', label: 'Overview' }, { v: 'trades', label: `Trades ${s?.trades ?? ''}` }, { v: 'opt', label: 'Optimise' }]} />
-        <span className="note">{bars.length ? `${label(cell.symbol)}, ${iv(cell.interval).label}, ${bars.length.toLocaleString('en-US')} bars from ${new Date(bars[0].t).toISOString().slice(0, 10)}` : ''}</span><span className="grow" />
+        <span className="note">{bars.length ? `${label(cell.symbol)}, ${iv(cell.interval).label}, ${bars.length.toLocaleString('en-US')} bars from ${day(bars[0].t)} to ${day(bars[bars.length - 1].t)}` : ''}</span><span className="grow" />
         <button type="button" className="btn small" disabled={busy || !r?.series || r.series.done} onClick={() => void more()}>{busy ? `Loading ${deep.toLocaleString('en-US')} bars` : r?.series?.done ? 'All history loaded' : 'Load more history'}</button>
         <button type="button" className={cx('btn small', t.show && 'on')} aria-pressed={t.show} onClick={() => set({ show: !t.show })}>Trades on chart</button>
         <IconBtn n="x" size={16} label="Close" onClick={() => S.set({ dock: null })} /></div>
       <div className="scroll">
-        {tab === 'opt' ? t.mode === 'preset' ? <Optimiser r={r} bars={bars} defId={def.id} /> : <Empty title="Ready-made strategies only">Choose one on the left to search for better inputs.</Empty>
-        : out.err ? <Empty title="Nothing to test yet">{out.err}</Empty> : !s || !out.res ? <Empty title="Waiting for data" /> : !s.trades ? <Empty title="No trades in this period">Loosen the rules or load more history.</Empty> : tab === 'over' ? <Overview res={out.res} bars={bars} /> : <Trades ts={out.res.trades} go={x => { const c = r?.chart; if (c) c.show(x.t1 - r!.iv.ms * 30, x.t2 + r!.iv.ms * 30) }} />}
+        {tab === 'opt' ? t.mode === 'preset' ? <Optimiser r={r} bars={all} start={start} defId={def.id} /> : <Empty title="Ready-made strategies only">Choose one on the left to search for better inputs.</Empty>
+        : out.err ? <Empty title="Nothing to test yet">{out.err}</Empty> : !s || !out.res ? <Empty title="Waiting for data" /> : !s.trades ? <Empty title="No trades in this period">{t.from || t.to ? 'Loosen the rules or choose a longer period.' : 'Loosen the rules or load more history.'}</Empty> : tab === 'over' ? <Overview res={out.res} bars={bars} /> : <Trades ts={out.res.trades} go={x => { const c = r?.chart; if (c) c.show(x.t1 - r!.iv.ms * 30, x.t2 + r!.iv.ms * 30) }} />}
       </div>
     </div>
   </div>
@@ -133,17 +147,17 @@ function Trades({ ts, go }: { ts: Trade[]; go: (t: Trade) => void }) {
     <tbody>{[...ts].reverse().slice(0, n).map((t, k) => <tr key={k} onClick={() => go(t)}><td><button type="button" className="lnk" aria-label={`Show trade ${ts.length - k} on the chart`}>{ts.length - k}</button></td><td>{t.dir === 1 ? 'Long' : 'Short'}</td><td>{tm(t.t1)}</td><td className="r">{px(t.p1)}</td><td>{t.open ? 'Open' : tm(t.t2)}</td><td className="r">{px(t.p2)}</td><td className={cx('r', tone(t.pnl))}>{money(t.pnl)}</td><td className={cx('r', tone(t.pnl))}>{pct(t.pnlPct)}</td><td className="r mut">{pct(t.mfe)}</td><td className="r mut">{pct(t.mae)}</td><td className="mut">{t.why}</td></tr>)}</tbody></table>
     <div className="row pad">{ts.length > n && <button type="button" className="btn small" onClick={() => setN(n + 500)}>Show more</button>}<button type="button" className="btn small" hidden={NOSAVE} onClick={() => download('backtest-trades.csv', csv([['Side', 'Quantity', 'Entry time', 'Entry price', 'Exit time', 'Exit price', 'Result', 'Result %', 'Best %', 'Worst %', 'Fees', 'Reason'], ...ts.map(t => [t.dir === 1 ? 'Long' : 'Short', t.qty, new Date(t.t1).toISOString(), t.p1, new Date(t.t2).toISOString(), t.p2, t.pnl, t.pnlPct, t.mfe, t.mae, t.fees, t.why])]), 'text/csv')}>Download CSV</button></div></>
 }
-function Optimiser({ r, bars, defId }: { r: CellRuntime | null; bars: CellRuntime['raw']; defId: string }) {
+function Optimiser({ r, bars, start, defId }: { r: CellRuntime | null; bars: CellRuntime['raw']; start: number; defId: string }) {
   const def = STRATEGIES.find(x => x.id === defId)!, t = useStore(s => s.tester), S = useStore.getState(), ps = def.params.filter(p => p.type === 'int' || p.type === 'float')
   const [ax, setAx] = useState<Record<string, { a: number; b: number; s: number; on: boolean }>>({}), [rows, setRows] = useState<OptRow[] | null>(null), [prog, setProg] = useState<number | null>(null), stop = useRef(false)
   useEffect(() => { setRows(null); stop.current = true; setAx(Object.fromEntries(ps.map((p, k) => { const d = Number(p.def), st = p.type === 'int' ? Math.max(1, Math.round(d / 5)) : +(d / 5).toPrecision(1); return [p.k, { a: Math.max(p.min ?? 0, +(d - 2 * st).toPrecision(4)), b: Math.min(p.max ?? 1e9, +(d + 3 * st).toPrecision(4)), s: st, on: k < 2 }] }))) }, [defId])
   const vals = (k: string) => { const q = ax[k]; if (!q || !(q.s > 0) || q.b < q.a) return []; return Array.from({ length: Math.min(60, Math.floor((q.b - q.a) / q.s + 1e-9) + 1) }, (_, i) => +(q.a + i * q.s).toPrecision(8)) }
   const used = ps.filter(p => ax[p.k]?.on), total = used.reduce((n, p) => n * vals(p.k).length, used.length ? 1 : 0)
-  const go = async () => { stop.current = false; setProg(0); setRows(null); const q = await optimize(bars, def, { ...defaults(def), ...t.params[def.id] }, used.map(p => ({ k: p.k, values: vals(p.k) })), t.settings, r!.iv.ms, 0.3, (d, n) => { setProg(d / n); return !stop.current }); setProg(null); setRows(q.filter(x => x.train.trades > 2).sort((a, b) => b.train.netPct - a.train.netPct).slice(0, 50)) }
+  const go = async () => { stop.current = false; setProg(0); setRows(null); const q = await optimize(bars, def, { ...defaults(def), ...t.params[def.id] }, used.map(p => ({ k: p.k, values: vals(p.k) })), t.settings, r!.iv.ms, 0.3, (d, n) => { setProg(d / n); return !stop.current }, start); setProg(null); setRows(q.filter(x => x.train.trades > 2).sort((a, b) => b.train.netPct - a.train.netPct).slice(0, 50)) }
   return <div className="opt">
-    <p className="note">Tries every combination on the first 70% of the history, then checks each one on the last 30%, which the search never sees. A good first result with a bad second one means the inputs only fit the past.</p>
+    <p className="note">Tries every combination on the first 70% of the period, then checks each one on the last 30%, which the search never sees. A good first result with a bad second one means the inputs only fit the past.</p>
     <table className="tb"><thead><tr><th>Input</th><th>From</th><th>To</th><th>Step</th></tr></thead><tbody>{ps.map(p => { const q = ax[p.k]; return q && <tr key={p.k}><td><label className="ck"><input type="checkbox" checked={q.on} onChange={e => setAx({ ...ax, [p.k]: { ...q, on: e.target.checked } })} />{p.label}</label></td>{(['a', 'b', 's'] as const).map(f => <td key={f}><Num label={`${p.label} ${{ a: 'from', b: 'to', s: 'step' }[f]}`} value={q[f]} min={f === 's' ? 0.001 : p.min} max={p.max} onChange={v => setAx({ ...ax, [p.k]: { ...q, [f]: v } })} /></td>)}</tr> })}</tbody></table>
-    <div className="row">{prog === null ? <button type="button" className="btn primary" disabled={!total || total > 5000 || bars.length < 100} onClick={() => void go()}>Test {total.toLocaleString('en-US')} combinations</button> : <><button type="button" className="btn" onClick={() => { stop.current = true }}>Stop</button><progress value={prog} max={1} aria-label="Progress" /></>}{total > 5000 && <span className="note warn">That is too many. Use larger steps.</span>}</div>
+    <div className="row">{prog === null ? <button type="button" className="btn primary" disabled={!total || total > 5000 || bars.length - start < 100} onClick={() => void go()}>Test {total.toLocaleString('en-US')} combinations</button> : <><button type="button" className="btn" onClick={() => { stop.current = true }}>Stop</button><progress value={prog} max={1} aria-label="Progress" /></>}{total > 5000 && <span className="note warn">That is too many. Use larger steps.</span>}</div>
     {rows && (rows.length ? <table className="tb hov"><thead><tr>{used.map(p => <th key={p.k}>{p.label}</th>)}<th className="r">First 70%</th><th className="r">Last 30%</th><th className="r">Largest drop</th><th className="r">Trades</th><th /></tr></thead><tbody>{rows.map((q, k) => <tr key={k}>{used.map(p => <td key={p.k}>{String(q.p[p.k])}</td>)}<td className={cx('r', tone(q.train.netPct))}>{pct(q.train.netPct)}</td><td className={cx('r', tone(q.test.netPct))}>{pct(q.test.netPct)}</td><td className="r">{pct(-Math.max(q.train.maxDdPct, q.test.maxDdPct), 1)}</td><td className="r">{q.train.trades + q.test.trades}</td><td className="r"><button type="button" className="btn small" onClick={() => { S.set({ tester: { ...t, params: { ...t.params, [def.id]: q.p } } }); S.toast('Inputs applied.') }}>Use</button></td></tr>)}</tbody></table> : <Empty title="No combination made more than two trades" />)}
   </div>
 }

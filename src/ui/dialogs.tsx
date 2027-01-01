@@ -14,6 +14,7 @@ import { scriptError } from '../state/scripts'
 import { cleanLayout, activeCell, DEMO, GRIDS, layoutOf, newCell, newLayout, NOSAVE, replaceAll, restore, setGrid, uid, useStore, type Alert, type IndInst, type Layout, type Modal, type Persisted } from '../state/store'
 import { decodeLayout, download, shareUrl } from '../state/share'
 import { EXAMPLES, useAsk } from './Ask'
+import { endless } from '../engine/conditions'
 import { CondList, defCond } from './conds'
 import { backup } from './Crash'
 import { Icon } from './icons'
@@ -187,6 +188,7 @@ function AlertEdit({ alert, preset }: { alert?: Alert; preset?: Partial<Alert> }
     </div>
     <h3>When all of these are true</h3>
     <CondList value={a.conds} onChange={conds => set({ conds })} price={price} min={1} />
+    {endless(a.conds) && <p className="note">An alert looks back over the newest 1,000 bars, not over all of history. An all-time high from before that is missed.</p>}
     <div className="two">
       <Field label="Trigger"><select className="in" value={a.freq} onChange={e => set({ freq: e.target.value as Alert['freq'] })}><option value="once">{a.symbols.length > 1 ? 'Once for each symbol' : 'Once, then stop'}</option><option value="bar">Up to once per bar</option><option value="close">When a bar closes</option></select></Field>
       <Field label="Stop after"><select className="in" value={a.expires ? 'x' : ''} onChange={e => set({ expires: e.target.value ? Date.now() + +e.target.value * 864e5 : null })}><option value="">Never</option>{a.expires && <option value="x">{new Date(a.expires).toLocaleDateString()}</option>}<option value="1">1 day</option><option value="7">7 days</option><option value="30">30 days</option></select></Field>

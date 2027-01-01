@@ -9,7 +9,7 @@ import { iv } from '../src/engine/intervals'
 import type { Bar } from '../src/engine/types'
 import { crossed, levelOf, missed, missedLevel, webhookBody } from '../src/state/alerts'
 import { allowed, buyingPower, equity, fill, newAccount, onPrice } from '../src/state/paper'
-import { cut } from '../src/state/runtime'
+import { cut, lastDays, stretchOf } from '../src/state/runtime'
 import { passes, grouped, heat, scan, treemap } from '../src/state/scan'
 import { compile, registerScripts } from '../src/state/scripts'
 import { csv, csvCell, decodeLayout, encodeLayout } from '../src/state/share'
@@ -202,6 +202,14 @@ describe('paper trading', () => {
 })
 
 describe('replay', () => {
+  it('shows the nearest bars when a stretch of time has none', () => {
+    const D = 24 * H, day = Array.from({ length: 100 }, (_, k) => bar(k * D, 1, 1, 1, 1))
+    expect(stretchOf(day, 10.5 * D, 20.5 * D, D)).toEqual({ from: 11 * D, to: 20 * D }); expect(stretchOf(day, 90 * D, 900 * D, D)).toEqual({ from: 90 * D, to: 99 * D })
+    expect(stretchOf(day, 200 * D, 300 * D, D)).toEqual({ from: 79 * D, to: 99 * D, near: 'last' }); expect(stretchOf(day, -30 * D, -10 * D, D)).toEqual({ from: 0, to: 60 * D, near: 'first' }); expect(stretchOf(day.slice(0, 2), -9 * D, -D, D)).toEqual({ from: 0, to: D, near: 'first' })
+    // On the first of January the day before is shown whole.
+    const hours = [0, 1, 2].flatMap(d => [14, 15, 16].map(h => bar(d * D + h * H, 1, 1, 1, 1)))
+    expect(stretchOf(hours, 3 * D, 3.5 * D, H)).toEqual({ from: 2 * D + 14 * H, to: 2 * D + 16 * H, near: 'last' }); expect(lastDays(hours, 2)).toBe(D + 14 * H); expect(lastDays(hours, 9)).toBe(14 * H)
+  })
   it('never shows a bar before it has closed', () => { const b = flat(10); expect(cut(b, iv('1h'), 5 * H)).toHaveLength(5); expect(cut(b, iv('1h'), 5 * H + 1)).toHaveLength(5); expect(cut(b, iv('1h'), 99 * H)).toBe(b) })
 })
 

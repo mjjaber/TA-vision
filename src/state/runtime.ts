@@ -14,6 +14,16 @@ export interface IndResult { inst: IndInst; def: IndicatorDef | null; out: Indic
 type Src = Pick<State, 'replay' | 'settings'>
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+/** The start of the last `n` trading days. */
+export function lastDays(b: Bar[], n: number): number { let k = b.length - 1; for (; k > 0; k--) if (b[k].t - b[k - 1].t > 7 * 36e5 && --n <= 0) break; return b[Math.max(0, k)]?.t ?? 0 }
+/** The bars that show a stretch of time. Before the first trade of a year, or of a company, they are the nearest ones, and `near` tells which. */
+export function stretchOf(b: Bar[], from: number, to: number, ms: number): { from: number; to: number; near?: 'first' | 'last' } {
+  const a = b.findIndex(x => x.t >= from); let z = b.length - 1
+  while (z >= 0 && b[z].t > to) z--
+  if (a >= 0 && a <= z) return { from: b[a].t, to: b[z].t }
+  if (z < 0) return { from: b[0].t, to: b[Math.min(b.length - 1, 60)].t, near: 'first' }
+  return { from: ms < 864e5 ? lastDays(b.slice(0, z + 1), 1) : b[Math.max(0, z - 20)].t, to: b[z].t, near: 'last' }
+}
 /** Bars whose close is at or before `now`. Replay never shows a bar before it has finished. */
 export function cut(bars: Bar[], i: Interval, now: number): Bar[] {
   let lo = 0, hi = bars.length
@@ -43,7 +53,7 @@ export class CellRuntime {
   private env: Src
   private subs = new Set<() => void>()
   private off: (() => void) | null = null
-  private extra = new Map<string, { s: Series; off: () => void }>()
+  private extra = new Map<string, { s: Series; off: () => void; busy: boolean }>()
   private timer: ReturnType<typeof setTimeout> | null = null
   private cost = 0
   private heavyKey = ''
@@ -86,7 +96,7 @@ export class CellRuntime {
   update(cell: Cell, env: Src) {
     const p = this.cell, e = this.env
     this.cell = cell; this.env = env
-    if (`${cell.symbol}|${cell.interval}` !== this.symKey) { this.wire(); this.open(); return }
+    if (`${cell.symbol}|${cell.interval}` !== this.symKey) { this.wire(); this.open(); if (cell.weights !== p.weights || cell.mode !== p.mode || cell.invert !== p.invert || cell.type !== p.type || env.settings !== e.settings) this.apply(cell.type !== p.type); return }
     const rep = env.replay.on !== e.replay.on || (env.replay.on && env.replay.now !== e.replay.now)
     const shape = cell.type !== p.type || cell.box !== p.box
     if (rep || shape) this.history(shape && (TIMELESS.has(cell.type) || TIMELESS.has(p.type)) || env.replay.on !== e.replay.on)
@@ -124,6 +134,7 @@ export class CellRuntime {
     this.wire()
     this.chart?.setBars(this.bars, this.iv, reset, decimals(this.raw))
     this.compute(true)
+    for (const x of this.extra.values()) this.reach(x)
     this.emit()
   }
   private tick() {
@@ -148,7 +159,16 @@ export class CellRuntime {
     for (const c of this.cell.compares) want.add(`${c.symbol}|${this.cell.interval}`)
     for (const i of this.cell.inds) if (i.tf && iv(i.tf).ms > this.iv.ms) want.add(`${this.cell.symbol}|${i.tf}`)
     for (const [k, v] of this.extra) if (!want.has(k)) { v.off(); release(v.s); this.extra.delete(k) }
-    for (const k of want) if (!this.extra.has(k)) { const cutAt = k.lastIndexOf('|'), s = getSeries(k.slice(0, cutAt), k.slice(cutAt + 1)); this.extra.set(k, { s, off: s.on(q => { if (q !== 'tick') { this.compute(true); this.emit() } }) }) }
+    for (const k of want) if (!this.extra.has(k)) { const cutAt = k.lastIndexOf('|'), s = getSeries(k.slice(0, cutAt), k.slice(cutAt + 1)); this.extra.set(k, { s, off: s.on(q => { if (q !== 'tick') { this.compute(true); this.emit(); const x = this.extra.get(k); if (x) this.reach(x) } }), busy: false }) }
+  }
+  /** Compared symbols and longer bars go back as far as the chart does. */
+  private reach(x: { s: Series; busy: boolean }) {
+    const t = this.raw[0]?.t
+    if (t === undefined || x.busy || x.s.status !== 'ready' || x.s.done || !x.s.bars.length || x.s.bars[0].t <= t) return
+    x.busy = true
+    const was = x.s.bars[0].t
+    // The chart may have gone back further in the meantime.
+    void x.s.until(t).finally(() => { x.busy = false; if (!this.dead && x.s.bars[0]?.t < was) this.reach(x) })
   }
 
   /* ------------------------------------------------------------ indicators */

@@ -4,12 +4,11 @@ import { DEFAULT_STYLE, toolById, type Drawing } from '../chart/drawings'
 import { available, isFormula, label, providerOf } from '../data/feed'
 import { indicatorById } from '../engine/indicators'
 import { ALL_INTERVALS, iv } from '../engine/intervals'
-import type { Bar } from '../engine/types'
 import { levelOf } from '../state/alerts'
 import { startReplay } from '../state/engine'
 import { allowed, buyingPower } from '../state/paper'
 import { priceOf } from '../state/engine'
-import { CellRuntime, register, type IndResult } from '../state/runtime'
+import { CellRuntime, lastDays, register, stretchOf, type IndResult } from '../state/runtime'
 import { layoutOf, uid, useStore, type Cell, type Settings } from '../state/store'
 import { useAge, useName } from './hooks'
 import { Icon } from './icons'
@@ -26,8 +25,6 @@ const links = new Set<(m: Link) => void>()
 const send = (m: Link) => links.forEach(f => f(m))
 /** Ranges asked for before the data arrived. */
 export const wanted = new Map<string, [from: number, to: number, /** or the last so many trading days */ days: number]>()
-/** First bar of the last `n` trading days. A night without trades separates two of them. */
-export function lastDays(b: Bar[], n: number): number { let k = b.length - 1; for (; k > 0; k--) if (b[k].t - b[k - 1].t > 7 * 36e5 && --n <= 0) break; return b[Math.max(0, k)]?.t ?? 0 }
 /** Last style used with each tool in this session. */
 const lastStyle = new Map<string, Drawing['style']>()
 
@@ -86,7 +83,13 @@ export const ChartCell = memo(function ChartCell({ cell, index, many, area }: { 
       const w = wanted.get(cellRef.current.id)
       if (w && r.series?.status === 'ready' && r.bars.length) {
         wanted.delete(cellRef.current.id)
-        void r.series.until(w[0], 20000).then(() => requestAnimationFrame(() => { const b = r.bars, from = w[2] && !isFormula(cellRef.current.symbol) && providerOf(cellRef.current.symbol)?.session ? lastDays(b, w[2]) : w[0]; if (b.length) c.show(Math.max(from, b[0].t), Math.min(w[1], b[b.length - 1].t) + r.iv.ms * 3) }))
+        void r.series.until(w[0], 20000).then(() => requestAnimationFrame(() => { 
+          const b = r.bars, days = w[2] && !isFormula(cellRef.current.symbol) && providerOf(cellRef.current.symbol)?.session
+          if (!b.length) return
+          const p = days ? { from: lastDays(b, w[2]), to: w[1], near: undefined } : stretchOf(b, w[0], w[1], r.iv.ms)
+          c.show(p.from, Math.min(p.to, b[b.length - 1].t) + r.iv.ms * 3)
+          if (p.near) useStore.getState().toast(p.near === 'first' ? 'The prices begin after that time, so the first ones are shown.' : 'There was no trading in that time yet, so the latest prices before it are shown.')
+        }))
       }
     })
     const hear = (m: Link) => {
@@ -112,7 +115,7 @@ export const ChartCell = memo(function ChartCell({ cell, index, many, area }: { 
   const lines = useMemo((): PriceLine[] => {
     const out: PriceLine[] = []
     if (replay.on) { if (active && replay.pos) out.push({ id: 'replay', price: replay.avg, color: '#338ced', text: `${replay.pos > 0 ? 'Long' : 'Short'} ${Math.abs(replay.pos)}` }); return out }
-    for (const a of alerts) { const L = levelOf(a); if (a.active && L && a.symbols.includes(cell.symbol)) out.push({ id: `alert:${a.id}`, price: L.v, color: '#d28e05', text: 'Alert', drag: true, dash: [2, 3] }) }
+    for (const a of alerts) { const L = levelOf(a); if (a.active && L && a.symbols.includes(cell.symbol) && !(a.freq === 'once' && a.off?.includes(cell.symbol))) out.push({ id: `alert:${a.id}`, price: L.v, color: '#d28e05', text: 'Alert', drag: true, dash: [2, 3] }) }
     for (const p of account.positions) if (p.symbol === cell.symbol) {
       out.push({ id: 'pos', price: p.avg, color: '#338ced', text: `${p.qty > 0 ? 'Long' : 'Short'} ${+Math.abs(p.qty).toPrecision(6)}` })
       if (p.sl !== undefined) out.push({ id: 'sl', price: p.sl, color: settings.down, text: 'Stop loss', drag: true })
@@ -157,7 +160,7 @@ export const ChartCell = memo(function ChartCell({ cell, index, many, area }: { 
 
 function moveLine(id: string, price: number, c: Chart) {
   const s = useStore.getState(), p = +price.toFixed(c.dp), [k, v] = id.split(':'), symbol = c.symbol
-  if (k === 'alert') s.set({ alerts: s.alerts.map(a => { const q = a.conds[0]; return a.id === v && q.k === 'cmp' ? { ...a, conds: [{ ...q, b: { k: 'num', v: p } }], checked: {}, seen: {}, created: Date.now() } : a }) })
+  if (k === 'alert') s.set({ alerts: s.alerts.map(a => { const q = a.conds[0]; return a.id === v && q.k === 'cmp' ? { ...a, conds: [{ ...q, b: { k: 'num', v: p } }], checked: {}, seen: {}, done: {}, off: [], created: Date.now() } : a }) })
   else if (k === 'ord') s.set({ account: { ...s.account, orders: s.account.orders.map(o => (o.id === v ? { ...o, price: p } : o)) } })
   else if (k === 'sl' || k === 'tp') s.set({ account: { ...s.account, positions: s.account.positions.map(x => (x.symbol === symbol ? { ...x, [k]: p } : x)) } })
 }

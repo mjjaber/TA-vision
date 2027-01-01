@@ -30,6 +30,12 @@ describe('calendar', () => {
     expect([1, 2].map(k => iso(f.time(k), 16))).toEqual(['2026-12-28T14:30', '2026-12-28T15:30']); expect(iso(future(short.slice(0, -1), iv('1h')).time(1), 16)).toBe('2026-12-24T17:30')
     expect([1, 4, 5].map(k => iso(g.time(k), 16))).toEqual(['2026-12-24T14:30', '2026-12-24T17:30', '2026-12-28T14:30'])
   })
+  it('gives Toronto no US half days', () => {
+    // It opens with New York, but works on Thanksgiving.
+    const us = hourly('2026-11-25'), open = [...us, ...us.slice(-7).map(b => bar(b.t + DAY))]
+    expect([1, 5, 8].map(k => iso(future(open, iv('1h')).time(k), 16))).toEqual(['2026-11-27T14:30', '2026-11-27T18:30', '2026-11-30T14:30'])
+    expect([1, 5].map(k => iso(future(us, iv('1h')).time(k), 16))).toEqual(['2026-11-27T14:30', '2026-11-30T14:30'])
+  })
   /** Sessions of `n` hourly bars that begin at an hour, given in UTC. */
   const at2 = (end: string, hour: number, n: number, len = 30) => { const out: Bar[] = []; for (let t = at(`${end}T00:00`); out.length < len * n; t -= DAY) if (![0, 6].includes(new Date(t).getUTCDay())) out.unshift(...Array.from({ length: n }, (_, k) => bar(t + (hour + k) * 36e5))); return out }
   it('keeps the opening hour of an exchange when the clocks change', () => {

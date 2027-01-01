@@ -43,6 +43,8 @@ export interface RunOpts {
   up?: string
   down?: string
   settings?: Partial<BacktestSettings>
+  /** The bar from which on a strategy trades. */
+  start?: number
   /** Stop after this many milliseconds. */
   budget?: number
 }
@@ -107,7 +109,7 @@ class Runner {
     if (!decl && !this.record) throw new ScriptError('Start the script with indicator("My script") or strategy("My strategy")', 1)
     if (decl?.t === 'call' && decl.fn === 'strategy') { this.kind = 'strategy'; this.declare(decl, root) }
     const t0 = Date.now()
-    if (this.kind === 'strategy') this.broker = new Broker(this.bars, this.settings)
+    if (this.kind === 'strategy') this.broker = new Broker(this.bars, this.settings, this.o.start)
     for (this.i = 0; this.i < this.n; this.i++) {
       this.broker?.step(this.i)
       body()

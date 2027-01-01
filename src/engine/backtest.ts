@@ -64,15 +64,17 @@ export class Broker {
   private worst = 0
   private trailRef = NaN
   ruined = false
+  private now = 0
 
-  constructor(private bars: Bar[], public s: BacktestSettings) {
+  /** `start` is the first bar of the period that counts. What comes before only warms the rules up. */
+  constructor(private bars: Bar[], public s: BacktestSettings, private start = 0) {
     this.cash = s.capital
     this.equity = new Float64Array(bars.length).fill(s.capital)
   }
   get entries() { return this.lots.length }
 
   order(id: string, dir: 1 | -1, o: { qty?: number; limit?: number; stop?: number; net?: boolean } = {}) {
-    if (this.ruined) return
+    if (this.ruined || this.now < this.start) return
     if (this.s.side === 'long' && dir === -1) { this.close('Opposite signal'); return }
     if (this.s.side === 'short' && dir === 1) { this.close('Opposite signal'); return }
     this.pend.set(id, { id, dir, ...o })
@@ -167,6 +169,7 @@ export class Broker {
   /** Work the orders on bar i, then mark equity to its close. */
   step(i: number) {
     const b = this.bars[i]
+    this.now = i
     let midBar = false
     for (const c of this.closing) if (this.pos) this.reduce(i, this.px(b.o, this.pos > 0 ? -1 : 1), c.why, c)
     this.closing.length = 0
@@ -206,7 +209,8 @@ export class Broker {
       for (let k = closed; k < this.trades.length; k++) this.trades[k].open = true
       this.cash = cash; this.lots = lots; this.pos = pos; this.avg = avg
     }
-    return { trades: this.trades, equity: this.equity, stats: stats(this.trades, this.equity, this.bars, this.s, ms), ruined: this.ruined }
+    const k = this.start, trades = k ? this.trades.map(t => ({ ...t, i1: t.i1 - k, i2: t.i2 - k })) : this.trades, equity = k ? this.equity.slice(k) : this.equity
+    return { trades, equity, stats: stats(trades, equity, k ? this.bars.slice(k) : this.bars, this.s, ms), ruined: this.ruined }
   }
 }
 
@@ -284,8 +288,9 @@ export const STRATEGIES: StrategyDef[] = [
 
 export interface RuleSet { long: Cond[]; exitLong: Cond[]; short: Cond[]; exitShort: Cond[] }
 
+/** `from` is the bar from which on it trades. */
 export function runSignals(bars: Bar[], g: Signals, s: BacktestSettings, ms: number, from = 0): BacktestResult {
-  const b = new Broker(bars, s)
+  const b = new Broker(bars, s, from)
   for (let i = from; i < bars.length; i++) {
     b.step(i)
     if (g.exitLong?.[i] && b.pos > 0) b.close()
@@ -295,31 +300,31 @@ export function runSignals(bars: Bar[], g: Signals, s: BacktestSettings, ms: num
   }
   return b.finish(ms)
 }
-export function runStrategy(bars: Bar[], def: StrategyDef, p: Params, s: BacktestSettings, ms: number): BacktestResult {
-  return runSignals(bars, def.gen(makeCtx(bars, { ms }), p), s, ms)
+export function runStrategy(bars: Bar[], def: StrategyDef, p: Params, s: BacktestSettings, ms: number, from = 0): BacktestResult {
+  return runSignals(bars, def.gen(makeCtx(bars, { ms }), p), s, ms, from)
 }
-export function runRules(bars: Bar[], r: RuleSet, s: BacktestSettings, ms: number): BacktestResult {
+export function runRules(bars: Bar[], r: RuleSet, s: BacktestSettings, ms: number, from = 0): BacktestResult {
   const e = new CondEval(bars, ms)
-  return runSignals(bars, { long: e.all(r.long), short: e.all(r.short), exitLong: e.all(r.exitLong), exitShort: e.all(r.exitShort) }, s, ms)
+  return runSignals(bars, { long: e.all(r.long), short: e.all(r.short), exitLong: e.all(r.exitLong), exitShort: e.all(r.exitShort) }, s, ms, from)
 }
 
 /* ------------------------------------------------------------ optimiser and robustness */
 
 export interface OptRow { p: Params; train: Stats; test: Stats }
 /** Grid search with the last `holdout` share of bars kept aside, so overfitting is visible. */
-export async function optimize(bars: Bar[], def: StrategyDef, base: Params, axes: { k: string; values: number[] }[], s: BacktestSettings, ms: number, holdout = 0.3, onProgress?: (done: number, total: number) => boolean | void): Promise<OptRow[]> {
+export async function optimize(bars: Bar[], def: StrategyDef, base: Params, axes: { k: string; values: number[] }[], s: BacktestSettings, ms: number, holdout = 0.3, onProgress?: (done: number, total: number) => boolean | void, from = 0): Promise<OptRow[]> {
   const ctx = makeCtx(bars, { ms })
-  const cut = Math.floor(bars.length * (1 - holdout))
+  const cut = from + Math.floor((bars.length - from) * (1 - holdout))
   let combos: Params[] = [{ ...base }]
   for (const a of axes) combos = combos.flatMap(c => a.values.map(v => ({ ...c, [a.k]: v })))
   const rows: OptRow[] = []
-  const trainBars = bars.slice(0, cut), testBars = bars.slice(cut)
+  const trainBars = bars.slice(from, cut), testBars = bars.slice(cut)
   let last = Date.now()
   for (let k = 0; k < combos.length; k++) {
     // Signals use full history for warm-up; each period is then traded separately from flat.
     const g = def.gen(ctx, combos[k])
     const part = (bs: Bar[], a: number, z: number) => { const c = (u?: Uint8Array) => u?.slice(a, z); return runSignals(bs, { long: c(g.long), short: c(g.short), exitLong: c(g.exitLong), exitShort: c(g.exitShort) }, s, ms).stats }
-    rows.push({ p: combos[k], train: part(trainBars, 0, cut), test: part(testBars, cut, bars.length) })
+    rows.push({ p: combos[k], train: part(trainBars, from, cut), test: part(testBars, cut, bars.length) })
     if (Date.now() - last > 30) {
       if (onProgress?.(k + 1, combos.length) === false) break
       await new Promise(r => setTimeout(r))

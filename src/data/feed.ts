@@ -221,8 +221,11 @@ export class Series {
     if (k === 'history' || was !== 'ready') { this.epoch++; this.emit('history') } else this.emit(k)
   }
 
-  async more(): Promise<void> {
-    if (this.loadingMore || this.done || this.status !== 'ready' || Date.now() < this.pause) return
+  /** Load older bars. Who asks while they are on their way waits for the same ones. */
+  more(): Promise<void> { return (this.older ??= this.back().finally(() => { this.older = null })) }
+  private older: Promise<void> | null = null
+  private async back(): Promise<void> {
+    if (this.done || this.status !== 'ready' || Date.now() < this.pause) return
     this.loadingMore = true
     try {
       if (this.formula) { await Promise.all(this.legs.map(l => l.more())); return }

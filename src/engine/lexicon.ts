@@ -52,3 +52,43 @@ export function barsIn(s: Span, interval: string): number | null {
   const k = far >= 1 ? (s.u in DAYS ? days(s.n, s.u) / (far >= 28 ? (21 * far) / 30.4375 : far >= 7 ? (5 * far) / 7 : far) : 0) : s.u in DAYS ? days(s.n, s.u) * Math.ceil(390 / min) : (s.n * (s.u === 'hour' ? 60 : 1)) / min
   return k > 0.5 ? Math.round(k) : null
 }
+
+/** A stretch of time: so far back from now, the current week or month so far, or between two dates ("2021" or "2021-03"). */
+export type Period = { back: [n: number, unit: string] } | { now: string } | { from: string; to?: string }
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'], MON = `(?:${MONTHS.join('|')})[a-z]*`, YEAR = '(?:19[5-9]|20[0-2])\\d'
+/** "To 2012" in "from 2008 to 2012" */
+export const TILL = `(?:${MON} )?${YEAR}(?!\\d)`
+const STRETCH = new RegExp(`^(?:(?:(?:over|for|in|during|within|from|of) )?(?:the )?(?:(?:last|past|previous) (?:(?<n>\\d{1,3}|few|couple of) )?(?<u>day|week|month|quarter|year|decade)s?|(?<n2>\\d{1,3}) ?(?<u2>years?|yrs?|y|months?|mos?|weeks|wks?|days)|(?:this|current) (?<now>week|month|quarter|year)(?: so far)?|(?<ytd>ytd|year to date))|since (?:(?:the )?(?:start|beginning) of (?:the |this )?(?<start>year|quarter|month|week)|(?:(?:early|mid|late) )?(?=[a-z\\d])(?<m>${MON})? ?(?<y>${YEAR})?)|(?:(?:from|between|in|during) |(?=(?:${MON} )?${YEAR} ?(?:to|and|-|–|until|till|through) ?(?:${MON} )?(?:${YEAR}|now|today)))(?:(?<m1>${MON}) )?(?<y1>${YEAR})(?: ?(?:to|and|-|–|until|till|through) ?(?:(?<m2>${MON}) )?(?<y2>${YEAR}|now|today))?(?! ?(?:to|and|-|–|until|till|through) ?\\$?\\d))(?<chart> charts?)?(?= ?(?:$|[,;.?!)]|(?:and|with|but|compared?|on|in(?! a row)|using|daily|weekly|monthly|hourly)(?![a-z])))`)
+/** The stretch of time a text begins with, and how long the words are. */
+export function stretch(text: string): { p: Period; size: number } | null {
+  const m = STRETCH.exec(text), g = m?.groups
+  if (!m || !g) return null
+  const unit = (u: string) => (/^d/.test(u) ? (u.startsWith('dec') ? 'decade' : 'day') : /^w/.test(u) ? 'week' : /^m/.test(u) ? 'month' : /^q/.test(u) ? 'quarter' : 'year'), at = (mo: string | undefined, y: string) => y + (mo ? `-${String(MONTHS.indexOf(mo.slice(0, 3)) + 1).padStart(2, '0')}` : '')
+  const done = (p: Period) => ({ p, size: m[0].length })
+  if (g.u) return done({ back: [g.n === 'few' ? 3 : g.n === 'couple of' ? 2 : +(g.n ?? 1), unit(g.u)] })
+  // "1 month chart" is about the size of the bars.
+  if (g.u2) return g.chart && g.n2 === '1' && unit(g.u2) !== 'year' ? null : done({ back: [+g.n2, unit(g.u2)] })
+  if (g.ytd || g.now || g.start) return done({ now: g.ytd ? 'year' : g.now ?? g.start })
+  if (g.y1) return done({ from: at(g.m1, g.y1), to: !g.y2 ? at(g.m1, g.y1) : /^\d/.test(g.y2) ? at(g.m2, g.y2) : undefined })
+  return g.y ? done({ from: at(g.m, g.y) }) : g.m ? done({ from: at(g.m, '0') }) : null
+}
+/** Where a stretch of time begins and ends. `days` is set when so many trading days are meant. */
+export function bounds(p: Period, now = Date.now()): { from: number; to: number; days: number } {
+  const d = new Date(now), y = d.getUTCFullYear(), m = d.getUTCMonth(), day = d.getUTCDate()
+  if ('back' in p) { const [n, u] = p.back, k = { month: 1, quarter: 3, year: 12, decade: 120 }[u]; return { from: k ? Date.UTC(y, m - n * k, Math.min(day, new Date(Date.UTC(y, m - n * k + 1, 0)).getUTCDate())) : now - n * (u === 'week' ? 7 : 1) * 864e5, to: now, days: u === 'day' && n < 7 ? n : 0 } }
+  if ('now' in p) return { from: p.now === 'year' ? Date.UTC(y, 0, 1) : p.now === 'quarter' ? Date.UTC(y, m - (m % 3), 1) : p.now === 'month' ? Date.UTC(y, m, 1) : Date.UTC(y, m, day - ((d.getUTCDay() + 6) % 7)), to: now, days: 0 }
+  const part = (s: string, end: number) => { const [a, b] = s.split('-').map(Number), yy = a || (b - 1 > m ? y - 1 : y); return b ? Date.UTC(yy, b - 1 + end, 1) : Date.UTC(yy + end, 0, 1) }
+  return { from: Math.min(part(p.from, 0), now), to: p.to ? Math.min(part(p.to, 1) - 1, now) : now, days: 0 }
+}
+export function tellPeriod(p: Period): string {
+  if ('back' in p) return `The last ${p.back[0] === 1 ? p.back[1] : `${p.back[0]} ${p.back[1]}s`}`
+  if ('now' in p) return `This ${p.now} so far`
+  const say = (s: string) => { const [y, m] = s.split('-').map(Number); return `${m ? ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][m - 1] : ''}${m && y ? ' ' : ''}${y || ''}` }
+  return !p.to ? `Since ${say(p.from)}` : p.from === p.to ? `In ${say(p.from)}` : `From ${say(p.from)} to ${say(p.to)}`
+}
+/** The bar size that shows so much time well. */
+export function sizeFor(from: number, to: number, now = Date.now()): string {
+  const n = (to - from) / 864e5
+  // There are no small bars of years ago.
+  return now - to > 3 * 864e5 || n > 95 ? (n > 4100 ? '1M' : n > 1100 ? '1W' : '1D') : n > 33 ? '4h' : n > 8 ? '1h' : n > 2 ? '15m' : '5m'
+}

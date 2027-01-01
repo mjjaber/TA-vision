@@ -10,6 +10,8 @@ import type { ParamDef, Params } from '../engine/types'
 type Any = any
 const obj = (x: unknown): x is Record<string, Any> => !!x && typeof x === 'object' && !Array.isArray(x)
 export const list = (x: unknown): Any[] => (Array.isArray(x) ? x : [])
+/** A day such as 2026-03-31, or nothing. */
+export const date = (x: unknown): string => (typeof x === 'string' && /^(?:19|20)\d\d-\d\d-\d\d$/.test(x) && Number.isFinite(Date.parse(x)) ? x : '')
 export const text = (x: unknown, max: number, or = '') => (typeof x === 'string' ? x.slice(0, max) : or)
 export const num = (x: unknown, lo: number, hi: number, or: number) => (typeof x === 'number' && Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : or)
 /** Plain colours only. Anything else could make the browser fetch an address. */
@@ -80,10 +82,11 @@ export function conds(x: unknown): Cond[] | null {
   const out: Cond[] = []
   for (const c of list(x).slice(0, 40)) {
     if (!obj(c)) return null
-    if (c.k === 'signal' && typeof c.id === 'string' && (c.id.startsWith('script:') || indicatorById.has(c.id))) { out.push({ k: 'signal', id: c.id, p: params(c.id, c.p), sig: text(c.sig, 60) }); continue }
+    const past = Number.isFinite(c.past) && c.past > 1 ? { past: Math.min(500, Math.round(c.past)), ...(c.all === true ? { all: true as const } : {}) } : {}
+    if (c.k === 'signal' && typeof c.id === 'string' && (c.id.startsWith('script:') || indicatorById.has(c.id))) { out.push({ k: 'signal', id: c.id, p: params(c.id, c.p), sig: text(c.sig, 60), ...past }); continue }
     const a = operand(c.a), b = operand(c.b)
     if (c.k !== 'cmp' || !a || !b || !OPS.some(o => o.v === c.op)) return null
-    out.push({ k: 'cmp', a, op: c.op, b })
+    out.push({ k: 'cmp', a, op: c.op, b, ...past })
   }
   return out
 }

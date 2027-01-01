@@ -181,7 +181,7 @@ add({
   },
 })
 add({
-  id: 'prior', name: 'Previous High & Low', short: 'Previous', group: 'Trend', overlay: true, desc: 'Highest high and lowest low of the N bars before this one, so a close can be above or below them.', params: [int('len', 'Length (0 for all)', 20, 0, 2600)], plots: [{ k: 'up', label: 'High', color: C.green, width: 1 }, { k: 'dn', label: 'Low', color: C.red, width: 1 }],
+  id: 'prior', name: 'Previous High & Low', short: 'Previous', group: 'Trend', overlay: true, desc: 'Highest high and lowest low of the N bars before this one, so a close can be above or below them.', params: [int('len', 'Length (0 for all loaded bars)', 20, 0, 2600)], plots: [{ k: 'up', label: 'High', color: C.green, width: 1 }, { k: 'dn', label: 'Low', color: C.red, width: 1 }],
   calc(x, p) {
     const l = N(p, 'len')
     if (!l) { let hi = -Infinity, lo = Infinity; const run = (a: Arr, f: (v: number) => number) => ta.map(a, f); return { plots: [{ k: 'up', v: ta.shift(run(x.h, v => (hi = Math.max(hi, v))), 1) }, { k: 'dn', v: ta.shift(run(x.l, v => (lo = Math.min(lo, v))), 1) }] } }
@@ -290,6 +290,16 @@ add({
   id: 'stochrsi', name: 'Stochastic RSI', short: 'StochRSI', group: 'Momentum', overlay: false, desc: 'Stochastic applied to RSI.', params: [int('rsi', 'RSI length', 14), int('k', 'Stoch length', 14), int('sk', '%K smoothing', 3), int('sd', '%D smoothing', 3), src()], plots: [{ k: 'k', label: '%K', color: C.blue }, { k: 'd', label: '%D', color: C.orange }],
   signals: [{ k: 'up', label: '%K crosses above %D' }, { k: 'dn', label: '%K crosses below %D' }],
   calc(x, p) { const r = ta.rsi(X(x, p), N(p, 'rsi')), k = ta.sma(ta.stoch(r, r, r, N(p, 'k')), N(p, 'sk')), d = ta.sma(k, N(p, 'sd')); return { plots: [{ k: 'k', v: k }, { k: 'd', v: d }], ...zone(80, 20, C.blue), range: [0, 100], signals: cross(k, d, '%K crosses above %D', '%K crosses below %D') } },
+})
+add({
+  id: 'fromhl', name: 'Distance from High & Low', short: 'From high/low', group: 'Trend', overlay: false, desc: 'How many percent the close is below the highest high and above the lowest low of the last bars. Below −20% is often called a bear market.', params: [int('len', 'Length (0 for all loaded bars)', 250, 0, 2600)],
+  plots: [{ k: 'hi', label: 'From high %', color: C.red, width: 1.5 }, { k: 'lo', label: 'From low %', color: C.green, width: 1.5 }],
+  calc(x, p) {
+    const l = N(p, 'len')
+    let top = -Infinity, low = Infinity
+    const h = l ? ta.highest(x.h, l) : ta.map(x.h, v => (top = Math.max(top, v))), b = l ? ta.lowest(x.l, l) : ta.map(x.l, v => (low = Math.min(low, v)))
+    return { plots: [{ k: 'hi', v: ta.zip(x.c, h, (c, v) => 100 * (c / v - 1)) }, { k: 'lo', v: ta.zip(x.c, b, (c, v) => 100 * (c / v - 1)) }], hlines: [{ v: 0 }] }
+  },
 })
 const osc = (id: string, name: string, short: string, desc: string, params: ParamDef[], color: string, f: (x: CalcCtx, p: Params) => Arr, extra: Partial<IndicatorOutput> & { columns?: boolean; group?: IndicatorDef['group']; level?: number } = {}) => {
   const { columns, group = 'Momentum', level = 0, ...out } = extra
