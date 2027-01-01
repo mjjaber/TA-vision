@@ -165,7 +165,7 @@ Open Positions,Data,Summary,Stocks,USD,KO,"1,200",59.98`, a = readDeals(ib)
   it('never takes what it does not know for a purchase', () => {
     const rh = readDeals('"Activity Date","Instrument","Description","Trans Code","Quantity","Price"\n"6/14/2024","AAPL","Apple\nCUSIP: 037833100","Sell","5","$212.49"\n"6/7/2024","AAPL","AAPL 6/21/2024 Call $200.00","BTO","1","$3.15"\n"5/24/2024","TSLA","Option Expiration","OEXP","1S",""')
     expect(rh.deals.map(d => [d.ticker, d.qty])).toEqual([['AAPL', -5]]); expect(rh.bad).toHaveLength(2)
-    const de = readDeals('Date;Type;Symbol;Shares;Price\n22.04.2024;Kauf;AAPL;10;169,00\n14.06.2024;Verkauf;AAPL;5;212,40'); expect(de.deals).toEqual([]); expect(de.bad).toHaveLength(2)
+    const de = readDeals('Date;Type;Symbol;Shares;Price\n22.04.2024;Acquisto;AAPL;10;169,00\n14.06.2024;Vendita;AAPL;5;212,40'); expect(de.deals).toEqual([]); expect(de.bad).toHaveLength(2)
     expect(readDeals('Date,Type,Symbol,Shares,Price\n2024-04-22,Cash,AAPL,10,169').deals).toHaveLength(1)
     const et = readDeals('TransactionDate,TransactionType,SecurityType,Symbol,Quantity,Amount,Price\n06/10/24,Stock Split,EQ,NVDA,90,0,0\n02/01/24,Transfer,EQ,MSFT,10,0,0\n01/03/24,Bought,EQ,KO,5,-300,60'); expect(et.deals.map(d => d.ticker)).toEqual(['KO']); expect(et).toMatchObject({ aside: 1 }); expect(et.bad).toHaveLength(1)
     expect(readDeals('Symbol,Shares,Price\nKO,1,0').bad).toHaveLength(1); expect(readDeals('Date,Type,Symbol,Shares,Price\n2023-05-01,Buy,KO,1,0').deals).toHaveLength(1)
@@ -181,6 +181,19 @@ Open Positions,Data,Summary,Stocks,USD,KO,"1,200",59.98`, a = readDeals(ib)
     expect(one('AAPL, 10, 168.50, 20230501')).toEqual([10, 168.5, '2023-05-01']); expect(one('"Symbol","DateTime","Quantity","TradePrice","Buy/Sell"\n"AAPL","20240614;100005","5","212.4","SELL"')).toEqual([-5, 212.4, '2024-06-14']); expect(one('Date,Ticker,Type,Quantity,Price per share\n2024-04-22T13:31:00.123456Z,AAPL,BUY - MARKET,10,USD 169')).toEqual([10, 169, '2024-04-22'])
     expect(readDeals('Ticker,Shares,Cost,Date\nAAPL,10,1685,5/1/2023')).toMatchObject({ lacks: ['price'], cost: 'Cost', deals: [{ price: null }] }); expect(readDeals('Ticker,Shares,Price\nAAPL,10,168.5')).toMatchObject({ lacks: ['day'], deals: [{ price: 168.5 }] })
     expect(one('Date,Type,Symbol,Shares,Price\n22.04.2024,Buy,VTI,"12,345","255,12"')).toEqual([12.345, 255.12, '2024-04-22']); expect(one('Date;Type;Symbol;Shares;Price\n22.04.2024;Buy;VTI;12,345;255,125')).toEqual([12.345, 255.125, '2024-04-22'])
+  })
+  it('adds up the dividends of each year for the shares of that day', () => {
+    const at = (s: string) => Date.parse(s), ev = { div: [[at('2022-03-01'), 1], [at('2023-03-01'), 1], [at('2023-09-01'), 1], [at('2025-03-01'), 2]] as [number, number][], split: [] as [number, number][] }
+    const h = holding('S:X', [{ id: 'a', symbol: 'S:X', qty: 10, price: 50, t: at('2022-06-01') }, { id: 'b', symbol: 'S:X', qty: 5, price: 50, t: at('2023-06-01') }, { id: 'c', symbol: 'S:X', qty: -15, price: 50, t: at('2024-06-01') }], { ev }, at('2026-01-01'))
+    expect(h.years).toEqual({ 2023: 25 }); expect(h.div).toBe(25)
+  })
+  it('takes the name of a company where there is no ticker, and headings in other languages', () => {
+    const short = (s: string) => readDeals(s).deals.map(d => [d.ticker, d.name, d.qty, d.price, new Date(d.t ?? 0).toISOString().slice(0, 10)])
+    expect(short('Datum,Tijd,Product,ISIN,Aantal,Koers,,Waarde\n14-06-2024,16:00,APPLE INC,US0378331005,-5,"212,4000",USD,"1062,00"')).toEqual([['APPLE INC', 'APPLE INC', -5, 212.4, '2024-06-14']])
+    expect(short('Datum;Typ;Symbol;Anzahl;Kurs\n22.04.2024;Kauf;AAPL;10;169,00\n14.06.2024;Verkauf;AAPL;5;212,40')).toEqual([['AAPL', undefined, 10, 169, '2024-04-22'], ['AAPL', undefined, -5, 212.4, '2024-06-14']])
+    expect(short('Home Depot, 5, 300, 2024-01-03\nApple, 10, 170, 2024-01-03\nKO, 1, 60, 2024-01-03').map(x => x[1])).toEqual(['Home Depot', 'Apple', undefined]); expect(readDeals('Symbol,Name,Shares\nKO,Coca-Cola,1').deals[0]).toMatchObject({ ticker: 'KO' })
+    // A price in euros would count as one in dollars.
+    const r = readDeals('Date,Product,Quantity,Price,\n14-06-2024,SAP SE,5,170.20,EUR\n14-06-2024,APPLE INC,5,212.40,USD'); expect(r.deals.map(d => d.ticker)).toEqual(['APPLE INC']); expect(r.money).toEqual(['EUR']); expect(r.bad).toHaveLength(1)
   })
   it('reads the rows that are left as it read the whole file', () => {
     const r = readDeals('Symbol,Quantity,Price,Date\nAAPL,10,172.07,15/05/2023\nBRKB,3,312.40,03/04/2023'); expect(r.deals.map(d => d.t)).toEqual([Date.UTC(2023, 4, 15), Date.UTC(2023, 3, 3)])

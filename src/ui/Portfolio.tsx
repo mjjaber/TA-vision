@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { allDays, eventsOf, label, searchSymbols, type FeedError } from '../data/feed'
-import { nameOf } from '../data/names'
+import { exact, fits, nameOf } from '../data/names'
 import type { SymbolInfo } from '../data/provider'
 import { amount, apart, holding, mix, past, readDeals, splitsSince, type Asset, type Deal, type Holding, type Read, type Way } from '../engine/portfolio'
 import { download } from '../state/share'
@@ -9,7 +9,7 @@ import { useAge, useQuotes } from './hooks'
 import { Icon } from './icons'
 import { cx, Empty, Field, IconBtn, money, Num, pct, px, Seg, tone } from './kit'
 import { useStudy } from './Market'
-import { date, Plot, times, yard } from './Report'
+import { Columns, date, Plot, times, yard } from './Report'
 
 /** Real and simulated prices do not belong into one sum. */
 export const SRC = DEMO ? 'SIM' : 'STOCK', DAY = 864e5
@@ -97,6 +97,8 @@ function Entry({ draft, done }: { draft: Draft; done: () => void }) {
 const known = (ticker: string) => ticker.replace(/[./ ](?=[A-Z]$)/, '-').replace(/^(BRK|BF)(?=[AB]$)/, '$1-')
 /** The simulated market makes up prices for every name, so there the list of companies decides. */
 const real = async (ticker: string) => !DEMO || (await searchSymbols(ticker, SRC)).results.some(r => r.id === `${SRC}:${ticker}`)
+/** The ticker of a company that is named in full, if there is only one. “Alphabet” has two kinds of shares, and “gold” is no company. */
+const named = async (name: string) => { const r = (await searchSymbols(name, SRC).catch(() => null))?.results.filter(x => x.id.startsWith(`${SRC}:`)) ?? [], all = r.filter(x => exact(name, x) && !(x.alias && x.kind !== 'Stock')), one = all.length ? all : /\S \S/.test(name) ? r.filter(x => x.kind === 'Stock' && fits(name, x, r)) : []; return new Set(one.map(x => x.id)).size === 1 ? label(one[0].id) : undefined }
 /** What the heading of a list does not have, and what counts in its place. */
 const lacking = (r: Read) => `${r.lacks.includes('day') ? ' There is no column for the day of a purchase, so they count from today.' : ''}${r.lacks.includes('price') ? ` There is no column for the price of a share, so the close of the day counts.${r.cost ? ` “${r.cost}” is not used, because it can be the price of one share or of all.` : ''}` : ''}`
 
@@ -104,12 +106,16 @@ function Paste({ done }: { done: () => void }) {
   const [text, setText] = useState(''), [busy, setBusy] = useState(false), [lost, setLost] = useState<string[]>([]), [way, setWay] = useState<Way>(), r = useMemo(() => readDeals(text, way), [text, way]), S = useStore.getState(), file = useRef<HTMLInputElement>(null)
   const add = async () => {
     setBusy(true)
-    const out: Deal[] = [], no: string[] = [], left: string[] = [], ok = new Map<string, Asset | null>()
-    await Promise.all([...new Set(r.deals.map(d => known(d.ticker)))].map(async k => ok.set(k, await real(k) ? await load(`${SRC}:${k}`).catch(() => null) : null)))
+    const out: Deal[] = [], no: string[] = [], left: string[] = [], ok = new Map<string, { k: string; a: Asset | null }>(), get = async (k: string) => (await real(k) ? await load(`${SRC}:${k}`).catch(() => null) : null)
+    await Promise.all([...new Map(r.deals.map(d => [d.ticker, d])).values()].map(async d => {
+      let k = known(d.ticker), a = /\s/.test(k) ? null : await get(k)
+      if (!a?.bars.length && d.name) { const n = await named(d.name); if (n) { k = n; a = await get(k) } }
+      ok.set(d.ticker, { k, a })
+    }))
     for (const d of r.deals) {
-      const a = ok.get(known(d.ticker)), t = d.t ?? today(), b = a?.bars.length && t >= a.bars[0].t ? barOf(a, t) : null, p = d.price ?? (b && a ? cents(b.c * splitsSince(a.ev.split, t)) : null)
-      if (!a?.bars.length || p === null || t > today() + DAY) { left.push(d.raw); no.push(`${d.ticker}${a?.bars.length ? (p === null ? ', no price for that day' : ', a day to come') : ', not found here'}`) }
-      else out.push({ id: uid(), symbol: `${SRC}:${known(d.ticker)}`, qty: d.qty, price: +p.toPrecision(10), t })
+      const { k, a } = ok.get(d.ticker)!, t = d.t ?? today(), b = a?.bars.length && t >= a.bars[0].t ? barOf(a, t) : null, p = d.price ?? (b && a ? cents(b.c * splitsSince(a.ev.split, t)) : null)
+      if (!a?.bars.length || p === null || t > today() + DAY) { left.push(d.raw); no.push(`${d.name ?? d.ticker}${a?.bars.length ? (p === null ? ', no price for that day' : ', a day to come') : d.name ? ', no single stock has that name here' : ', not found here'}`) }
+      else out.push({ id: uid(), symbol: `${SRC}:${k}`, qty: d.qty, price: +p.toPrecision(10), t })
     }
     setBusy(false)
     if (out.length) { S.set({ deals: [...useStore.getState().deals, ...out] }); S.toast(`${out.length} ${out.length === 1 ? 'entry' : 'entries'} added.`) }
@@ -117,7 +123,7 @@ function Paste({ done }: { done: () => void }) {
     if (no.length || r.bad.length) { setWay(r.way); setText([...(r.heading ? [r.heading] : []), ...left, ...r.bad].join('\n')); setLost([...new Set(no)]) } else done()
   }
   return <section className="card entry"><Field label="One purchase or sale on each line: ticker, shares, price, day"><textarea className="in" rows={6} value={text} autoFocus spellCheck={false} placeholder={DEMO ? 'QUARTZ, 10, 210.50, 2023-05-01\nsold 4 QUARTZ at 320 on 2025-02-10' : 'AAPL, 10, 168.50, 2023-05-01\nsold 4 AAPL at 228 on 2025-02-10'} onPaste={e => { const b = e.currentTarget; if (b.selectionStart === 0 && b.selectionEnd === b.value.length) setWay(undefined) }} onChange={e => { setText(e.target.value); setLost([]); if (!e.target.value.trim()) setWay(undefined) }} /></Field>
-    <p className="note" role="status">{text.trim() ? `${r.deals.length} read.${r.aside ? ` ${r.aside === 1 ? 'One row that is' : `${r.aside} rows that are`} no purchase and no sale ${r.aside === 1 ? 'is' : 'are'} left out. The page knows dividends and splits itself.` : ''}${r.held ? ` ${r.held === 1 ? 'One row' : `${r.held} rows`} of holdings ${r.held === 1 ? 'is' : 'are'} left out, because the file has the purchases too. If it does not go back to the first one, add the older ones yourself.` : ''}${r.deals.length ? lacking(r) : ''}` : 'A file from your broker works too if it has the columns Symbol, Quantity, Price and Date. Without a price, the close of that day counts. Without a day, it counts from today.'}{r.bad.length ? ` Not understood: ${r.bad.slice(0, 3).map(b => `“${b.length > 90 ? `${b.slice(0, 90)}…` : b}”`).join(', ')}${r.bad.length > 3 ? ` and ${r.bad.length - 3} more` : ''}.` : ''}</p>
+    <p className="note" role="status">{text.trim() ? `${r.deals.length} read.${r.aside ? ` ${r.aside === 1 ? 'One row that is' : `${r.aside} rows that are`} no purchase and no sale ${r.aside === 1 ? 'is' : 'are'} left out. The page knows dividends and splits itself.` : ''}${r.held ? ` ${r.held === 1 ? 'One row' : `${r.held} rows`} of holdings ${r.held === 1 ? 'is' : 'are'} left out, because the file has the purchases too. If it does not go back to the first one, add the older ones yourself.` : ''}${r.deals.length ? lacking(r) : ''}${r.money.length ? ` Rows in ${r.money.join(' and ')} are not read, because the prices here are in US dollars.` : ''}` : 'A file from your broker works too if it has the columns Symbol or Name, Quantity, Price and Date. Without a price, the close of that day counts. Without a day, it counts from today.'}{r.bad.length ? ` Not understood: ${r.bad.slice(0, 3).map(b => `“${b.length > 90 ? `${b.slice(0, 90)}…` : b}”`).join(', ')}${r.bad.length > 3 ? ` and ${r.bad.length - 3} more` : ''}.` : ''}</p>
     {lost.length > 0 && <p className="note warn" role="alert">Left out: {lost.slice(0, 8).join('; ')}.</p>}
     <div className="row wrap"><button type="button" className="btn primary" disabled={!r.deals.length || busy} onClick={() => void add()}>{busy ? 'Looking them up' : 'Add'}</button><button type="button" className="btn" onClick={() => file.current?.click()}>Open a file</button><button type="button" className="btn ghost" onClick={done}>Close</button><input ref={file} type="file" accept=".csv,.txt,.tsv,text/plain,text/csv" hidden onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f && f.size < 2e6) void f.text().then(x => { setWay(undefined); setLost([]); setText(x) }) }} /></div>
   </section>
@@ -139,7 +145,10 @@ export function PortfolioPage() {
     if (!ready) return null
     const own = deals.filter(d => have.get(d.symbol)?.bars.length), rows = syms.filter(s => have.get(s)?.bars.length).map(s => { const a = have.get(s)!, h = holding(s, own.filter(d => d.symbol === s), a, now), b = a.bars, c = b[b.length - 1].c; return { ...h, price: c, value: h.qty * c, bars: a.flat ?? b } }).sort((a, b) => b.value - a.value)
     const mk = have.get(y.id), p = past(own, s => have.get(s), mk), total = rows.reduce((s, r) => s + r.value, 0), m = mix(rows.map(r => ({ symbol: r.symbol, value: r.value, bars: r.bars })), mk?.bars)
-    return { rows, p, total, m, gain: p ? total + p.sold + p.paid - p.bought : 0, div: rows.reduce((s, r) => s + r.div, 0), income: rows.reduce((s, r) => s + r.income, 0) }
+    // Years without a dividend in between count as nothing, not as missing.
+    const sums: Record<number, number> = {}, thisYear = new Date(now).getUTCFullYear(); for (const r of rows) for (const y in r.years) sums[y] = (sums[y] ?? 0) + r.years[y]
+    const first = Math.min(...Object.keys(sums).map(Number)), years = Number.isFinite(first) ? Array.from({ length: thisYear - first + 1 }, (_, i) => [first + i, sums[first + i] ?? 0] as const).slice(-25) : []
+    return { rows, p, total, m, years, gain: p ? total + p.sold + p.paid - p.bought : 0, div: rows.reduce((s, r) => s + r.div, 0), income: rows.reduce((s, r) => s + r.income, 0) }
   }, [have, deals, ready])
   const day = k?.p?.day ?? 0, over = k?.rows.filter(r => r.over) ?? []
   const sectors = useMemo(() => { const m = new Map<string, number>(); for (const r of k?.rows ?? []) if (r.value > 0) { const s = st?.q.get(r.symbol)?.sector ?? 'Other'; m.set(s, (m.get(s) ?? 0) + r.value) } return [...m].sort((a, b) => b[1] - a[1]) }, [k, st])
@@ -172,7 +181,7 @@ export function PortfolioPage() {
       <section className="card"><h3>Stocks</h3><div className="wide"><table className="tb hold"><thead><tr><th>Stock</th><th className="r">Shares</th><th className="r" title="Average price of the shares you still have, in today's shares, without parts of the company that were handed out">Paid</th><th className="r">Price</th><th className="r">Latest day</th><th className="r">Value</th><th className="r">Part</th><th className="r" title="Part of all the ups and downs of the portfolio over the last year">Risk</th><th className="r">Gain</th><th className="r" /><th className="r">Dividends</th><th /></tr></thead>
         <tbody>{k.rows.map(r => <Row key={r.symbol} r={r} total={k.total} risk={k.m?.risk.get(r.symbol)} chg={quotes.get(r.symbol)?.chg} trade={open} />)}</tbody></table></div>
         <p className="note">Gain is for the shares you still have, without dividends. Risk is the part of all ups and downs of the last year that came from this stock. If it is higher than its part of the money, the stock moves more than the rest, or together with it.</p></section>
-      <div className="cols"><section className="card"><h3>Where the money is</h3><ul className="parts">{sectors.map(([s, v]) => <li key={s}><span>{s}</span><i><u style={{ width: `${(v / k.total) * 100}%` }} /></i><b>{((v / k.total) * 100).toFixed(0)}%</b></li>)}</ul></section>
+      <div className="cols">{k.years.length > 1 && <section className="card"><h3>Dividends</h3><Columns title="Received in each year" rows={k.years.map(([t, v], i) => ({ k: String(t), v, strong: i < k.years.length - 1, tip: `${t}: ${sum(v)}${i === k.years.length - 1 ? ' so far' : ''}` }))} y={v => sum(v)} /><p className="note">Before taxes, for the shares you had on each day. It grows when companies pay more and when you buy more.</p></section>}<section className="card"><h3>Where the money is</h3><ul className="parts">{sectors.map(([s, v]) => <li key={s}><span>{s}</span><i><u style={{ width: `${(v / k.total) * 100}%` }} /></i><b>{((v / k.total) * 100).toFixed(0)}%</b></li>)}</ul></section>
         <section className="card"><h3>Purchases and sales</h3><div className="wide"><table className="tb"><thead><tr><th>Day</th><th /><th>Stock</th><th className="r">Shares</th><th className="r">Price</th><th className="r">Sum</th><th /></tr></thead><tbody>{[...deals].sort((a, b) => b.t - a.t).map(d => <tr key={d.id}><td>{date(d.t)}</td><td>{d.qty < 0 ? 'Sold' : 'Bought'}</td><td>{label(d.symbol)}</td><td className="r">{count(Math.abs(d.qty))}</td><td className="r">{px(d.price)}</td><td className="r">{money(Math.abs(d.qty) * d.price)}</td><td className="r"><IconBtn n="trash" size={15} label={`Remove ${label(d.symbol)}, ${date(d.t)}`} onClick={() => remove(d)} /></td></tr>)}</tbody></table></div></section></div>
       <p className="note end">{k.rows.some(r => r.parts.length) && `${k.rows.filter(r => r.parts.length).map(r => `${label(r.symbol)} (${r.parts.map(t => date(t, false)).join(', ')})`).join(', ')} handed out a part of the company or something similar. Its value on that day counts as received, and the same part of the purchase price has gone with it. If you kept the new shares, enter them as a purchase on that day, at the price of that day. `}Before taxes and fees. All amounts are added up as they are, so this only works for stocks in the same currency. It is not financial advice.</p>
     </>

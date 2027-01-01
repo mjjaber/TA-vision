@@ -106,7 +106,7 @@ export const times = (t: number[]) => (n: number) => {
   return at.filter(q => q.k % s === 0)
 }
 /** Upright bars around zero, with the exact value under each pointer. */
-function Columns({ title, rows, y, H = 150, note }: { title: string; rows: { k: string; v: number; tip: string; strong?: boolean }[]; y: (v: number) => string; H?: number; note?: (i: number) => string }) {
+export function Columns({ title, rows, y, H = 150, note }: { title: string; rows: { k: string; v: number; tip: string; strong?: boolean }[]; y: (v: number) => string; H?: number; note?: (i: number) => string }) {
   const [ref, w] = useWidth(), [at, setAt] = useState<number | null>(null), lo = Math.min(0, ...rows.map(r => r.v)), hi = Math.max(0, ...rows.map(r => r.v)), ys = steps(lo, hi, 3), L = 10 + Math.max(...ys.map(v => y(v).length)) * 6.2, W = w - L - 4, B = note ? 32 : 18, Y = (v: number) => 6 + (H - B - 10) * (1 - (v - lo) / (hi - lo || 1)), s = W / rows.length, e = Math.ceil(34 / s)
   return <figure className="days" ref={ref as React.Ref<HTMLElement>}>
     <figcaption><b>{title}</b><span className="key"><span className="mut">{at !== null ? rows[at].tip : ''}</span></span></figcaption>

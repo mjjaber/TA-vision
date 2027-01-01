@@ -32,6 +32,7 @@ export interface Holding {
   /** money still in them, at the average price. The price of a part that was handed out has gone with it */ cost: number
   /** gain of what was sold or handed out */ real: number
   /** dividends received */ div: number
+  /** the same for each year */ years: Record<number, number>
   /** value of the parts of the company received, on the day itself */ got: number
   /** a year's usual dividends for these shares */ income: number
   /** first purchase */ since: number
@@ -39,12 +40,12 @@ export interface Holding {
   /** days on which parts of the company were received */ parts: number[]
 }
 export function holding(symbol: string, deals: Deal[], { ev, given = [], usual = ev.div }: Pick<Asset, 'ev' | 'given' | 'usual'>, now: number): Holding {
-  const h: Holding = { symbol, qty: 0, cost: 0, real: 0, div: 0, got: 0, income: 0, since: 0, over: false, parts: [] }
+  const h: Holding = { symbol, qty: 0, cost: 0, real: 0, div: 0, years: {}, got: 0, income: 0, since: 0, over: false, parts: [] }
   let k = 0
   // Who buys on the day itself does not get the dividend any more, and who sells on that day still does.
   const pay = (until: number) => { for (; k < ev.div.length && ev.div[k][0] <= until; k++) {
     const d = ev.div[k], sum = h.qty * d[1], g = given.find(x => x.pay === d)
-    if (!g) h.div += sum; else if (h.qty) { h.got += sum; h.parts.push(d[0]); h.real += sum - h.cost * g.part; h.cost *= 1 - g.part }
+    if (!g) { h.div += sum; if (sum) { const y = new Date(d[0]).getUTCFullYear(); h.years[y] = (h.years[y] ?? 0) + sum } } else if (h.qty) { h.got += sum; h.parts.push(d[0]); h.real += sum - h.cost * g.part; h.cost *= 1 - g.part }
   } }
   for (const d of inOrder(deals)) {
     pay(d.t)
@@ -189,9 +190,15 @@ export function dayOf(text: string): number | null {
 /** A price as typed: “1,050.25” with commas between thousands, or “150,50” as in much of Europe. */
 export const amount = (s: string): number => { const x = s.trim().replace(/^[$€£] ?/, ''); return !x ? NaN : +(/^[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?$/.test(x) ? x.replace(/,/g, '') : x.replace(',', '.')) }
 
+/** Headings and words of brokers in Germany, the Netherlands, France and Spain. */
+const ABROAD: Record<string, string> = {
+  datum: 'date', kaufdatum: 'purchase date', handelsdatum: 'trade date', aankoopdatum: 'purchase date', fecha: 'date', 'date d’achat': 'purchase date', "date d'achat": 'purchase date', anzahl: 'quantity', stück: 'quantity', stückzahl: 'quantity', aantal: 'quantity', quantité: 'quantity', cantidad: 'quantity', 'número': 'quantity',
+  kurs: 'price', kaufkurs: 'purchase price', einstandskurs: 'purchase price', ausführungskurs: 'execution price', koers: 'price', cours: 'price', prix: 'price', precio: 'price', typ: 'type', transaktion: 'transaction', produkt: 'product', producto: 'product', produit: 'product', bezeichnung: 'name', wertpapier: 'name', naam: 'name', nom: 'name', währung: 'currency', valuta: 'currency', devise: 'currency', divisa: 'currency',
+  kauf: 'buy', gekauft: 'buy', verkauf: 'sell', verkauft: 'sell', koop: 'buy', aankoop: 'buy', verkoop: 'sell', achat: 'buy', vente: 'sell', compra: 'buy', venta: 'sell',
+}
 /** What a column of a broker file holds, and how well its name fits. A price of today or the day of payment is not what was paid. */
 function column(name: string): [string, number] {
-  const c = name.trim().replace(/\s+/g, ' ').replace(/^(.+?) \(.*\)$/, '$1')
+  const own = name.trim().replace(/\s+/g, ' ').replace(/^(.+?) \(.*\)$/, '$1'), c = ABROAD[own.toLowerCase()] ?? own
   if (/^(?:symbol|ticker|ticker symbol|stock symbol|stock|instrument)$/i.test(c)) return ['s', /symbol|ticker/i.test(c) ? 2 : 1]
   if (/^(?:shares|quantity|qty\.?|units|(?:amount|number|no\.?) of shares|number|share quantity|quantity of shares|filled(?: (?:qty|quantity))?)$/i.test(c)) return ['q', 1]
   if (/^(?:bought|purchased|acquired) at$/i.test(c)) return ['p', 2]
@@ -201,6 +208,9 @@ function column(name: string): [string, number] {
   if (/date|^day$|^(?:(?:placed|filled|order|exec\w*|trade|activity|transaction) ?)?time$|^(?:trade|activity|transaction) day$|^(?:bought|purchased|acquired)(?: on)?$/i.test(c) && !/settle|expir|process|quote|update|price/i.test(c)) return ['t', (/date|day/i.test(c) ? 2 : 1) + (/trade|purchase|acquired|bought|activity|transaction|open|exec|run|filled/i.test(c) ? 2 : 0)]
   if (/^(?:side|action|buy ?\/ ?sell|b ?\/ ?s|direction|operation|order ?side)$/i.test(c)) return ['a', 3]
   if (/^(?:trans(?:action)? ?code|transaction ?type|trade ?type|activity(?: ?type)?)$/i.test(c)) return ['a', 2]
+  // Where there is no ticker, the name of the company has to do.
+  if (/^(?:product|name|company|security|investment)(?: name)?$/i.test(c)) return ['n', 1]
+  if (/^(?:currency|ccy|price currency)$/i.test(c)) return ['u', 1]
   if (/^(?:description|details)$/i.test(c)) return ['d', 1]
   if (/^(?:data ?discriminator|level ?of ?detail)$/i.test(c)) return ['l', 1]
   return /^(?:type|transaction)$/i.test(c) ? ['a', 1] : ['', 0]
@@ -211,10 +221,10 @@ const ASIDE = /split|dividend|\bdiv\b|interest|\bfees?\b|\btax|withh|in lieu|dep
 /** What a column “Type” holds where it tells the kind of account or security, and nothing about buying. */
 const PLAIN = /\b(?:cash|margin|stocks?|equit(?:y|ies)|eq|etfs?|funds?|shares?|adrs?|reits?|common|preferred|long|individual|ira|brokerage)\b/i
 
-export interface Line { ticker: string; qty: number; price: number | null; t: number | null; /** the line itself */ raw: string }
+export interface Line { ticker: string; /** it can be the name of the company, in a column for names or in small letters */ name?: string; qty: number; price: number | null; t: number | null; /** the line itself */ raw: string }
 /** How a file writes its days and numbers, and whether it names purchases. It is learned from all of it, so it is kept for the rows that are left. */
 export interface Way { /** the day comes before the month */ swap: boolean; /** a comma before the decimals */ euro: boolean; told: boolean }
-export interface Read { deals: Line[]; bad: string[]; /** rows that are no purchase and no sale, such as dividends, splits and cash */ aside: number; /** rows of a list of holdings in a file that has the purchases too */ held: number; heading?: string; /** columns that the heading does not have */ lacks: ('day' | 'price')[]; /** a column that can be the price of one share or of all */ cost?: string; way: Way }
+export interface Read { deals: Line[]; bad: string[]; /** rows that are no purchase and no sale, such as dividends, splits and cash */ aside: number; /** rows of a list of holdings in a file that has the purchases too */ held: number; heading?: string; /** columns that the heading does not have */ lacks: ('day' | 'price')[]; /** a column that can be the price of one share or of all */ cost?: string; /** rows in these currencies are in `bad`, because the prices here are in dollars */ money: string[]; way: Way }
 /**
  * Lines such as “AAPL, 10, 150.25, 2023-05-01” or “sold 5 MSFT at 410 on 2024-03-01”, also with a heading as in files of a
  * broker. The first number is the count of shares, the second one the price of a share. What is not certain is named in `bad`,
@@ -224,6 +234,7 @@ export function readDeals(source: string, was?: Way): Read {
   // A cell in quotes can go over several lines.
   const text = source.replace(/(?<=^|[,;\t])"[^"]*"(?=[,;\t]|\r?$)/gm, c => c.replace(/\s*\r?\n\s*/g, ' '))
   const rows: { at: number; deal?: Line; bad?: string }[] = [], lines = text.split(/\r?\n/), heads: { line: string; cells: string[]; order: string[]; sep: string }[] = []
+  const money = new Set<string>()
   let order: string[] | null = null, told = !!was?.told, aside = 0
   // A statement in parts names the part at the beginning of each row.
   const inParts = /^[^,\n]+,Header,/m.test(text)
@@ -234,6 +245,7 @@ export function readDeals(source: string, was?: Way): Read {
   const day = (s: string) => dayOf(swap ? s.trim().replace(/^(\d{1,2})([/-])(\d{1,2})(?=\2\d)/, '$3$2$1') : s), solid = (s: string) => s.replace(/^((?:19|20)\d\d)(\d\d)(\d\d)(?:[; ]\d{4,6})?$/, '$1-$2-$3')
   const num = (s: string) => { let x = s.replace(/^(?:usd |@)(?=[\d$])/i, '').replace(/ ?(?:shares?|usd|each)$/i, '').replace(/[$€£\s]/g, ''); x = euro ? x.replace(/\.(?=\d{3}(?:\D|$))/g, '').replace(',', '.') : x.replace(/,(?=\d{3}(?:\D|$))/g, ''); return /^[-+]?(?!0\d)\d*\.?\d+$/.test(x) ? +x : null }
   const split = (line: string, sep: string) => (sep ? [...line.matchAll(sep === ',' ? /"([^"]*)"|([^,]+)|(?<=,)(?=,|$)|^(?=,)/g : sep === ';' ? /"([^"]*)"|([^;]+)|(?<=;)(?=;|$)|^(?=;)/g : /"([^"]*)"|([^\t]+)|(?<=\t)(?=\t|$)|^(?=\t)/g)].map(m => (m[1] ?? m[2] ?? '').trim()) : line.split(/\s+/))
+  const english = (s: string) => s.replace(/^\p{L}+/u, w => ABROAD[w.toLowerCase()] ?? w)
   const parts = (raw: string): [string, string, string[]] => {
     let line = raw.trim().replace(/\b([a-z]{3,9} \d{1,2}(?:st|nd|rd|th)?), ?(\d{4})\b/gi, '$1 $2')
     // “AAPL, 1,000, 168.50”: a comma without a space after it is part of the number, if the others have one.
@@ -246,33 +258,38 @@ export function readDeals(source: string, was?: Way): Read {
     const [line, sep, cells] = parts(raw), at = heads.length - 1, no = () => rows.push({ at, bad: raw.trim() })
     if (!cells.some(Boolean) || (!order && inParts && /^(?:header|data)$/i.test(cells[1] ?? '') && !cells.some(c => column(c)[0] === 's'))) continue
     const cols = cells.map(column), best = (k: string) => cols.reduce((b, c, i) => (c[0] === k && (b < 0 || c[1] > cols[b][1]) ? i : b), -1)
-    if (best('s') >= 0 && best('q') >= 0) {
+    if ((best('s') >= 0 || best('n') >= 0) && best('q') >= 0) {
       const a = best('a')
       order = cells.map((_, i) => (best(cols[i][0]) === i ? cols[i][0] : ''))
+      // The currency of a price can stand behind it, without a heading.
+      if (best('p') >= 0 && cells[best('p') + 1] === '') order[best('p') + 1] = 'u'
       // Without a day it is a list of holdings. A plain “Price” beside the gains in it is the price of today.
       const p = best('p')
       if (p >= 0 && cols[p][1] < 2 && !order.includes('t') && cells.some(c => /gain|chang|chng|market|mkt|cost/i.test(c))) order[p] = ''
       heads.push({ line, cells, order, sep })
       // A column “Type” can also hold “Stock” or “Cash”. It tells purchases from sales only if it does so somewhere.
-      told = !!was?.told || (a >= 0 && (cols[a][1] > 1 || lines.slice(n0 + 1).some(l => KIND.test(parts(l)[2][a] ?? ''))))
+      told = !!was?.told || (a >= 0 && (cols[a][1] > 1 || lines.slice(n0 + 1).some(l => KIND.test(english(parts(l)[2][a] ?? '')))))
       continue
     }
-    let ticker = '', qty: number | null = null, price: number | null = null, t: number | null = null, sold = false
+    let ticker = '', name = '', qty: number | null = null, price: number | null = null, t: number | null = null, sold = false
     if (order) {
       const g = (k: string) => { const c = cells[order!.indexOf(k)] ?? ''; return /^(?:-+|—|n\/?a)$/i.test(c) ? '' : c }, 
         // Best Buy is a company. Without a column for it, the description can begin with what was done.
-        kind = g('a').replace(/_/g, ' ').replace(/\bbest buy\b/gi, '') || (order.includes('a') ? '' : /^(?:you )?(?:bought|sold|buy|sell)\b/i.exec(g('d'))?.[0] ?? ''), k = KIND.exec(kind), p = g('p'), d = g('t'), level = g('l'), head = heads[at].cells
+        kind = english(g('a').replace(/_/g, ' ')).replace(/\bbest buy\b/gi, '') || (order.includes('a') ? '' : /^(?:you )?(?:bought|sold|buy|sell)\b/i.exec(g('d'))?.[0] ?? ''), k = KIND.exec(kind), p = g('p'), d = g('t'), level = g('l'), who = g('s') || g('n'), head = heads[at].cells
       if (inParts && cells[0] !== head[0]) continue
       // Sums, and the single pieces of what has a row of its own.
       if (cells.some(c => /^sub-?total$/i.test(c)) || /lot$/i.test(level) || (/^(?:trade|execution)$/i.test(level) && lines.some(l => /(?:^|[,;\t"])order(?:[,;\t"]|$)/i.test(l)))) continue
       // No shares at all: money that moved, or an order that was cancelled.
       if (num(g('q')) === 0) { aside++; continue }
       // Cash has no ticker, and the payment of a dividend that is reinvested has a row of its own. A row with far fewer cells was not read right.
-      if (!g('s') && !g('q') && cells.length > 1 && cells.length * 2 < order.length && sep) { no(); continue }
-      if ((!g('s') && !g('q')) || (!sep && heads[at].sep) || (!g('q') && (/reinvest/i.test(kind) || /^(?:(?:account |grand )?total$|cash\b|pending activity$)/i.test(g('s')) || (!p && cells.some(c => ASIDE.test(c) || /money market/i.test(c)))))) { aside++; continue }
+      if (!who && !g('q') && cells.length > 1 && cells.length * 2 < order.length && sep) { no(); continue }
+      if ((!who && !g('q')) || (!sep && heads[at].sep) || (!g('q') && (/reinvest/i.test(kind) || /^(?:(?:account |grand )?total$|cash\b|pending activity$)/i.test(who) || (!p && cells.some(c => ASIDE.test(c) || /money market/i.test(c)))))) { aside++; continue }
       if (!k && ASIDE.test(kind) && (told || !/^cash$/i.test(kind))) { aside++; continue }
       if (!k && kind && (told || MOVED.test(kind) || !PLAIN.test(kind))) { no(); continue }
-      ticker = g('s'); qty = num(g('q')); price = num(p); t = day(solid(d))
+      const unit = g('u').toUpperCase()
+      if (/^[A-Z]{3}$/.test(unit) && unit !== 'USD') { money.add(unit); no(); continue }
+      ticker = who; if (!g('s') || /[a-z]/.test(who)) name = who
+      qty = num(g('q')); price = num(p); t = day(solid(d))
       // What is there but cannot be read must not turn into the close of the day, or into today. Shares for nothing were moved or split.
       if ((p && price === null) || (d && t === null) || (!k && price === 0) || cells.slice(order.length).some(Boolean)) { no(); continue }
       if (k && qty !== null) { sold = !(k[1] || k[2]); qty = Math.abs(qty); if (price !== null) price = Math.abs(price) }
@@ -282,19 +299,19 @@ export function readDeals(source: string, was?: Way): Read {
       let n = 0
       for (let i = 0; i < cells.length; i++) {
         const c = qty === null ? cells[i] : solid(cells[i]), three = cells.slice(i, i + 3).join(' '), d = day(c) ?? (sep ? null : day(three)), v = num(c)
-        if (d !== null) { t ??= d; if (day(c) === null) i += 2 } else if (v !== null) { n++; if (qty === null) qty = v; else price ??= v } else if (/^(?:sell|sold|sale)$/i.test(c)) sold = true; else if (!/^(?:[Bb]uy|BUY|[Bb]ought|BOUGHT|shares?|of|at|on|for|@|each|USD|)$/.test(c)) { if (!ticker && /^\^?[a-z][a-z0-9.^/-]{0,11}$/i.test(c)) ticker = c; else { ticker = ''; break } }
+        if (d !== null) { t ??= d; if (day(c) === null) i += 2 } else if (v !== null) { n++; if (qty === null) qty = v; else price ??= v } else if (/^(?:sell|sold|sale)$/i.test(c)) sold = true; else if (!/^(?:[Bb]uy|BUY|[Bb]ought|BOUGHT|shares?|of|at|on|for|@|each|USD|)$/.test(c)) { if (!ticker && /^\^?[a-z][a-z0-9.^/-]{0,11}$/i.test(c)) { ticker = c; if (/[a-z]/.test(c)) name = c } else if (!ticker && sep && /^[a-z][a-z0-9&.'’-]*(?: [a-z0-9&.'’-]+){1,5}$/i.test(c)) ticker = name = c; else { ticker = ''; break } }
       }
       // “AAPL,1,000,168.50” can mean one share or a thousand.
       if (n > 2 && /\d,\d{3}(?!\d)/.test(line)) ticker = ''
     }
     if (!ticker || !qty || (price !== null && price < 0)) { no(); continue }
-    rows.push({ at, deal: { ticker: ticker.toUpperCase(), qty: sold ? -Math.abs(qty) : qty, price, t, raw: raw.trim() } })
+    rows.push({ at, deal: { ticker: ticker.toUpperCase(), ...(name ? { name } : {}), qty: sold ? -Math.abs(qty) : qty, price, t, raw: raw.trim() } })
   }
   // A file that has the purchases and also a list of what they came to would count everything twice.
   const dated = heads.some(h => h.order.includes('t')), twice = (x: { at: number }) => dated && x.at >= 0 && !heads[x.at].order.includes('t'), use = rows.filter(x => !twice(x) && !(x.bad && x.at < 0 && heads.length && !/^\W*[a-z]{1,5}\W+\d/i.test(x.bad))), head = heads[use.find(x => x.at >= 0)?.at ?? heads.length - 1]
   const cost = head && !head.order.includes('p') && !head.order.includes('c') ? head.cells.find(c => /^(?:cost|amount|price)$/i.test(c)) : undefined
   return {
-    deals: use.flatMap(x => x.deal ?? []), bad: use.flatMap(x => x.bad ?? []), aside, held: rows.filter(x => twice(x) && x.deal).length, way: { swap, euro, told },
+    deals: use.flatMap(x => x.deal ?? []), bad: use.flatMap(x => x.bad ?? []), aside, money: [...money], held: rows.filter(x => twice(x) && x.deal).length, way: { swap, euro, told },
     lacks: head ? [...(head.order.includes('t') ? [] : ['day' as const]), ...(head.order.includes('p') || head.order.includes('c') ? [] : ['price' as const])] : [], ...(cost ? { cost } : {}), ...(head ? { heading: head.line } : {}),
   }
 }
