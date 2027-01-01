@@ -182,8 +182,10 @@ export class Chart {
   private count = 0
   private first = 0
   reset() {
-    this.bw = clamp(this.bw, 3, 24)
-    this.right = this.bars.length - 1 + Math.max(4, Math.min(12, this.plotW / this.bw / 9))
+    // Footprints need wide bars to be readable.
+    const fp = this.type === 'footprint'
+    this.bw = fp ? clamp(this.bw, 72, 160) : clamp(this.bw, 3, 24)
+    this.right = fp ? this.bars.length + 0.5 : this.bars.length - 1 + Math.max(4, Math.min(12, this.plotW / this.bw / 9))
     for (const p of this.panes) p.auto = true
     this.ev.scaleAuto?.(true)
     this.draw(2)
@@ -565,7 +567,7 @@ export class Chart {
         g.fillStyle = alpha(this.th.down, 0.12 + (0.6 * c.sell) / mx); g.fillRect(txt ? L + 6 : mx2 - (half * c.sell) / mx, y, txt ? half - 1 : (half * c.sell) / mx, h)
         g.fillStyle = alpha(this.th.up, 0.12 + (0.6 * c.buy) / mx); g.fillRect(mx2, y, txt ? half - 1 : (half * c.buy) / mx, h)
         if (c.p === f.poc) { g.strokeStyle = this.th.text; g.lineWidth = 1; g.strokeRect(L + 6.5, y + 0.5, w - 8, h - 1) }
-        if (txt) { g.fillStyle = this.th.text; g.textAlign = 'right'; g.fillText(compact(c.sell), mx2 - 5, y + h / 2); g.textAlign = 'left'; g.fillText(compact(c.buy), mx2 + 4, y + h / 2) }
+        if (txt) { g.fillStyle = this.th.text; g.textAlign = 'right'; g.fillText(c.sell < mx / 500 ? '0' : compact(c.sell), mx2 - 5, y + h / 2); g.textAlign = 'left'; g.fillText(c.buy < mx / 500 ? '0' : compact(c.buy), mx2 + 4, y + h / 2) }
       }
       if (this.bw >= 48) { g.textAlign = 'center'; g.textBaseline = 'top'; g.font = `500 10px ${FONT}`; g.fillStyle = f.delta >= 0 ? this.th.up : this.th.down; g.fillText(`Δ ${compact(f.delta)}`, x, this.y(q.l, p) + 5); g.fillStyle = this.th.muted; g.fillText(compact(f.vol), x, this.y(q.l, p) + 17) }
     }

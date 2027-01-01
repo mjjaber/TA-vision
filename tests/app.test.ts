@@ -3,7 +3,7 @@ import { combine, fetchBars, isFormula, label, parseFormula, tokens } from '../s
 import { binance } from '../src/data/binance'
 import { FeedError } from '../src/data/provider'
 import { sim } from '../src/data/sim'
-import { yahooBars, yahooProvider, setProxy } from '../src/data/others'
+import { kraken, yahooBars, yahooProvider, setProxy } from '../src/data/others'
 import { toolById, TOOLS } from '../src/chart/drawings'
 import type { Cond } from '../src/engine/conditions'
 import { iv } from '../src/engine/intervals'
@@ -80,6 +80,15 @@ describe('live feed parsing', () => {
   it('passes on the reason for a bad symbol and does not retry', async () => {
     const f = vi.fn(async () => new Response('{"code":-1121,"msg":"Invalid symbol."}', { status: 400 })); vi.stubGlobal('fetch', f)
     await expect(binance.history('NOPE', iv('1h'), { limit: 5 })).rejects.toThrow('Invalid symbol.'); expect(f).toHaveBeenCalledTimes(1)
+  })
+  it('reads Kraken history and names an unknown pair', async () => {
+    const f = vi.fn(async (_u: string) => new Response(JSON.stringify({ error: [], result: { 'EUR/USD': [[1000, '1', '3', '0.5', '2', '1.5', '10', 4], [4600, '2', '4', '1', '3', '2', '12', 4]], last: 4600 } })))
+    vi.stubGlobal('fetch', f)
+    expect(await kraken.history('EURUSD', iv('1h'), { limit: 5 })).toEqual([{ t: 1e6, o: 1, h: 3, l: 0.5, c: 2, v: 10 }, { t: 46e5, o: 2, h: 4, l: 1, c: 3, v: 12 }])
+    expect(f.mock.calls[0][0]).toContain('pair=EUR%2FUSD&interval=60')
+    expect(await kraken.history('EURUSD', iv('1h'), { limit: 5, end: 46e5 })).toHaveLength(1)
+    vi.stubGlobal('fetch', async () => new Response('{"error":["EQuery:Unknown asset pair"]}'))
+    await expect(kraken.history('NOPEUSD', iv('1h'), { limit: 5 })).rejects.toThrow('Kraken does not list NOPE/USD.')
   })
   it('folds Yahoo price snapshots into the running bar', () => {
     const mk = (ts: string[], rows: number[][], meta = {}) => ({ meta: { gmtoffset: -18000, priceHint: 2, regularMarketTime: Date.parse(ts.at(-1)!) / 1000 + 1, ...meta }, timestamp: ts.map(t => Date.parse(t) / 1000), indicators: { quote: [{ open: rows.map(r => r[0]), high: rows.map(r => r[1]), low: rows.map(r => r[2]), close: rows.map(r => r[3]), volume: rows.map(r => r[4]) }] } })

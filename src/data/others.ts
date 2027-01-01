@@ -63,19 +63,23 @@ export const coinbase: Provider = {
   },
 }
 
-/* ------------------------------------------------------------ Kraken: crypto and spot FX over one socket */
+/* ------------------------------------------------------------ Kraken: crypto and spot FX */
 
 const KQ = ['USDT', 'USDC', 'USD', 'EUR', 'GBP', 'JPY', 'CHF', 'CAD', 'AUD', 'BTC', 'ETH']
 const krPair = (s: string) => { const q = KQ.find(x => s.endsWith(x) && s.length > x.length); return q ? `${s.slice(0, -q.length)}/${q}` : s }
-const krHub = new Hub({
+const krSocket = () => new Hub({
   urls: ['wss://ws.kraken.com/v2'],
   encode: (ks, on) => {
     const by = new Map<string, string[]>()
     for (const k of ks) { const [ch, p, i] = k.split('|'); const g = `${ch}|${i ?? ''}`; by.set(g, [...(by.get(g) ?? []), p]) }
     return [...by].map(([g, symbol]) => { const [channel, i] = g.split('|'); return JSON.stringify({ method: on ? 'subscribe' : 'unsubscribe', params: channel === 'instrument' ? { channel, snapshot: true } : { channel, symbol, ...(i ? { interval: +i } : {}), ...(on ? { snapshot: true } : {}) } }) })
   },
-  route: m => (m.channel === 'ohlc' && m.data?.length ? `ohlc|${m.data[0].symbol}|${m.data[0].interval}` : m.channel === 'ticker' && m.data?.length ? `ticker|${m.data[0].symbol}` : m.channel === 'instrument' ? 'instrument|' : m.method === 'subscribe' && m.success === false ? 'error' : null),
+  route: m => (m.channel === 'ohlc' && m.data?.length ? `ohlc|${m.data[0].symbol}|${m.data[0].interval}` : m.channel === 'ticker' && m.data?.length ? `ticker|${m.data[0].symbol}` : m.channel === 'instrument' ? 'instrument|' : null),
 })
+const krHub = krSocket()
+// Kraken allows one bar interval per pair on a connection, so each interval gets its own.
+const krHubs = new Map<number, Hub>()
+const krBars = (min: number) => { let h = krHubs.get(min); if (!h) krHubs.set(min, (h = krSocket())); return h }
 const krBar = (d: any): Bar => ({ t: Date.parse(d.interval_begin), o: d.open, h: d.high, l: d.low, c: d.close, v: d.volume })
 const once = <T>(sub: (done: (v: T) => void, fail: (e: Error) => void) => Stop, ms = 12000, msg = 'No answer') => new Promise<T>((res, rej) => {
   let stop: Stop = () => {}
@@ -86,17 +90,15 @@ const once = <T>(sub: (done: (v: T) => void, fail: (e: Error) => void) => Stop, 
 let krList: Promise<SymbolInfo[]> | null = null
 const FX = new Set(['EUR', 'GBP', 'AUD', 'USD', 'CHF', 'CAD', 'JPY'])
 export const kraken: Provider = {
-  id: 'KRAKEN', name: 'Kraken', note: 'Crypto and major FX pairs, real time, last 720 bars', intervals: ['1m', '5m', '15m', '30m', '1h', '4h', '1D', '1W'],
-  async history(sym, i, { end }) {
-    if (end) return []
-    const pair = krPair(sym)
-    return once<Bar[]>((ok, bad) => {
-      const a = krHub.on(`ohlc|${pair}|${i.ms / 60000}`, m => { if (m.type === 'snapshot') ok(m.data.map(krBar).sort((x: Bar, y: Bar) => x.t - y.t)) })
-      const b = krHub.on('error', m => { if (String(m.error ?? '').includes(pair) || m.symbol === pair) bad(new FeedError(`Kraken does not list ${pair}.`, 'symbol')) })
-      return () => { a(); b() }
-    }, 12000, 'Cannot reach Kraken, or it does not list this symbol.')
+  // Kraken's own weekly bars start on Thursday, so weeks are built from days to match every other source.
+  id: 'KRAKEN', name: 'Kraken', note: 'Crypto and major FX pairs, real time, last 720 bars', intervals: ['1m', '5m', '15m', '30m', '1h', '4h', '1D'],
+  async history(sym, i, { end, limit }) {
+    const pair = krPair(sym), r = await getJson<any>(['https://api.kraken.com'], `/0/public/OHLC?pair=${encodeURIComponent(pair)}&interval=${i.ms / 60000}`, 'Kraken')
+    if (r.error?.length) throw /Unknown asset pair/.test(r.error[0]) ? new FeedError(`Kraken does not list ${pair}.`, 'symbol') : new FeedError(/limit|Too many/i.test(r.error[0]) ? 'Kraken is limiting requests. Wait a minute and try again.' : `Kraken answered: ${r.error[0]}`, 'limit')
+    const rows = Object.entries(r.result ?? {}).find(([k]) => k !== 'last')?.[1] as any[][] | undefined
+    return (rows ?? []).map(x => ({ t: x[0] * 1000, o: +x[1], h: +x[2], l: +x[3], c: +x[4], v: +x[6] })).filter(b => !end || b.t < end).slice(-limit)
   },
-  stream: (sym, i, cb, st) => krHub.on(`ohlc|${krPair(sym)}|${i.ms / 60000}`, m => { if (m.type === 'update') m.data.forEach((d: any) => cb(krBar(d))) }, st),
+  stream: (sym, i, cb, st) => krBars(i.ms / 60000).on(`ohlc|${krPair(sym)}|${i.ms / 60000}`, m => { if (m.type === 'update') m.data.forEach((d: any) => cb(krBar(d))) }, st),
   quotes(syms, cb) {
     const offs = syms.map(s => krHub.on(`ticker|${krPair(s)}`, m => { const d = m.data[0]; cb({ symbol: `KRAKEN:${s}`, price: d.last, chg: d.change_pct, vol: d.volume * d.last, high: d.high, low: d.low, t: Date.now() }) }))
     return () => offs.forEach(f => f())
