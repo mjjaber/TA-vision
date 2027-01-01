@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { apart, dayOf, holding, mix, past, rate, readDeals, splitsSince, type Asset, type Deal } from '../src/engine/portfolio'
+import { amount, apart, dayOf, holding, mix, past, rate, readDeals, splitsSince, type Asset, type Deal } from '../src/engine/portfolio'
 import { restore } from '../src/state/store'
 import type { Bar, Events } from '../src/engine/types'
 
@@ -16,12 +16,30 @@ describe('a holding', () => {
   })
   it('counts a part of the company that was handed out as received, not as more shares', () => {
     // 125 before, 100 after 20% of it was handed out. The source divided what came before by 1.25163, and then doubled the shares.
-    const r = 1.25163, b = Array.from({ length: 20 }, (_, i) => { const c = 50 + (i >= 10 ? i - 10 : 0); return { t: D0 + i * DAY, o: c, h: c, l: c, c, v: 1 } }), a = { bars: b, ev: { split: [[D0 + 10 * DAY, r], [D0 + 15 * DAY, 2]] as [number, number][], div: [[D0 + 5 * DAY, 0.5]] as [number, number][] } }, x = apart(a)
-    expect(x.ev.split).toEqual([[D0 + 15 * DAY, 2]]); expect(x.bars[9].c).toBeCloseTo(50 * r); expect(x.bars[10].c).toBe(50); expect(x.given![0][1]).toBeCloseTo(50 * (r - 1)); expect(x.ev.div[0][1]).toBeCloseTo(0.5 * r); expect(x.flat).toBe(b); expect(a.ev.split).toHaveLength(2)
+    const r = 1.25163, b = Array.from({ length: 20 }, (_, i) => { const c = 50 + (i >= 10 ? i - 10 : 0); return { t: D0 + i * DAY, o: c, h: c, l: c, c, v: 1 } }), a = { bars: b, ev: { split: [[D0 + 10 * DAY, r], [D0 + 15 * DAY, 2]] as [number, number][], div: [[D0 + 5 * DAY, 0.5]] as [number, number][] } }, x = apart('STOCK:X', a)
+    expect(x.ev.split).toEqual([[D0 + 15 * DAY, 2]]); expect(x.bars[9].c).toBeCloseTo(50 * r); expect(x.bars[10].c).toBe(50); expect(x.given![0].pay[1]).toBeCloseTo(50 * (r - 1)); expect(x.ev.div[0][1]).toBeCloseTo(0.5 * r); expect(x.flat).toBe(b); expect(a.ev.split).toHaveLength(2)
     // Ten shares bought for 125.163 each are twenty today, and the value of both parts is where it was.
-    const h = holding('A', [deal(0, 10, 100 * r)], x, D0 + 19 * DAY); expect(h.qty).toBe(20); expect(h.cost).toBeCloseTo(1000 * r); expect(h.div).toBeCloseTo(20 * (0.5 * r + 50 * (r - 1)))
+    const h = holding('A', [deal(0, 10, 100 * r)], x, D0 + 19 * DAY); expect(h.qty).toBe(20); expect(h.cost).toBeCloseTo(1000); expect(h.div).toBeCloseTo(20 * 0.5 * r); expect(h.got).toBeCloseTo(1000 * (r - 1)); expect(h.real).toBeCloseTo(0)
     const p = past([deal(0, 10, 100 * r)], () => x)!; expect(p.value[9]).toBeCloseTo(1000 * r); expect(p.value[10]).toBeCloseTo(1000); expect(p.index[10]).toBeCloseTo(p.index[9], 9); expect(h.income).toBeLessThan(20)
-    const plain = { bars: b, ev: { split: [[D0 + 10 * DAY, 1.5], [D0 + 11 * DAY, 0.487], [D0 + 12 * DAY, 1.01]] as [number, number][], div: [] } }; expect(apart(plain)).toBe(plain)
+    const plain = { bars: b, ev: { split: [[D0 + 10 * DAY, 1.5], [D0 + 11 * DAY, 0.487], [D0 + 12 * DAY, 1.01]] as [number, number][], div: [] } }; expect(apart('STOCK:X', plain)).toBe(plain)
+  })
+  it('knows events that are more than their number', () => {
+    const on = (day: string, r: number, more: [number, number][] = []) => { const t = Date.parse(day); return { bars: [-3, -2, -1, 0, 1, 2].map(i => ({ ...mk(0, 100), t: t + i * DAY })), ev: { ...none, split: [[t, r], ...more] as [number, number][] } } }, t = Date.parse('2026-06-29')
+    // Two shares became one, and a part of the company was handed out on the same day.
+    const h = apart('STOCK:HON', on('2026-06-29', 0.9535)); expect(h.ev.split).toEqual([[t, 0.5]]); expect(h.bars[2].c).toBeCloseTo(190.7); expect(h.given![0].pay[1]).toBeCloseTo(90.7)
+    const own = holding('H', [{ id: 'a', symbol: 'H', qty: 100, price: 95.35, t: t - 3 * DAY }], h, t + 2 * DAY); expect(own).toMatchObject({ qty: 50, parts: [t] }); expect(own.qty * 100 + own.got).toBeCloseTo(9535); expect(own.cost).toBeCloseTo(5000)
+    // Dividends in new shares of the same company, and a part handed out by a small number.
+    expect(apart('STOCK:TSM', on('2004-06-14', 1.14)).ev.split[0][1]).toBe(1.14); expect(apart('STOCK:ITUB', on('2025-12-29', 1.03)).ev.split[0][1]).toBe(1.03); expect(apart('STOCK:ITUB', on('2021-10-04', 1.213)).ev.split).toEqual([])
+    expect(apart('STOCK:HON', on('2018-10-01', 1.011)).ev.split).toEqual([]); expect(apart('STOCK:KO', on('2018-10-01', 1.011)).ev.split).toHaveLength(1)
+    // A number that the source has changed is no longer the event that is known here.
+    expect(apart('STOCK:HON', on('2026-06-29', 0.5)).ev.split).toEqual([[t, 0.5]])
+    // Upside down in the source: 78.25 was really 68.52, of which 12% was handed out.
+    const v = apart('STOCK:VTR', on('2015-08-18', 0.8757)); expect(v.ev.split).toEqual([]); expect(v.bars[0].c).toBeCloseTo(87.57); expect(v.given![0].pay[1]).toBeCloseTo(87.57 * (1 - 1 / 1.142))
+  })
+  it('names a sale of too much, but not the last piece of a share', () => {
+    const o = (sold: number) => holding('A', [deal(0, 10, 100), deal(1, -sold, 90)], { ev: none }, D0 + 2 * DAY); expect([o(10.02).over, o(10.02).qty, o(10.2).over]).toEqual([false, 0, true])
+    // What was received while nothing was held is not named.
+    const g: [number, number] = [D0 + 5 * DAY, 3], a = { ev: { ...none, div: [g] }, given: [{ pay: g, part: 0.5 }] }; expect(holding('A', [deal(0, 1, 9), deal(3, -1, 9)], a, D0 + 9 * DAY).parts).toEqual([]); expect(holding('A', [deal(0, 1, 9)], a, D0 + 9 * DAY).parts).toEqual([g[0]])
   })
   it('follows share splits', () => {
     // Ten shares at 1,000 before a split of 4 for 1 are forty at 250. Who buys on the day of the split pays the new price.
@@ -58,6 +76,20 @@ describe('the past of a portfolio', () => {
     const a = asset([100, 101, 102]); expect(past([deal(9, 1, 50)], () => a)).toMatchObject({ value: [102], put: [50], index: [2.04], market: null }); expect(past([], () => a)).toBeNull(); expect(past([deal(0, 1, 1)], () => undefined)).toBeNull()
     const b: Asset = { bars: [0, 1, 4, 5].map(i => mk(i, 10 + i)), ev: none }, p = past([deal(2, 1, 11)], () => b)!; expect(p.t).toEqual([4, 5].map(i => D0 + i * DAY)); expect(p.value).toEqual([14, 15])
   })
+  it('takes the same part out of the market, whatever the price of the sale was', () => {
+    const a = asset([100, 120, 150, 180]); for (const price of [120, 110, 140]) expect(past([deal(0, 2, 100), deal(1, -2, price)], () => a, a)!.instead).toBeCloseTo(40)
+    expect(past([deal(0, 2, 100), deal(1, -1, 90)], () => a, a)!.instead).toBeCloseTo(120 + 180 - 200)
+  })
+  it('is not disturbed by a stock without prices yet, or by a dividend right after a day off', () => {
+    const late: Asset = { bars: [10, 11].map(i => mk(i, 20)), ev: none }, a = asset([50, 50, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55]), p = past([deal(0, 10, 20, 'L'), deal(1, 1, 50)], s => (s === 'L' ? late : a))!; expect(p.index.at(-1)).toBeCloseTo(255 / 250); expect(p.index.every(x => x > 0.9)).toBe(true)
+    // Bars on days 0, 1, 4, 5. The large purchase is on day 2, and a dividend of 10 on day 4.
+    const b: Asset = { bars: [[0, 100], [1, 100], [4, 90], [5, 90]].map(([i, c]) => mk(i, c)), ev: { ...none, div: [[D0 + 4 * DAY, 10]] } }; expect(past([deal(0, 1, 100), deal(2, 50, 100)], () => b)!.index.map(x => +x.toFixed(9))).toEqual([1, 1, 1, 1])
+  })
+  it('compares from the first day of a younger fund, and knows the latest day', () => {
+    const a = asset([100, 200, 300, 330]), m: Asset = { bars: [2, 3].map(i => mk(i, 50)), ev: none }, p = past([deal(0, 1, 100)], () => a, m)!; expect(p.market!.slice(2)).toEqual([3, 3]); expect(p.instead).toBeNull(); expect(p.day).toBeCloseTo(30)
+    expect(past([deal(0, 1, 100), deal(3, 1, 320)], () => a)!.day).toBeCloseTo(40); expect(past([deal(9, 5, 330)], () => a)!.day).toBe(0)
+  })
+  it('has no rate for a sale without a purchase', () => { expect(rate([[0, 50], [400 * DAY, 0]], 400 * DAY)).toBeNull(); expect(past([deal(0, -5, 10)], () => asset([10, 11]))).toMatchObject({ bought: 0, sold: 0, rate: null }) })
   it('has a yearly rate for the money', () => {
     const y = 365.25 * DAY; expect(rate([[0, -100], [y * 2, 121]], y * 2)).toBeCloseTo(10, 6); expect(rate([[0, -100], [y, -100], [y * 2, 231]], y * 2)).toBeCloseTo(10, 6); expect(rate([[0, -100], [y, 50]], y)).toBeCloseTo(-50, 6); expect(rate([[0, -100], [y, 0]], y)).toBe(-100)
   })
@@ -77,11 +109,32 @@ describe('a list of purchases', () => {
     for (const x of ['hello world', 'AAPL', '10 20', 'my apple shares 10']) expect([x, readDeals(x).deals]).toEqual([x, []])
   })
   it('may have a heading', () => {
-    const r = readDeals('Trade Date,Action,Symbol,Description,Quantity,Price,Commission\n05/01/2023,Buy,AAPL,"APPLE, INC.",10,"1,150.25",0\n06/01/2023,Sell,AAPL,,4,180,\n,,,,,,\nTotal,,,,,,'); expect(r.deals.map(d => [d.ticker, d.qty, d.price, new Date(d.t!).toISOString().slice(0, 10)])).toEqual([['AAPL', 10, 1150.25, '2023-05-01'], ['AAPL', -4, 180, '2023-06-01']]); expect(r.bad).toHaveLength(2)
+    const r = readDeals('Trade Date,Action,Symbol,Description,Quantity,Price,Commission\n05/01/2023,Buy,AAPL,"APPLE, INC.",10,"1,150.25",0\n06/01/2023,Sell,AAPL,,4,180,\n,,,,,,\nTotal,,,,,,'); expect(r.deals.map(d => [d.ticker, d.qty, d.price, new Date(d.t!).toISOString().slice(0, 10)])).toEqual([['AAPL', 10, 1150.25, '2023-05-01'], ['AAPL', -4, 180, '2023-06-01']]); expect([r.bad, r.aside]).toEqual([[], 1])
     // What this app saves can be read again.
     expect(readDeals('Date,Type,Symbol,Shares,Price\n2023-05-01,Sell,KO,2.5,60').deals).toEqual([{ ticker: 'KO', qty: -2.5, price: 60, t: Date.UTC(2023, 4, 1), raw: '2023-05-01,Sell,KO,2.5,60' }])
   })
-  it('knows days', () => { expect(['2023-02-30', '2/30/2023', 'May', '150', 'May 3', '2023-05-01T10:00:00Z'].map(dayOf)).toEqual([null, null, null, null, null, Date.UTC(2023, 4, 1)]) })
+  const rows = (x: string) => { const r = readDeals(x); return [...r.deals.map(d => `${d.ticker} ${d.qty} ${d.price} ${d.t === null ? '' : new Date(d.t).toISOString().slice(0, 10)}`), ...r.bad.map(() => 'bad'), ...(r.aside ? [`${r.aside} aside`] : [])] }
+  it('understands the files of brokers', () => {
+    // Made-up purchases in the layouts of well-known brokers and sites.
+    expect(rows('"Activity Date","Process Date","Settle Date","Instrument","Description","Trans Code","Quantity","Price","Amount"\n"6/3/2024","6/3/2024","6/4/2024","AAPL","Apple","Sell","10","$194.00","$1,940.00"\n"5/1/2023","5/1/2023","5/3/2023","AAPL","Apple","Buy","10","$169.00","($1,690.00)"\n"5/18/2023","5/18/2023","5/18/2023","AAPL","Cash Div","CDIV","","","$2.40"')).toEqual(['AAPL -10 194 2024-06-03', 'AAPL 10 169 2023-05-01', '1 aside'])
+    expect(rows('"Date","Action","Symbol","Description","Quantity","Price","Fees & Comm","Amount"\n"06/10/2024","Stock Split","NVDA","NVIDIA CORP","90","","",""\n"01/03/2024 as of 01/02/2024","Buy","NVDA","NVIDIA CORP","10","$481.70","","-$4,817.00"\n"02/01/2024","Journaled Shares","NVDA","NVIDIA CORP","5","","",""\n"02/02/2024","Reinvest Dividend","NVDA","NVIDIA CORP","","","","$1.00"\n"02/02/2024","Reinvest Shares","NVDA","NVIDIA CORP","0.01","$100.00","","-$1.00"')).toEqual(['NVDA 10 481.7 2024-01-03', 'NVDA 0.01 100 2024-02-02', 'bad', '2 aside'])
+    expect(rows('Run Date,Action,Symbol,Description,Type,Quantity,Price ($),Amount ($)\n05/01/2023,YOU BOUGHT ISHARES TR RUSSELL 2000 ETF (IWM) (Cash),IWM,ISHARES TR RUSSELL 2000 ETF,Cash,10,175.2,-1752\n05/02/2023,YOU SOLD APPLE INC (AAPL) (Cash),AAPL,APPLE INC,Cash,-4,170,680\n05/03/2023,DIVIDEND RECEIVED COCA-COLA CO (KO) (Cash),KO,COCA-COLA CO,Cash,0,,12')).toEqual(['IWM 10 175.2 2023-05-01', 'AAPL -4 170 2023-05-02', '1 aside'])
+    expect(rows('Symbol,Current Price,Date,Time,Change,Open,High,Low,Volume,Trade Date,Purchase Price,Quantity,Commission,High Limit,Low Limit,Comment\nAAPL,337.33,2026/12/31,16:00 EST,-2.6,339,341,336,1000,20230501,169.59,10,,,,')).toEqual(['AAPL 10 169.59 2023-05-01'])
+    expect(rows('Account,Symbol,Description,Quantity,Last Price,Current Value,Average Cost Basis,Type\nX1,AAPL,APPLE INC,10,$337.33,$3373.30,$168.50,Cash')).toEqual(['AAPL 10 168.5 '])
+    expect(rows('Symbol,Date/Time,Quantity,T. Price,C. Price,Proceeds\nAAPL,"2023-05-01, 09:31:00",-10,168.5,169,1685')).toEqual(['AAPL -10 168.5 2023-05-01'])
+    expect(rows('Date,Type,Side,Symbol,Quantity,Price\n2023-05-01,Market,Buy,KO,5,60\n2023-05-02,Limit,Sell,KO,2,61')).toEqual(['KO 5 60 2023-05-01', 'KO -2 61 2023-05-02'])
+  })
+  it('reads all days and prices of a file in one way', () => {
+    expect(rows('Symbol,Quantity,Price,Date\nAAPL,10,169,13/05/2023\nAAPL,10,169,01/05/2023')).toEqual(['AAPL 10 169 2023-05-13', 'AAPL 10 169 2023-05-01']); expect(rows('Symbol,Quantity,Price,Date\nAAPL,10,169,05/13/2023\nAAPL,10,169,05/01/2023')).toEqual(['AAPL 10 169 2023-05-13', 'AAPL 10 169 2023-05-01'])
+    expect(rows('Date;Type;Symbol;Quantity;Price\n01.05.2023;Buy;AAPL;1.000;150,50\n10.02.2025;Sell;AAPL;4;1.228,00')).toEqual(['AAPL 1000 150.5 2023-05-01', 'AAPL -4 1228 2025-02-10'])
+  })
+  it('names what is not certain, and never replaces it by a guess', () => {
+    const head = 'Date,Symbol,Quantity,Price\n'
+    for (const [x, want] of [[`${head}05/01/2023 09:31,AAPL,10,168.50`, ['AAPL 10 168.5 2023-05-01']], [`${head}5/1/2023 9:31:00 a.m.,AAPL,10,168.50`, ['AAPL 10 168.5 2023-05-01']], [`${head}20230501,AAPL,10,168.50`, ['AAPL 10 168.5 2023-05-01']], [`${head}last week,AAPL,10,168.50`, ['bad']], [`${head}2023-05-01,AAPL,10,about 168`, ['bad']], [`${head}2023-05-01,AAPL,10,--`, ['AAPL 10 null 2023-05-01']], [`${head},AAPL,10,168.50`, ['AAPL 10 168.5 ']], [`${head}2023-05-01,AAPL,1,000,168.50`, ['bad']],
+      ['AAPL, 1,000, 168.50, 2023-05-01', ['AAPL 1000 168.5 2023-05-01']], ['bought 1,000 KO at 60 on 2023-05-01', ['KO 1000 60 2023-05-01']], ['LLY, 1, 1,050.25, 2026-12-30', ['LLY 1 1050.25 2026-12-30']], ['AAPL,1,000,168.50,2023-05-01', ['bad']], ['AAPL,10,150,2023-05-01', ['AAPL 10 150 2023-05-01']], ['AAPL,1,050', ['bad']], ['BRK/B,10,300,2023-05-01', ['BRK/B 10 300 2023-05-01']]] as [string, string[]][]) expect([x, rows(x)]).toEqual([x, want])
+    expect(['1,050', '1,050.25', '150,50', '0,485', '$12.5', '1050,25', '1.050,25', ''].map(amount)).toEqual([1050, 1050.25, 150.5, 0.485, 12.5, 1050.25, NaN, NaN])
+  })
+  it('knows days', () => { expect(['2023-02-30', '2/30/2023', 'May', '150', 'May 3', '20230501', '2023-05-01T10:00:00Z', '5/1/2023 9:31 AM', '1.5.2023, 10:00'].map(dayOf)).toEqual([null, null, null, null, null, null, ...Array(3).fill(Date.UTC(2023, 4, 1))]) })
 })
 it('is kept, and a damaged entry is dropped', () => {
   const d = { id: 'a', symbol: 'SIM:MESA', qty: 2, price: 10, t: D0 }; expect(restore(JSON.stringify({ deals: [d, { ...d, qty: 0 }, { ...d, symbol: 'OLD:X' }, { ...d, price: 'x' }, null, 5] })).deals).toEqual([d]); expect(restore('{}').deals).toEqual([])

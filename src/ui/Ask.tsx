@@ -96,6 +96,9 @@ async function prepare(a: Ask, src: string): Promise<Ready> {
       if (a.view === 'portfolio') return done('Open your portfolio', ['What it is worth, what it earned, and where the risk comes from'], () => S.set({ view: 'portfolio' }))
       return done(a.view === 'market' ? 'Open the Market page' : 'Open the heatmap', [a.view === 'market' ? 'How many stocks rise, which sectors are strong, and the signals of the day' : 'Every company as a tile, coloured by its change'], () => S.set({ view: a.view }))
     case 'own': {
+      // A chart of the wrong company is seen at once. A wrong purchase is not, so a ticker that is not here stays one.
+      const odd = found.find(f => f.guess && /^[A-Z][A-Z.]{0,5}$/.test(f.said))
+      if (odd) return { title: `${odd.said} is not on this site`, lines: [`Only stocks with prices here can be in the portfolio. If you meant ${odd.guess!.replace(/\.$/, '')}, say so by its ticker, ${label(sym)}.`], note: '' }
       if (!a.names.length || sym.split(':')[0] !== SRC) notes.push('A portfolio needs a stock with daily prices.')
       return done(`Add to your portfolio: ${a.qty < 0 ? 'sold' : 'bought'} ${Math.abs(a.qty).toLocaleString('en-US')} ${who(sym)}`, [`${a.price === undefined ? 'At the closing price' : `At ${+a.price.toPrecision(8)} a share`}, ${a.t === undefined ? 'today. Say “on May 3, 2023” for another day' : `on ${new Date(a.t).toLocaleDateString(undefined, { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' })}`}`], sym.split(':')[0] !== SRC ? undefined : () => { S.set({ view: 'portfolio' }); void enter(sym, a.qty, a.price, a.t).then(e => { if (e) S.toast(e, 'error') }) })
     }

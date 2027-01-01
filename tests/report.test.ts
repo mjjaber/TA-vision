@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { iv } from '../src/engine/intervals'
 import { newCell } from '../src/state/store'
 import { CellRuntime } from '../src/state/runtime'
-import { adjusted, converted, even, falling, growth, lately, payer, share, splitText, yieldOf } from '../src/engine/dividends'
+import { adjusted, converted, even, falling, growth, lately, payer, share, splitText, splitWords, yieldOf } from '../src/engine/dividends'
 import { barAt, falls, gain, lasted, LOOK, moments, monthsBack, NEXT, risk, seasons, story, under } from '../src/engine/report'
 import { alike, market } from '../src/engine/study'
 import { cleanLayout, useStore } from '../src/state/store'
@@ -88,7 +88,15 @@ describe('dividends', () => {
     // None for years: it has ended. The years between stay in the row.
     const e = payer([[U(2018, 1, 1), 1], [U(2020, 1, 1), 1]], now)!; expect(e.over).toBe(true); expect(e.years).toEqual([[2018, 1], [2019, 0], [2020, 1], [2021, 0], [2022, 0], [2023, 0], [2024, 0], [2025, 0]]); expect(yieldOf([[U(2018, 1, 1), 1]], 10, now)).toBe(0); expect(payer([], now)).toBeNull()
   })
-  it('have readable amounts', () => { expect([0.27, 0.0004, 1.5, 15].map(share)).toEqual(['0.27', '0.0004', '1.50', '15.00']); expect([4, 1.5, 0.1, 0.333333, 1.05, 1.281].map(splitText)).toEqual(['4 for 1', '3 for 2', '1 for 10', '1 for 3', '21 for 20', '1.281 for 1']) })
+  it('have splits in words that are true', () => {
+    const w = (s: string, d: string, r: number) => splitWords(`STOCK:${s}`, [Date.parse(d), r]); expect([w('AAPL', '2020-08-31', 4), w('GE', '2023-01-04', 1.281), w('TSM', '2006-06-20', 1.03), w('HON', '2026-06-29', 0.9535), w('HON', '2016-10-03', 1.00533), w('DELL', '2018-12-28', 1.806)]).toEqual(['4 for 1', 'a spin-off or similar worth 22% of the price', '3% more shares', '1 for 2 and a spin-off or similar worth 48% of the price', 'a spin-off or similar worth 0.5% of the price', '1.806 for 1'])
+  })
+  it('grow by what was paid in whole years, also if a date moved', () => {
+    // Four a year. Five years ago one of them came so late in the year before that it falls into the twelve months.
+    const d = (y: number, m: number, k: number, a: number): [number, number] => [Date.UTC(y, m, k), a], all = [d(2020, 10, 30, 1), d(2021, 1, 20, 1), d(2021, 4, 20, 1), d(2021, 7, 20, 1), d(2021, 9, 20, 1), ...[2022, 2023, 2024, 2025].flatMap(y => [0, 3, 6, 9].map(m => d(y, m, 25, 1.3))), ...[0, 3, 6, 9].map(m => d(2026, m, 25, 2))]
+    expect(payer(all, Date.UTC(2026, 11, 31))!.grew).toBeCloseTo((2 ** 0.2 - 1) * 100, 0)
+  })
+  it('have readable amounts', () => { expect([0.27, 0.0004, 1.5, 15].map(share)).toEqual(['0.27', '0.0004', '1.50', '15.00']); expect([4, 1.5, 0.1, 0.333333, 1.05, 1.281].map(splitText)).toEqual(['4 for 1', '3 for 2', '1 for 10', '1 for 3', '5% more shares', '28.1% more shares']) })
 })
 
 describe('the report of a stock', () => {

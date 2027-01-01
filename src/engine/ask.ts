@@ -882,6 +882,8 @@ const SAYS = new RegExp(`\\b(?:${WORDS}|sector)\\b`, 'i')
 
 /** "How is the market doing", "strongest sectors": there are pages for these. */
 const PORTFOLIO = /^(?:(?:show|open|see|view|go to|check|analy[sz]e|how(?:'s| is| are| did| much is| risky is)?|what(?:'s| is| are)?)(?: me)? )?(?:the (?:value|performance|risk|returns?|dividends) of )?my (?:portfolio|holdings?|investments?|own stocks|stocks (?=doing|worth))(?: ?(?:doing|do|worth|page|performance|returns?|risk|value|up|down|today|now|right now|overall|so far|this year))*[?.! ]*$|^what do i own[?.! ]*$|^(?:open |show )?portfolio[?.! ]*$/i
+/** Words that are said of many stocks and name none. */
+const COMMON = /^(?:stocks?|shares?|companies|funds?|etfs?|dividends?|growth|value|tech|blue|chips?|small|mid|large|mega|caps?|index|different|other|good|bad|new|old|us|american|foreign|in|of|the|my)$/i
 const OWN = /^(?:please )?(?:(?:i|we)(?:'ve| have)?(?: just| also)? (bought|sold|purchased|own|hold|have|got)|(?:just )?(bought|sold|purchased)|(add)(?=.* to (?:my |the )?(?:portfolio|holdings)[.! ]*$))(?: another)? (\d[\d,]*(?:\.\d+)?) (?:more )?(?:(?:shares?|stocks?|units?) )?(?:of |in )?(.+)$/i
 /** “I bought 10 Apple at 150 on May 3, 2023”. Only the past: “buy” is about a rule or an order. */
 function own(text: string, now = Date.now()): Ask | null {
@@ -898,9 +900,13 @@ function own(text: string, now = Date.now()): Ask | null {
   if (p) price = +p[1].replace(/,/g, '') / (p[2] ? qty : 1)
   const name = s.replace(/ +/g, ' ').trim().replace(/ (?:shares?|stocks?)$/i, '')
   // Anything else in there was not understood, so a name has to look like one.
-  if (!(qty > 0) || !name || !/[a-z]/i.test(name) || name.split(' ').length > 5 || /\b(?:when|if|at|on|for|above|below|percent|and|or|after|before|days?|weeks?|months?|years?|last|reasons?|questions?|problems?)\b|[%\d]{3}/i.test(name)) return null
+  if (!(qty > 0) || !name || !/[a-z]/i.test(name) || name.split(' ').length > 5 || /\b(?:when|if|at(?!&)|(?<!\$)on|for|above|below|percent|and(?! co(?:mpany|\.)?(?: |$))|or|after|before|days?|weeks?|months?|years?|last|reasons?|questions?|problems?)\b|[%\d]{3}/i.test(name)) return null
+  // “5 energy stocks”, “100 shares”: nobody is named.
+  if (name.split(' ').every(w => COMMON.test(w))) return null
+  const all = new Reader(`${name} stocks`, 'screen')
+  if (all.src && !all.said.length) return null
   const sold = /sold/i.test(m[1] ?? m[2] ?? '')
-  return { k: 'own', names: [name], qty: sold ? -qty : qty, ...(price !== undefined ? { price } : {}), ...(t !== undefined ? { t } : {}), unread: [] }
+  return { k: 'own', names: [name.replace(/^\$(?=[A-Z])/, '')], qty: sold ? -qty : qty, ...(price !== undefined ? { price } : {}), ...(t !== undefined ? { t } : {}), unread: [] }
 }
 const MARKET = /^(?:(?:show|open|see|view|give|go to|what(?:'s| is| are)?|how(?:'s| is| are| did| was)?|which(?: are)?)(?: me)?(?: the)? )?(?:(?:stock )?markets? (?:overview|summary|today|doing(?: today)?|breadth|brief(?:ing)?|page|report|health|do today|going|mood)|stock market|(?:strongest|weakest|best|worst|top|leading|lagging|hottest)(?: performing)? sectors?(?: (?:today|this (?:week|month|year)|right now|now|are (?:leading|strongest|weakest)))?|sectors? (?:performance|strength|rotation|rankings?|are (?:strongest|weakest|leading|lagging)|is (?:strongest|weakest|leading|lagging)))[?.! ]*$/i
 const HEAT = /^(?:(?:show|open|see|view|go to)(?: me)?(?: the| a)? )?(?:(?:stock )?(?:market )?heat ?map|(?:market|sector) map)(?: of (?:the )?(?:market|stocks|sectors|s&p ?500))?[?.! ]*$/i
@@ -925,7 +931,7 @@ const NONAME = new RegExp(`\\b(?:${WORDS}|market|sectors?|industry|earnings|when
 const ATIME = /^(?:(?:the|a|an|one|last|past|single|whole|entire|all|\d+) )*(?:days?|weeks?|months?|quarters?|years?|decades?|centur(?:y|ies)|sessions?|stocks?|me|risk|max|time|times|history|record|ever)$/i
 function report(t: string): Ask | null {
   // One name and nothing else: no time, no indicator, no sector.
-  const named = (n?: string) => { if (!n || n.split(' ').length > 5 || !/[a-z]/i.test(n) || NONAME.test(n) || ATIME.test(n)) return false; const r = new Reader(n, ''), s = new Reader(`${n} stocks`, 'screen'), w = new Reader(`stocks with ${n}`, 'screen'); return !r.inds.length && !r.conds.length && !r.interval && !r.period && !s.src && !w.conds.length && ![...s.also, ...w.also].some(a => a.k === 'pattern' || a.k === 'candle') }
+  const named = (n?: string) => { if (!n || n.split(' ').length > 5 || !/[a-z]/i.test(n) || (NONAME.test(/^[A-Z]/.test(n) ? n.replace(/(?<=\w) (?:Companies|Company)$/, '') : n) && !/^(?:LOW|ALL|A)$/.test(n)) || ATIME.test(n)) return false; const r = new Reader(n, ''), s = new Reader(`${n} stocks`, 'screen'), w = new Reader(`stocks with ${n}`, 'screen'); return !r.inds.length && !r.conds.length && !r.interval && !r.period && !(s.src && !s.said.length) && !w.conds.length && ![...s.also, ...w.also].some(a => a.k === 'pattern' || a.k === 'candle') }
   const go = (name: string, part?: Part): Ask => ({ k: 'go', names: [name], view: 'report', ...(part ? { part } : {}), unread: [] })
   const like = LIKE.exec(t), on = TELL.exec(t)
   if (like && named(like[1])) return go(like[1], 'like')
@@ -981,6 +987,8 @@ export function ask(text: string): Ask | null {
   }
   // The full name of a fund, not a question about shares.
   if (/\b(?:fund|trust|etf)(?: (?:etf|class [a-z]|investor|admiral))* shares$/i.test(t)) return null
+  // What something is called is no wish to see it.
+  if (/^(?:what(?:'s| is| are| does| do)|how (?:do|does|to|can)|why|explain|define|meaning of) /i.test(t) && LOOKS.some(([re]) => re.test(` ${t} `))) return null
   const page = report(t) ?? drawn(t)
   if (page) return page
   const tip = ADVICE.exec(t)

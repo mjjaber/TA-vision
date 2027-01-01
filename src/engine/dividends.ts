@@ -65,7 +65,29 @@ export function even(bars: Bar[], div: Events['div']): { bars: Bar[]; div: Event
  * When a company hands a part of itself to its holders, the source divides the older prices by an uneven number such as 1.281,
  * as if it were a split. Nobody has more shares afterwards. The small ones are dividends paid in shares.
  */
-export const spun = (r: number) => r >= 1.02 && !Array.from({ length: 20 }, (_, k) => r * (k + 1)).some(x => Math.abs(x - Math.round(x)) < 2e-3)
+const spun = (r: number) => r >= 1.02 && !Array.from({ length: 20 }, (_, k) => r * (k + 1)).some(x => Math.abs(x - Math.round(x)) < 2e-3)
+/** These pay dividends in new shares of their own, often by uneven numbers. */
+const INSHARES = new Set(['TSM', 'ASX', 'UMC', 'CHT', 'DHI', 'KB'])
+/**
+ * What the number alone does not tell: the day, the number of the source, how many shares one share really became, and by what the
+ * part that was handed out would divide the older prices. Honeywell joined two shares into one and handed out a part on the same day.
+ */
+const KNOWN: Record<string, [string, number, number, number][]> = {
+  HON: [['2016-10-03', 1.00533, 1, 1.00533], ['2018-10-01', 1.011, 1, 1.011], ['2026-06-29', 0.9535, 0.5, 1.907]], HLT: [['2017-01-04', 0.487329, 1 / 3, 1.462]], MSI: [['2011-01-04', 0.247372, 1 / 7, 1.7316]], VOD: [['2014-02-24', 0.981, 6 / 11, 1.7985]],
+  // Handed out a part, by a small number.
+  DIS: [['2007-06-13', 1.01368, 1, 1.01368]], VZ: [['2008-04-01', 1.00465, 1, 1.00465]], BN: [['2012-05-01', 1.12341, 1, 1], ['2016-06-20', 1.016, 1, 1.016]], C: [['1995-10-03', 1.00402, 1, 1.00402]], OXY: [['2016-02-25', 1.0017, 1, 1.0017]], FWONA: [['2023-07-20', 1.018, 1, 1.018]], FWONK: [['2023-07-20', 1.017, 1, 1.017]],
+  // New shares, by an uneven number.
+  ITUB: [['2025-12-29', 1.03, 1.03, 1]], NWG: [['2008-09-10', 1.025, 1.025, 1]], BHP: [['2001-07-13', 2.0651, 2.0651, 1]], DELL: [['2018-12-28', 1.806, 1.806, 1]], LMT: [['1995-03-16', 1.63, 1.63, 1]], FER: [['2014-11-04', 1.024, 1.024, 1]], BAP: [['1996-04-19', 1.175, 1.175, 1]], IRM: [['2014-09-26', 1.082, 1.082, 1]],
+  // Here the source has the number upside down.
+  VTR: [['2015-08-18', 0.8757, 1, 1.142]],
+}
+/** How many shares one became on that day, and by what a part of the company that was handed out divided the price: 1 if there was none. */
+export function parted(symbol: string, [t, r]: [number, number]): [number, number] {
+  const s = symbol.replace(/^STOCK:/, ''), k = KNOWN[s]?.find(x => Date.parse(x[0]) === t && Math.abs(r / x[1] - 1) < 0.01)
+  return k ? [k[2], k[3]] : INSHARES.has(s) || !spun(r) ? [r, 1] : [1, r]
+}
+/** The same in words: “4 for 1”, “5% more shares”, “a spin-off or similar worth 22% of the price”. */
+export function splitWords(symbol: string, x: [number, number]): string { const [s, g] = parted(symbol, x); return [s !== 1 || g === 1 ? splitText(s) : '', g > 1 ? `a spin-off or similar worth ${+((1 - 1 / g) * 100).toFixed(g < 1.02 ? 1 : 0)}% of the price` : ''].filter(Boolean).join(' and ') }
 /**
  * Before a spin-off, prices are divided by an uneven number such as 1.324, and the source sometimes forgets to do the same
  * with the dividends. Those that were not divided are still round amounts.
@@ -100,18 +122,24 @@ export function payer(div: Events['div'], now: number): Payer | null {
   // The dates move by some days from year to year, and for who pays once a year by more. The payment of a year before the last one does not count again.
   const from = Math.max(now - (now - last[0] > 379 * DAY ? 400 : 379) * DAY, last[0] - 345 * DAY), year = div.filter(d => d[0] > from), over = !year.length
   // All of a year up to its last payment. Of twelve, one can slip into the next year.
-  const yearTo = (to: number) => { const z = usual.findLast(d => d[0] <= to)?.[0] ?? -Infinity, a = usual.filter(d => d[0] <= z && d[0] > z - 345 * DAY); return z > to - 90 * DAY - (365 / often) * DAY && a.length >= often * 0.9 ? sum(a) / (often === 12 ? a.length : 1) : NaN }, was = yearTo(last[0] - 5 * 365.25 * DAY + 20 * DAY), is = yearTo(last[0])
+  const yearTo = (to: number): [number, number] => {
+    const z = usual.reduce((a, d) => (Math.abs(d[0] - to) < Math.abs(a - to) ? d[0] : a), -Infinity), within = (days: number) => usual.filter(d => d[0] <= z && d[0] > z - days * DAY)
+    // A date that moved by some weeks must not bring in a payment of the year before. Of twelve, the first would be lost.
+    const a = within(345).length > 9 ? within(345) : within(320)
+    return [z, Math.abs(z - to) < (180 / often + 60) * DAY && a.length >= often * 0.9 ? sum(a) / (often === 12 ? a.length : 1) : NaN]
+  }
+  const [t1, is] = yearTo(last[0]), [t0, was] = yearTo(last[0] - 5 * 365.25 * DAY)
   const years = new Map<number, number>()
   for (const [t, a] of div) { const y = new Date(t).getUTCFullYear(); years.set(y, (years.get(y) ?? 0) + a) }
   // Years without a payment belong in the row too.
   for (let y = new Date(div[0][0]).getUTCFullYear(); y < new Date(now).getUTCFullYear(); y++) if (!years.has(y)) years.set(y, 0)
-  return { often, year: sum(year), extra: sum(div.filter((d, i) => odd[i] && d[0] > from)), last, grew: !over && was > 0 && is > 0 ? ((is / was) ** 0.2 - 1) * 100 : null, years: [...years].sort((a, b) => a[0] - b[0]), over }
+  return { often, year: sum(year), extra: sum(div.filter((d, i) => odd[i] && d[0] > from)), last, grew: !over && was > 0 && is > 0 && t1 > t0 ? ((is / was) ** ((365.25 * DAY) / (t1 - t0)) - 1) * 100 : null, years: [...years].sort((a, b) => a[0] - b[0]), over }
 }
 /** Did it pay until not long ago? Then a missing payment may also be a gap in the source. */
 export const lately = (p: Payer, now: number) => p.over && now - p.last[0] < 3 * 365.25 * DAY
 /** An amount for one share, without needless zeros. */
 export const share = (v: number) => (v >= 1 ? v.toFixed(2) : String(+v.toPrecision(3)))
-/** "2 for 1", "3 for 2", "1 for 10" */
-export function splitText(r: number): string { for (let d = 1; d <= 50; d++) { const n = r * d; if (n > 0.99 && Math.abs(n - Math.round(n)) < 1e-4 * Math.max(1, r)) return `${Math.round(n)} for ${d}` } return `${+r.toPrecision(4)} for 1` }
+/** "2 for 1", "3 for 2", "1 for 10", and "5% more shares" for a dividend in shares */
+export function splitText(r: number): string { if (r > 1 && r < 1.34 && [3, 4, 5].every(d => Math.abs(r * d - Math.round(r * d)) > 2e-3)) return `${+((r - 1) * 100).toFixed(1)}% more shares`; for (let d = 1; d <= 50; d++) { const n = r * d; if (n > 0.99 && Math.abs(n - Math.round(n)) < 1e-4 * Math.max(1, r)) return `${Math.round(n)} for ${d}` } return `${+r.toPrecision(4)} for 1` }
 /** Percent of the price that the usual dividends of the last year were. 0 for a stock that pays none, and undefined if that is not clear. A special payment says nothing about the next year, so it does not count. */
 export function yieldOf(div: Events['div'], price: number, now: number): number | undefined { const p = payer(div, now); return !p || !(price > 0) ? 0 : p.over ? (lately(p, now) ? undefined : 0) : ((p.year - p.extra) / price) * 100 }

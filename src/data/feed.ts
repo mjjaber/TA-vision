@@ -144,6 +144,8 @@ export class Series {
   private pause = 0
   constructor(public symbol: string, public interval: Interval) {}
 
+  /** Time of the newest price, also within a week or month that began long ago. */
+  get newest(): number | undefined { return this.raw.at(-1)?.t ?? this.bars.at(-1)?.t }
   on(f: (kind: 'tick' | 'history' | 'status') => void): Stop { this.subs.add(f); return () => this.subs.delete(f) }
   private emit(k: 'tick' | 'history' | 'status') { this.subs.forEach(f => f(k)) }
   private fail(e: unknown) {

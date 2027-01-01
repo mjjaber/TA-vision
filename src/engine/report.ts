@@ -121,18 +121,18 @@ export function moments(bars: Bar[]): Moments | null {
 
 /* ------------------------------------------------------------ in words */
 
-export interface Facts { name: string; bars: Bar[]; /** with dividends */ value: Arr; market?: { name: string; bars: Bar[]; value: Arr }; pays?: Payer | null; /** are its dividends known? */ paysKnown: boolean; fmt(p: number): string }
+export interface Facts { name: string; bars: Bar[]; /** with dividends */ value: Arr; market?: { name: string; bars: Bar[]; value: Arr }; pays?: Payer | null; /** are its dividends known? */ paysKnown: boolean; /** are the values without dividends for now? */ plain?: boolean; fmt(p: number): string }
 const pc = (x: number, d = 1) => `${x > 0 ? '+' : x < 0 ? '−' : ''}${Math.abs(x).toFixed(d)}%`, month = (t: number) => new Date(t).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'long', year: 'numeric' }), day = (t: number) => new Date(t).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'long', day: 'numeric', year: 'numeric' })
 /** How long something took, in the largest unit that fits. */
 export const lasted = (ms: number) => { const d = Math.round(ms / DAY); return d < 60 ? `${d} ${d === 1 ? 'day' : 'days'}` : d < 700 ? `${Math.round(d / 30.44)} months` : `${(d / 365.25).toFixed(1).replace(/\.0$/, '')} years` }
 /** The stock in a few sentences. Each one comes from a number on the page, and none says what comes next. */
 export function story(f: Facts): string[] {
-  const { bars, value, market, pays, fmt } = f, n = bars.length - 1, c = ta.from(bars, b => b.c), out: string[] = []
+  const { bars, value, market, pays, plain, fmt } = f, n = bars.length - 1, c = ta.from(bars, b => b.c), out: string[] = []
   if (n < 1) return out
   const last = bars[n].t, top = c.reduce((m, x, i) => (x >= c[m] ? i : m), 0), s50 = ta.sma(c, 50)[n], s200 = ta.sma(c, 200)[n], a = c[n] > s50, b = c[n] > s200
   const trend = Number.isNaN(s200) ? '' : a && b ? ' It is above both its 50-day and its 200-day average.' : !a && !b ? ' It is below both its 50-day and its 200-day average.' : ` It is ${a ? 'above' : 'below'} its 50-day average but ${b ? 'above' : 'below'} its 200-day average.`
   out.push(`The price is ${fmt(c[n])} as of ${day(last)}, ${top === n ? 'the highest close ever' : `${pc(Math.abs(c[n] / c[top] - 1) * 100).slice(1)} below the highest close, which was ${fmt(c[top])} on ${day(bars[top].t)}`}.${trend}`)
-  const one = gain(bars, value, monthsBack(last, 12)), ten = gain(bars, value, monthsBack(last, 120), true), m1 = market ? gain(market.bars, market.value, monthsBack(last, 12)) : null, m10 = market ? gain(market.bars, market.value, monthsBack(last, 120), true) : null, div = pays && !pays.over ? ', dividends included' : ''
+  const one = gain(bars, value, monthsBack(last, 12)), ten = gain(bars, value, monthsBack(last, 120), true), m1 = market ? gain(market.bars, market.value, monthsBack(last, 12)) : null, m10 = market ? gain(market.bars, market.value, monthsBack(last, 120), true) : null, div = pays && !pays.over && !plain ? ', dividends included' : ''
   if (one !== null) out.push(`Over the last year it returned ${pc(one)}${div}${m1 !== null ? `, and the ${market!.name} ${pc(m1)}` : ''}.${ten !== null ? ` Over ten years that was ${pc(ten)} a year${m10 !== null ? ` against ${pc(m10)}` : ''}.` : ''}`)
   const r = risk(bars, market?.bars), worst = falls(c).reduce<Fall | null>((w, x) => (!w || x.depth < w.depth ? x : w), null)
   const beta = r.beta === null || r.corr === null ? '' : Math.abs(r.corr) < 0.2 ? 'Over the last year it hardly moved with the market. ' : r.corr < 0 ? `Over the last year it moved against the market, by about ${Math.abs(r.beta).toFixed(1)}% for every 1%. ` : `Over the last year it moved about ${Math.abs(r.beta).toFixed(1)}% for every 1% of the market. `

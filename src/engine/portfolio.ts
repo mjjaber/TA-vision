@@ -1,26 +1,25 @@
 /** What someone owns: every purchase and sale, what became of it, and how risky the mix is. */
-import { falling, growth, payer, spun } from './dividends'
+import { falling, growth, parted, payer } from './dividends'
 import type { Bar, Events } from './types'
 
 const DAY = 864e5
 export interface Deal { id: string; symbol: string; /** shares, negative for a sale */ qty: number; /** paid or received for one share on that day, before any later split */ price: number; /** the day, midnight UTC */ t: number }
-export interface Asset { bars: Bar[]; ev: Events; /** its dividends and splits could not be loaded */ lost?: boolean; /** parts of the company that were handed out: day and value for one share. They are in the dividends too */ given?: [number, number][]; /** the prices as if that had not happened */ flat?: Bar[] }
+export interface Asset { bars: Bar[]; ev: Events; /** its dividends and splits could not be loaded */ lost?: boolean; /** parts of the company that were handed out: day and value for one share, which is in the dividends too, and which part of the price it was */ given?: { pay: [number, number]; part: number }[]; /** the prices as if that had not happened */ flat?: Bar[]; /** the dividends of before, for a share without that part */ usual?: Events['div'] }
 /**
  * After a spin-off nobody has more shares, but something of value was received. So the prices before it are brought back to
  * what they were, and the value on that day counts as paid out. What became of the new shares is not known here.
  */
-export function apart(a: Asset): Asset {
-  const out = a.ev.split.filter(s => spun(s[1]) && s[0] > (a.bars[0]?.t ?? Infinity)).sort((x, y) => y[0] - x[0])
-  if (!out.length) return a
-  const given: [number, number][] = []
+export function apart(symbol: string, a: Asset): Asset {
+  const given: NonNullable<Asset['given']> = [], split: [number, number][] = []
   let { bars } = a, { div } = a.ev
-  for (const s of out) {
-    const i = falling(bars, [s])[0]?.[0], [t, r] = s
+  for (const x of [...a.ev.split].sort((p, q) => q[0] - p[0])) {
+    const [t, r] = x, [s, g] = parted(symbol, x), f = r / s, i = f === 1 && g === 1 ? 0 : falling(bars, [x])[0]?.[0]
+    if (s !== 1) split.unshift([t, i || f === 1 ? s : r])
     if (!i) continue
-    given.unshift([t, bars[i - 1].c * (r - 1)])
-    bars = bars.map((b, k) => (k < i ? { ...b, o: b.o * r, h: b.h * r, l: b.l * r, c: b.c * r } : b)); div = div.map(d => (d[0] < t ? [d[0], d[1] * r] : d))
+    bars = bars.map((b, k) => (k < i ? { ...b, o: b.o * f, h: b.h * f, l: b.l * f, c: b.c * f } : b)); div = div.map(d => (d[0] < t ? [d[0], d[1] * f] : d))
+    if (g > 1) given.unshift({ pay: [t, bars[i - 1].c * (1 - 1 / g)], part: 1 - 1 / g })
   }
-  return { ...a, bars, flat: a.bars, given, ev: { div: [...div, ...given].sort((x, y) => x[0] - y[0]), split: a.ev.split.filter(s => !out.includes(s)) } }
+  return bars === a.bars ? a : { ...a, bars, flat: a.bars, usual: a.ev.div, given, ev: { div: [...div, ...given.map(x => x.pay)].sort((x, y) => x[0] - y[0]), split } }
 }
 
 /** How many shares of today one share of that day has become. */
@@ -30,31 +29,37 @@ const inOrder = (deals: Deal[]) => [...deals].sort((a, b) => a.t - b.t || b.qty 
 export interface Holding {
   symbol: string
   /** shares of today */ qty: number
-  /** money still in them, at the average price */ cost: number
-  /** gain of what was sold */ real: number
+  /** money still in them, at the average price. The price of a part that was handed out has gone with it */ cost: number
+  /** gain of what was sold or handed out */ real: number
   /** dividends received */ div: number
+  /** value of the parts of the company received, on the day itself */ got: number
   /** a year's usual dividends for these shares */ income: number
   /** first purchase */ since: number
   /** more was sold than was there */ over: boolean
+  /** days on which parts of the company were received */ parts: number[]
 }
-export function holding(symbol: string, deals: Deal[], { ev, given = [] }: Pick<Asset, 'ev' | 'given'>, now: number): Holding {
-  const h: Holding = { symbol, qty: 0, cost: 0, real: 0, div: 0, income: 0, since: 0, over: false }
+export function holding(symbol: string, deals: Deal[], { ev, given = [], usual = ev.div }: Pick<Asset, 'ev' | 'given' | 'usual'>, now: number): Holding {
+  const h: Holding = { symbol, qty: 0, cost: 0, real: 0, div: 0, got: 0, income: 0, since: 0, over: false, parts: [] }
   let k = 0
   // Who buys on the day itself does not get the dividend any more, and who sells on that day still does.
-  const pay = (until: number) => { for (; k < ev.div.length && ev.div[k][0] <= until; k++) h.div += h.qty * ev.div[k][1] }
+  const pay = (until: number) => { for (; k < ev.div.length && ev.div[k][0] <= until; k++) {
+    const d = ev.div[k], sum = h.qty * d[1], g = given.find(x => x.pay === d)
+    if (!g) h.div += sum; else if (h.qty) { h.got += sum; h.parts.push(d[0]); h.real += sum - h.cost * g.part; h.cost *= 1 - g.part }
+  } }
   for (const d of inOrder(deals)) {
     pay(d.t)
     const f = splitsSince(ev.split, d.t), q = Math.abs(d.qty) * f, p = d.price / f
     if (d.qty > 0) { if (!h.qty) h.since = d.t; h.qty += q; h.cost += q * p; continue }
     const s = Math.min(q, h.qty)
-    if (q > h.qty * (1 + 1e-9)) h.over = true
+    // A broker pays out the last piece of a share after an uneven split, so a little too much is no mistake.
+    if (q > h.qty * 1.005 + 1e-9) h.over = true
     if (!s) continue
     const part = s / h.qty
     h.real += s * p - h.cost * part; h.cost *= 1 - part; h.qty = part > 1 - 1e-9 ? 0 : h.qty - s
     if (!h.qty) h.cost = 0
   }
   pay(now)
-  const y = payer(ev.div.filter(d => !given.includes(d)), now)
+  const y = payer(usual, now)
   h.income = y && !y.over ? h.qty * (y.year - y.extra) : 0
   return h
 }
@@ -68,6 +73,7 @@ export interface Past {
   /** all purchases, all sales and all dividends */ bought: number; sold: number; paid: number
   /** gain if the same money had gone into the market at the same times, and the same part of it had been sold */ instead: number | null
   /** percent a year on the money, for the time it was in */ rate: number | null
+  /** gain of the latest day, without what was already in the price when something was bought */ day: number
 }
 /** Day by day since the first purchase. Every symbol in `deals` needs its daily bars. */
 export function past(deals: Deal[], of: (symbol: string) => Asset | undefined, market?: Asset | null): Past | null {
@@ -78,32 +84,35 @@ export function past(deals: Deal[], of: (symbol: string) => Asset | undefined, m
   // Bought today, before the first bar of the day is there.
   if (!days.size) days.add(Math.max(...syms.map(s => of(s)!.bars.at(-1)!.t)))
   const t = [...days].sort((a, b) => a - b), n = t.length, end = t[n - 1]
-  const rows = syms.map(s => { const a = of(s)!; let i = a.bars.findIndex(b => b.t >= t[0]); if (i < 0) i = a.bars.length; return { a, i: i - 1, k: 0, qty: 0, deals: list.filter(d => d.symbol === s), j: 0 } })
+  const rows = syms.map(s => { const a = of(s)!; let i = a.bars.findIndex(b => b.t >= t[0]); if (i < 0) i = a.bars.length; return { a, i: i - 1, k: 0, qty: 0, /** of these, bought after the last close */ fresh: 0, deals: list.filter(d => d.symbol === s), j: 0 } })
   for (const r of rows) while (r.k < r.a.ev.div.length && r.a.ev.div[r.k][0] <= r.deals[0].t) r.k++
   const mk = market?.bars.length ? { b: market.bars, v: growth(market.bars, market.ev.div), i: -1, k: 0, units: 0, cash: 0 } : null
   if (mk) { while (mk.k < market!.ev.div.length && market!.ev.div[mk.k][0] <= t[0]) mk.k++ }
-  const o: Past = { t, value: [], put: [], index: [], market: mk ? [] : null, bought: 0, sold: 0, paid: 0, instead: null, rate: null }, flows: [number, number][] = []
+  const o: Past = { t, value: [], put: [], index: [], market: mk ? [] : null, bought: 0, sold: 0, paid: 0, instead: null, rate: null, day: 0 }, flows: [number, number][] = []
   let was = 0, put = 0, ix = 1, known = true
   for (let x = 0; x < n; x++) {
     const d = t[x]
-    let value = 0, buy = 0, sell = 0, paid = 0, held = 0
+    let value = 0, buy = 0, sell = 0, paid = 0, held = 0, late = 0, came = 0, went = 0
     for (const r of rows) {
       const b = r.a.bars, ev = r.a.ev
       while (r.i + 1 < b.length && b[r.i + 1].t <= d) r.i++
       // Dividends of this day belong to those who had the shares before it.
-      const pay = (until: number) => { for (; r.k < ev.div.length && ev.div[r.k][0] <= until; r.k++) paid += r.qty * ev.div[r.k][1] }
-      held += r.qty * (b[r.i]?.c ?? 0)
+      const pay = (until: number) => { for (; r.k < ev.div.length && ev.div[r.k][0] <= until; r.k++) { paid += r.qty * ev.div[r.k][1]; late += r.fresh * ev.div[r.k][1] } }
+      // Before its first day, a share counts as much as on that day.
+      const c = b[Math.max(0, r.i)]?.c ?? 0
+      held += r.qty * c; r.fresh = 0
       for (; r.j < r.deals.length && (r.deals[r.j].t <= d || x === n - 1); r.j++) {
         const q = r.deals[r.j], f = splitsSince(ev.split, q.t), s = Math.abs(q.qty) * f, p = q.price / f
         pay(q.t)
-        if (q.qty > 0) { r.qty += s; buy += s * p } else { const k = Math.min(s, r.qty); r.qty = k > r.qty * (1 - 1e-9) ? 0 : r.qty - k; sell += k * p }
+        if (q.qty > 0) { r.qty += s; r.fresh += s; buy += s * p; came += s * c } else { const k = Math.min(s, r.qty); r.qty = k > r.qty * (1 - 1e-9) ? 0 : r.qty - k; r.fresh = Math.min(r.fresh, r.qty); sell += k * p; went += k * c }
       }
       pay(d)
-      value += r.qty * (b[Math.max(0, r.i)]?.c ?? 0)
+      value += r.qty * c
     }
     // First what was there already, then the difference between the prices of today's deals and the close.
-    if (was > 0) ix *= (held + paid) / was
-    if (held + buy > 0) ix *= (value + sell) / (held + buy)
+    if (was > 0) ix *= (held + paid - late) / was
+    if (held + buy > 0) ix *= (value + sell + late) / (held + buy)
+    o.day = value + sell + paid - buy - was
     if (buy) flows.push([d, -buy]); if (sell + paid) flows.push([d, sell + paid])
     o.bought += buy; o.sold += sell; o.paid += paid; put += buy - sell
     o.value.push(value); o.put.push(put); o.index.push(ix)
@@ -111,13 +120,14 @@ export function past(deals: Deal[], of: (symbol: string) => Asset | undefined, m
       while (mk.i + 1 < mk.b.length && mk.b[mk.i + 1].t <= d) mk.i++
       const c = mk.b[mk.i]?.c, dv = market!.ev.div
       for (; mk.k < dv.length && dv[mk.k][0] <= d; mk.k++) mk.cash += mk.units * dv[mk.k][1]
-      if (c) { mk.units += buy / c; if (sell) { const part = Math.min(1, sell / Math.max(sell, held + buy)); mk.cash += mk.units * part * c; mk.units *= 1 - part } } else if (buy) known = false
+      if (c) { mk.units += buy / c; if (sell) { const part = held + came > 0 ? Math.min(1, went / (held + came)) : 1; mk.cash += mk.units * part * c; mk.units *= 1 - part } } else if (buy) known = false
       o.market!.push(mk.i < 0 ? NaN : mk.v[mk.i])
     }
     was = value
   }
   if (mk && o.market) {
-    const s = o.market.find(v => Number.isFinite(v)); if (!s) o.market = null; else o.market = o.market.map(v => v / s)
+    // A fund that is younger than the first purchase starts where the portfolio was on that day.
+    const k = o.market.findIndex(v => Number.isFinite(v)), s = o.market[k] / (k > 0 ? o.index[k] : 1); if (k < 0) o.market = null; else o.market = o.market.map(v => v / s)
     if (known && mk.i >= 0) o.instead = mk.units * mk.b[mk.i].c + mk.cash - o.bought
   }
   // For less than a year, a rate for a whole year would only be a guess.
@@ -128,7 +138,8 @@ export function past(deals: Deal[], of: (symbol: string) => Asset | undefined, m
 export function rate(flows: [number, number][], end: number): number | null {
   const f = (r: number) => flows.reduce((s, [t, a]) => s + a * (1 + r) ** ((end - t) / (365.25 * DAY)), 0)
   let a = -0.9999, b = 100
-  if (!flows.some(x => x[1] < 0) || !flows.some(x => x[1] > 0) || f(a) * f(b) > 0) return flows.some(x => x[1] > 0) ? null : -100
+  if (!flows.some(x => x[1] < 0)) return null
+  if (!flows.some(x => x[1] > 0) || f(a) * f(b) > 0) return flows.some(x => x[1] > 0) ? null : -100
   for (let k = 0; k < 200; k++) { const m = (a + b) / 2; if (f(a) * f(m) <= 0) b = m; else a = m }
   return a * 100
 }
@@ -163,10 +174,11 @@ export function mix(parts: { symbol: string; value: number; bars: Bar[] }[], mar
 /* ------------------------------------------------------------ reading a list */
 
 const MONTHS = 'jan feb mar apr may jun jul aug sep oct nov dec'.split(' ')
-/** A day as people write it, or null. Of 3/4/2024, the month comes first, as in the US, unless it cannot. */
-export function dayOf(s: string): number | null {
+/** A day as people write it, or null. Of 3/4/2024, the month comes first, as in the US, unless it cannot. A time after it does not matter. */
+export function dayOf(text: string): number | null {
   const at = (y: number, m: number, d: number) => { const t = Date.UTC(y < 100 ? 2000 + y : y, m - 1, d), x = new Date(t); return x.getUTCMonth() === m - 1 && x.getUTCDate() === d && x.getUTCFullYear() > 1900 ? t : null }
-  let m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/.exec(s)
+  const s = text.trim().replace(/(?:[T ]|, ?)\d{1,2}:\d{2}.*$/i, '').replace(/ as of .*$/i, '')
+  let m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)/.exec(s)
   if (m) return at(+m[1], +m[2], +m[3])
   if ((m = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2}|\d{4})$/.exec(s))) return s.includes('.') || +m[1] > 12 ? at(+m[3], +m[2], +m[1]) : at(+m[3], +m[1], +m[2])
   const w = s.toLowerCase().replace(/(\d)(?:st|nd|rd|th)\b/, '$1').replace(/[,.]/g, ' ').trim()
@@ -174,29 +186,77 @@ export function dayOf(s: string): number | null {
   if ((m = /^(\d{1,2})[ -]([a-z]{3})[a-z]*(?:-(?=\d\d$)|[ -](?=\d{4}$))(\d{2,4})$/.exec(w)) && MONTHS.includes(m[2])) return at(+m[3], MONTHS.indexOf(m[2]) + 1, +m[1])
   return null
 }
+/** A price as typed: “1,050.25” with commas between thousands, or “150,50” as in much of Europe. */
+export const amount = (s: string): number => { const x = s.trim().replace(/^[$€£] ?/, ''); return !x ? NaN : +(/^[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?$/.test(x) ? x.replace(/,/g, '') : x.replace(',', '.')) }
+
+/** What a column of a broker file holds, and how well its name fits. A price of today or the day of payment is not what was paid. */
+function column(name: string): [string, number] {
+  const c = name.trim().replace(/\s+/g, ' ')
+  if (/^(?:symbol|ticker|ticker symbol|stock symbol|stock|instrument)$/i.test(c)) return ['s', /symbol|ticker/i.test(c) ? 2 : 1]
+  if (/^(?:shares|quantity|qty\.?|units|(?:amount|number|no\.?) of shares|number|share quantity|quantity of shares|filled(?: (?:qty|quantity))?)$/i.test(c)) return ['q', 1]
+  if (/price|cost (?:per|\/|basis)|average|\bavg\b|unit cost|^paid$/i.test(c) && !/current|\blast\b|market|clos|chang|limit|\bstop\b|\bhigh\b|\blow\b|\btotal\b|value/i.test(c) && !/^cost basis(?! ?(?:per|\/))/i.test(c)) return ['p', /purchase|trade|t\. ?price|average|\bavg\b|unit|cost|paid|fill|exec/i.test(c) ? 2 : 1]
+  if (/date|^day$|^time$|^(?:trade|activity|transaction) (?:day|time)$/i.test(c) && !/settle|expir|process|quote|update|price/i.test(c)) return ['t', (/date|day/i.test(c) ? 2 : 1) + (/trade|purchase|acquired|bought|activity|transaction|open|exec|run/i.test(c) ? 2 : 0)]
+  if (/^(?:side|action|trans(?:action)? code|buy ?\/ ?sell|b ?\/ ?s|direction|operation|order side|transaction type|activity(?: type)?)$/i.test(c)) return ['a', 2]
+  return /^(?:type|transaction)$/i.test(c) ? ['a', 1] : ['', 0]
+}
+const KIND = /\b(?:(buy|bought|purchased?|reinvest\w*)|sell|sold|sale)\b|^(?:(b|bot)|s|sld)$/i
+/** Rows that are no purchase and no sale. Dividends and splits are known here anyway. */
+const ASIDE = /split|dividend|\bdiv\b|interest|\bfees?\b|\btax|withh|in lieu|deposit|withdraw|\bwire\b|\bach\b|^(?:spl|slip|cdiv|int|cash)$/i, MOVED = /spin|merge|transfer|journal|exchange|acat/i
+
 export interface Line { ticker: string; qty: number; price: number | null; t: number | null; /** the line itself */ raw: string }
 /**
  * Lines such as “AAPL, 10, 150.25, 2023-05-01” or “sold 5 MSFT at 410 on 2024-03-01”, also with a heading as in files of a
- * broker. The first number is the count of shares, the second one the price of a share.
+ * broker. The first number is the count of shares, the second one the price of a share. What is not certain is named in `bad`,
+ * and never replaced by a guess. `aside` counts the rows about dividends, splits and cash, which are not needed.
  */
-export function readDeals(text: string): { deals: Line[]; bad: string[]; heading?: string } {
-  const deals: Line[] = [], bad: string[] = []
-  let order: string[] | null = null, heading: string | undefined
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim().replace(/\b([a-z]{3,9} \d{1,2}(?:st|nd|rd|th)?), ?(\d{4})\b/gi, '$1 $2')
-    if (!line) continue
-    const sep = line.includes('\t') ? '\t' : line.includes(';') ? ';' : line.includes(',') ? ',' : '', cells = sep ? [...line.matchAll(sep === ',' ? /"([^"]*)"|([^,]+)|(?<=,)(?=,|$)|^(?=,)/g : sep === ';' ? /"([^"]*)"|([^;]+)|(?<=;)(?=;|$)|^(?=;)/g : /"([^"]*)"|([^\t]+)|(?<=\t)(?=\t|$)|^(?=\t)/g)].map(m => (m[1] ?? m[2] ?? '').trim()) : line.split(/\s+/)
-    const head = cells.map(c => (/^(symbol|ticker|stock|instrument)$/i.test(c) ? 's' : /^(shares|quantity|qty|units|amount of shares|number)$/i.test(c) ? 'q' : /price|cost (?:per|\/)|^paid$/i.test(c) ? 'p' : /date|^day$|^time$/i.test(c) ? 't' : /^(side|type|action|transaction)/i.test(c) ? 'a' : ''))
-    if (head.includes('s') && head.includes('q')) { order = head; heading = line; continue }
-    const num = (s: string) => { const x = s.replace(/ ?(?:shares?|usd|each)$/i, '').replace(/[$€£\s]/g, '').replace(/,(?=\d{3}(?:\D|$))/g, ''); return /^[-+]?\d*\.?\d+$/.test(x) ? +x : null }
-    let ticker = '', qty: number | null = null, price: number | null = null, t: number | null = null, sold = false
-    if (order) { const g = (k: string) => cells[order!.indexOf(k)] ?? ''; ticker = g('s'); qty = num(g('q')); price = num(g('p')); t = dayOf(g('t')); sold = /sell|sold/i.test(g('a')) || /^s$/i.test(g('a')) }
-    else for (let i = 0; i < cells.length; i++) {
-      const c = cells[i], three = cells.slice(i, i + 3).join(' '), d = dayOf(c) ?? (sep ? null : dayOf(three)), v = num(c)
-      if (d !== null) { t ??= d; if (dayOf(c) === null) i += 2 } else if (v !== null) { if (qty === null) qty = v; else price ??= v } else if (/^(?:sell|sold|sale)$/i.test(c)) sold = true; else if (!/^(?:[Bb]uy|BUY|[Bb]ought|BOUGHT|shares?|of|at|on|for|@|each|USD)$/.test(c)) { if (!ticker && /^\^?[a-z][a-z0-9.^-]{0,11}$/i.test(c)) ticker = c; else { ticker = ''; break } }
+export function readDeals(text: string): { deals: Line[]; bad: string[]; aside: number; heading?: string } {
+  const deals: Line[] = [], bad: string[] = [], lines = text.split(/\r?\n/)
+  let order: string[] | null = null, heading: string | undefined, told = false, aside = 0
+  // One file writes all its days and prices in one way, so one that is certain tells how to read the others.
+  const swap = /(?:^|[\s,;"])(?:1[3-9]|2\d|3[01])([/-])(?:0?[1-9]|1[0-2])\1(?:\d{4}|\d{2})(?!\d)/m.test(text), euro = /[;\t]/.test(text) && /(?:^|[;\t])\s*"?[-+]?(?:\d{1,3}(?:\.\d{3})+|\d+),\d{1,2}\s*[€$£]?"?\s*(?:[;\t]|$)/m.test(text)
+  const day = (s: string) => dayOf(swap ? s.trim().replace(/^(\d{1,2})([/-])(\d{1,2})(?=\2\d)/, '$3$2$1') : s)
+  const num = (s: string) => { let x = s.replace(/ ?(?:shares?|usd|each)$/i, '').replace(/[$€£\s]/g, ''); x = euro ? x.replace(/\.(?=\d{3}(?:\D|$))/g, '').replace(',', '.') : x.replace(/,(?=\d{3}(?:\D|$))/g, ''); return /^[-+]?(?!0\d)\d*\.?\d+$/.test(x) ? +x : null }
+  const split = (line: string, sep: string) => (sep ? [...line.matchAll(sep === ',' ? /"([^"]*)"|([^,]+)|(?<=,)(?=,|$)|^(?=,)/g : sep === ';' ? /"([^"]*)"|([^;]+)|(?<=;)(?=;|$)|^(?=;)/g : /"([^"]*)"|([^\t]+)|(?<=\t)(?=\t|$)|^(?=\t)/g)].map(m => (m[1] ?? m[2] ?? '').trim()) : line.split(/\s+/))
+  const parts = (raw: string): [string, string, string[]] => {
+    let line = raw.trim().replace(/\b([a-z]{3,9} \d{1,2}(?:st|nd|rd|th)?), ?(\d{4})\b/gi, '$1 $2')
+    // “AAPL, 1,000, 168.50”: a comma without a space after it is part of the number, if the others have one.
+    if (!order && !/[\t;"]/.test(line)) { const one = line.replace(/(?<=\b\d{1,3}|,\d{3}),(?=\d{3}(?!\d))/g, ''); if (one !== line && !/,(?! |$)/.test(one)) line = one }
+    const sep = line.includes('\t') ? '\t' : line.includes(';') ? ';' : line.includes(',') ? ',' : ''
+    return [line, sep, split(line, sep)]
+  }
+  for (const [at, raw] of lines.entries()) {
+    const [line, sep, cells] = parts(raw), no = () => bad.push(line.slice(0, 120))
+    if (!cells.some(Boolean)) continue
+    const cols = cells.map(column), best = (k: string) => cols.reduce((b, c, i) => (c[0] === k && (b < 0 || c[1] > cols[b][1]) ? i : b), -1)
+    if (best('s') >= 0 && best('q') >= 0) {
+      const head = cells.map((_, i) => (best(cols[i][0]) === i ? cols[i][0] : '')), a = best('a')
+      order = head; heading = line
+      // A column “Type” can also hold “Stock” or “Cash”. It tells purchases from sales only if it does so somewhere.
+      told = a >= 0 && lines.slice(at + 1).some(l => KIND.test(parts(l)[2][a] ?? ''))
+      continue
     }
-    if (!ticker || !qty || (price !== null && price < 0)) { bad.push(line.slice(0, 120)); continue }
+    let ticker = '', qty: number | null = null, price: number | null = null, t: number | null = null, sold = false
+    if (order) {
+      const g = (k: string) => { const c = cells[order!.indexOf(k)] ?? ''; return /^(?:-+|—|n\/?a)$/i.test(c) ? '' : c }, kind = g('a'), k = KIND.exec(kind), p = g('p'), d = g('t')
+      // Cash has no ticker, and the payment of a dividend that is reinvested has a row of its own.
+      if ((!g('s') && !g('q')) || (!g('q') && /reinvest/i.test(kind))) { aside++; continue }
+      if (!k && ASIDE.test(kind) && (told || !/^cash$/i.test(kind))) { aside++; continue }
+      if (!k && kind && (told || MOVED.test(kind))) { no(); continue }
+      ticker = g('s'); qty = num(g('q')); price = num(p); t = day(d.replace(/^((?:19|20)\d\d)(\d\d)(\d\d)$/, '$1-$2-$3'))
+      // What is there but cannot be read must not turn into the close of the day, or into today.
+      if ((p && price === null) || (d && t === null) || cells.slice(order.length).some(Boolean)) { no(); continue }
+      if (k && qty !== null) { sold = !(k[1] || k[2]); qty = Math.abs(qty) }
+    } else {
+      let n = 0
+      for (let i = 0; i < cells.length; i++) {
+        const c = cells[i], three = cells.slice(i, i + 3).join(' '), d = day(c) ?? (sep ? null : day(three)), v = num(c)
+        if (d !== null) { t ??= d; if (day(c) === null) i += 2 } else if (v !== null) { n++; if (qty === null) qty = v; else price ??= v } else if (/^(?:sell|sold|sale)$/i.test(c)) sold = true; else if (!/^(?:[Bb]uy|BUY|[Bb]ought|BOUGHT|shares?|of|at|on|for|@|each|USD|)$/.test(c)) { if (!ticker && /^\^?[a-z][a-z0-9.^/-]{0,11}$/i.test(c)) ticker = c; else { ticker = ''; break } }
+      }
+      // “AAPL,1,000,168.50” can mean one share or a thousand.
+      if (n > 2 && /\d,\d{3}(?!\d)/.test(line)) ticker = ''
+    }
+    if (!ticker || !qty || (price !== null && price < 0)) { no(); continue }
     deals.push({ ticker: ticker.toUpperCase(), qty: sold ? -Math.abs(qty) : qty, price, t, raw: raw.trim() })
   }
-  return { deals, bad, ...(heading ? { heading } : {}) }
+  return { deals, bad, aside, ...(heading ? { heading } : {}) }
 }

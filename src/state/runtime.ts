@@ -1,7 +1,7 @@
 /** Everything live behind one chart: its data, derived bars, indicator results and overlays. */
 import { decimals, type Chart, type IndView } from '../chart/Chart'
 import { eventsOf, fetchBars, getSeries, over, providerOf, release, type Series } from '../data/feed'
-import { falling, share, splitText, spun } from '../engine/dividends'
+import { falling, parted, share, splitWords } from '../engine/dividends'
 import { C, defaults, indicatorById, makeCtx, projectHTF } from '../engine/indicators'
 import { baseInterval, bucketEnd, iv, type Interval } from '../engine/intervals'
 import { footprint, niceStep } from '../engine/profile'
@@ -105,10 +105,10 @@ export class CellRuntime {
       this.paid.set(symbol, e)
       if (this.cell.adj) this.history(); else this.push()
       this.emit()
-    }, () => { this.missing.add(symbol); this.emit(); setTimeout(() => { this.asked.delete(symbol); if (!this.dead && this.shown.includes(symbol)) this.learn(symbol, misses + 1) }, Math.min(6e5, 1e4 * 2 ** misses)) })
+    }, () => { if (!this.paid.has(symbol)) this.missing.add(symbol); this.emit(); setTimeout(() => { this.asked.delete(symbol); if (!this.dead && this.shown.includes(symbol)) this.learn(symbol, misses + 1) }, Math.min(6e5, 1e4 * 2 ** misses)) })
   }
   /** New prices can come with a new dividend or split. */
-  private relearn() { this.learnt = dayOf(this.series?.bars.at(-1)?.t); for (const s of new Set(this.shown)) this.learn(s) }
+  private relearn() { this.learnt = dayOf(this.series?.newest); for (const s of new Set(this.shown)) this.learn(s) }
   /** What was paid and split. Replay knows nothing of what comes after its own time. */
   private known(symbol: string): Events | undefined {
     const e = this.paid.get(symbol), { on, now } = this.env.replay
@@ -129,7 +129,7 @@ export class CellRuntime {
     const e = this.known(this.cell.symbol), b = this.raw
     if (!e || !this.env.settings.events || this.bars.length !== b.length || TIMELESS.has(this.cell.type)) return []
     const plain = this.source()
-    return [...falling(b, e.div, this.iv).map(([i, a]) => ({ i, k: 'D' as const, text: `Dividend ${share(a)}${i && plain[i - 1]?.c > 0 ? `, ${((a / plain[i - 1].c) * 100).toFixed(2)}%` : ''}` })), ...falling(b, e.split, this.iv).map(([i, r]) => ({ i, k: 'S' as const, text: spun(r) ? `Spin-off. Older prices are divided by ${+r.toPrecision(4)}` : `Split ${splitText(r)}` }))].sort((x, y) => x.i - y.i)
+    return [...falling(b, e.div, this.iv).map(([i, a]) => ({ i, k: 'D' as const, text: `Dividend ${share(a)}${i && plain[i - 1]?.c > 0 ? `, ${((a / plain[i - 1].c) * 100).toFixed(2)}%` : ''}` })), ...e.split.flatMap(x => falling(b, [x], this.iv).map(([i]) => { const w = splitWords(this.cell.symbol, x), [s, g] = parted(this.cell.symbol, x); return { i, k: 'S' as const, text: g > 1 ? w[0].toUpperCase() + w.slice(1) : s > 1 && s < 1.34 && w.includes('%') ? `Dividend in shares, ${w}` : `Split ${w}` } }))].sort((x, y) => x.i - y.i)
   }
 
   private open() {
@@ -141,8 +141,8 @@ export class CellRuntime {
     if (this.series) release(this.series)
     const s = (this.series = getSeries(this.cell.symbol, this.cell.interval))
     this.off = s.on(k => {
-      if (k === 'tick') { if (!this.env.replay.on) this.tick(); if (dayOf(s.bars.at(-1)?.t) !== this.learnt) this.relearn() }
-      else if (k === 'history') { this.history(); this.relearn() }
+      if (k === 'tick') { if (!this.env.replay.on) this.tick(); if (dayOf(s.newest) !== this.learnt) this.relearn() }
+      else if (k === 'history') { this.history(false, true); this.relearn() }
       else { if (this.chart) this.chart.live = s.live && !this.env.replay.on; this.emit() }
     })
     this.raw = []; this.bars = []; this.results.clear(); this.boxKey = ''; this.trades = null

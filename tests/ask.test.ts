@@ -324,4 +324,13 @@ describe('requests in words', () => {
     // What has no number of its own is named as not understood.
     expect(c('stocks far above vwap')[2]).toEqual(['far']); expect(c('stocks with RSI well below 30')[2]).toEqual(['well'])
   })
+  it('knows companies with a word such as energy in their names', () => {
+    for (const [t, n] of [['report on Duke Energy', 'Duke Energy'], ['does CVS Health pay a dividend', 'CVS Health'], ['stocks like Micron Technology', 'Micron Technology'], ['report on LOW', 'LOW'], ["seasonality of Lowe's Companies", "Lowe's Companies"]]) expect([t, ask(t)]).toMatchObject([t, { k: 'go', view: 'report', names: [n] }])
+    for (const t of ['report on energy', 'report on technology', 'stocks like banks', 'report on energy companies', 'report on a', 'does energy pay a dividend']) expect([t, (ask(t) as { names?: string[] } | null)?.names ?? []]).toEqual([t, []])
+    for (const [t, n] of [['bought 10 AT&T at 20', 'AT&T'], ['bought 10 Eli Lilly and Company at 500', 'Eli Lilly and Company'], ['bought 10 Dominion Energy at 50', 'Dominion Energy'], ['I own 20 Target at 100', 'Target']]) expect([t, ask(t)]).toMatchObject([t, { k: 'own', names: [n] }])
+  })
+  it('takes no ordinary sentence for a purchase, and no question for a wish', () => {
+    for (const t of ['I own 5 energy stocks', 'I have 5 stocks in tech', 'I have 100 shares', 'I own 5 dividend stocks', 'bought 10 Apple and Microsoft']) expect([t, ask(t)?.k === 'own']).toEqual([t, false])
+    expect(['what is a renko chart', 'how does a kagi chart work', 'explain heikin ashi candles'].map(ask)).toEqual([null, null, null]); expect(ask('renko chart of KO')).toMatchObject({ k: 'chart', look: { type: 'renko' } })
+  })
 })

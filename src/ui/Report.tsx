@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { allDays, eventsOf, FeedError, isFormula, label, providerOf } from '../data/feed'
 import { idOf } from '../data/market'
-import { even, growth, lately, payer, share, splitText, spun } from '../engine/dividends'
+import { even, growth, lately, payer, share, parted, splitWords } from '../engine/dividends'
 import * as R from '../engine/report'
 import { range, ruleById, usual } from '../engine/study'
 import * as ta from '../engine/ta'
@@ -168,7 +168,7 @@ function Falls({ d, symbol }: { d: Data; symbol: string }) {
     for (let i = 0; i < b.length; i += e) { let m = i; for (let j = i; j < Math.min(b.length, i + e); j++) if (u[j] < u[m]) m = j; at.push(m) }
     if (at[at.length - 1] !== b.length - 1) at.push(b.length - 1)
     return { top: [...f].sort((p, q) => p.depth - q.depth).slice(0, 6), t: at.map(i => b[i].t), u: at.map(i => u[i]), deep: f.filter(q => q.depth <= -20), now: u[u.length - 1], high: u.filter(v => v > -5).length / u.length }
-  }, [d]), back = x.deep.map(f => (f.back === null ? Infinity : b[f.back].t - b[f.from].t)).sort((p, q) => p - q), half = back[back.length >> 1]
+  }, [d]), back = x.deep.map(f => (f.back === null ? Infinity : b[f.back].t - b[f.from].t)).sort((p, q) => p - q), half = back[(back.length - 1) >> 1]
   return <section className="card" id="rep-falls"><h3>Falls</h3>
     <Plot title="Below the highest close so far" lines={[{ name: 'Below the top', v: x.u, color: 'var(--down)' }]} x={i => date(x.t[i])} y={v => `${Math.round(v)}%`.replace('-', '−')} tick={times(x.t)} area H={150} />
     <p className="note">{x.deep.length ? `It fell by a fifth or more ${x.deep.length === 1 ? 'once' : `${x.deep.length} times`} since ${new Date(b[0].t).getUTCFullYear()}.${back.length > 1 && Number.isFinite(half) ? ` In half of these cases it was back at the old height within ${R.lasted(half)}.` : ''} ` : `It never fell by a fifth since ${new Date(b[0].t).getUTCFullYear()}. `}On {Math.round(x.high * 100)}% of all days it was within 5% of its highest close.</p>
@@ -205,7 +205,7 @@ function Dividends({ d }: { d: Data }) {
 export function ReportPage() {
   const symbol = useStore(s => activeCell(s).symbol), sim = symbol.startsWith('SIM:'), { d, err, retry } = useReport(symbol), { d: st } = useStudy(!isFormula(symbol), sim), name = useName(symbol) || label(symbol), age = useAge(symbol), S = useStore.getState(), y = yard(symbol), other = y?.name ?? 'market'
   const mark = st && st.sim === sim ? st.marks.get(symbol) : undefined, q = st && st.sim === sim ? st.q.get(symbol) : undefined
-  const words = useMemo(() => (d ? R.story({ name, bars: d.me.bars, value: d.me.v, market: d.market ? { name: other, bars: d.market.bars, value: d.market.v } : undefined, pays: payer(d.me.ev.div, Date.now()), paysKnown: d.known && (q?.sector !== undefined || d.me.ev.div.length > 0), fmt: near }) : []), [d, name, q])
+  const words = useMemo(() => (d ? R.story({ name, bars: d.me.bars, value: d.me.v, market: d.market ? { name: other, bars: d.market.bars, value: d.market.v } : undefined, pays: payer(d.me.ev.div, Date.now()), plain: !!d.plain, paysKnown: d.known && (q?.sector !== undefined || d.me.ev.div.length > 0), fmt: near }) : []), [d, name, q])
   const k = useMemo(() => { if (!d) return null; const b = d.me.bars, c = ta.from(b, x => x.c), u = usual(c)[c.length - 1]; return { r: R.risk(b, d.market?.bars), u, to: u > 0 ? range(c[c.length - 1], u, 20, true) : null, b } }, [d])
   const study = !!mark
   const [, hear] = useReducer((x: number) => x + 1, 0)
@@ -242,7 +242,7 @@ export function ReportPage() {
       </div>
       <Months d={d} />
       <div className="cols"><Falls d={d} symbol={symbol} /><Similar d={d} symbol={symbol} /></div>
-      <p className="note end">Everything here is worked out from past daily prices. It is not financial advice.{d.me.ev.split.length ? ` Older prices already count the share splits${d.me.ev.split.slice(-3).some(x => spun(x[1])) ? ' and spin-offs' : ''}: ${d.me.ev.split.slice(-3).map(([t, r]) => `${spun(r) ? `a spin-off worth ${((1 - 1 / r) * 100).toFixed(0)}% of the price` : splitText(r)} on ${date(t)}`).join(', ')}.` : ''}</p>
+      <p className="note end">Everything here is worked out from past daily prices. It is not financial advice.{d.me.ev.split.length ? ` Older prices already count the share splits${d.me.ev.split.slice(-3).some(x => parted(symbol, x)[1] > 1) ? ' and spin-offs' : ''}: ${d.me.ev.split.slice(-3).map(x => `${splitWords(symbol, x)} on ${date(x[0])}`).join(', ')}.` : ''}</p>
     </div>
     : err ? <Empty title="No report">{err.message} {err.kind === 'setup' ? <button type="button" className="btn small" onClick={() => S.set({ modal: { k: 'search', for: 'symbol' } })}>Choose a stock</button> : <button type="button" className="btn small" onClick={retry}>Try again</button>}{!DEMO && err.kind !== 'setup' && <button type="button" className="btn small" onClick={() => S.set({ modal: { k: 'search', for: 'symbol' } })}>Choose another stock</button>}</Empty>
     : <div className="state"><span className="spin" />Loading all daily prices of {label(symbol)}</div>}
