@@ -39,7 +39,7 @@ export interface Script { id: string; name: string; source: string }
 export interface Settings { theme: 'dark' | 'light'; up: string; down: string; tz: string; grid: boolean; countdown: boolean; watermark: boolean; magnet: boolean; stayInTool: boolean; proxy: string; tdKey: string; hideDrawings: boolean }
 export type Panel = 'watch' | 'analysis' | 'alerts' | 'trade' | 'objects'
 export type Dock = 'tester' | 'script' | 'data'
-export type View = 'charts' | 'screener' | 'heatmap'
+export type View = 'charts' | 'market' | 'screener' | 'heatmap'
 export interface Tester { mode: 'preset' | 'rules' | 'script'; strategy: string; params: Record<string, Params>; rules: RuleSet; scriptId: string; settings: BacktestSettings; show: boolean }
 
 export interface Persisted {
@@ -187,7 +187,7 @@ export function restore(raw: string | null): Persisted {
     scripts: Array.isArray(s.scripts) ? s.scripts.filter((e: any) => obj(e) && typeof e.id === 'string' && typeof e.source === 'string').slice(0, 200).map((e: any) => ({ id: e.id.slice(0, 40), name: clean.text(e.name, 120, 'Script'), source: e.source.slice(0, 200000) })) : base.scripts,
     templates: clean.list(s.templates).filter(obj).slice(0, 200).map(t => ({ name: clean.text(t.name, 60, 'Template'), inds: clean.indicators(t.inds, uid) })), favInds: Array.isArray(s.favInds) ? strings(s.favInds, 300) : base.favInds,
     favIvs: Array.isArray(s.favIvs) ? [...new Set(strings(s.favIvs, 40).map(k => clean.interval(k, '')).filter(Boolean))] : base.favIvs, panel: s.panel === null ? null : oneOf(s.panel, ['watch', 'analysis', 'alerts', 'trade', 'objects'] as const, base.panel as 'watch'), dock: oneOf(s.dock, ['tester', 'script', 'data', null] as const, null), dockH: clean.num(s.dockH, 120, 2000, base.dockH),
-    view: oneOf(s.view, ['charts', 'screener', 'heatmap'] as const, 'charts'), account: cleanAccount(s.account, base.account), tester: cleanTester(s.tester, base.tester), recent: clean.symbols(s.recent, 12), toolFav: Object.fromEntries(Object.entries(obj(s.toolFav) ? s.toolFav : {}).filter(([, v]) => typeof v === 'string').slice(0, 40)) as Record<string, string>,
+    view: oneOf(s.view, ['charts', 'market', 'screener', 'heatmap'] as const, 'charts'), account: cleanAccount(s.account, base.account), tester: cleanTester(s.tester, base.tester), recent: clean.symbols(s.recent, 12), toolFav: Object.fromEntries(Object.entries(obj(s.toolFav) ? s.toolFav : {}).filter(([, v]) => typeof v === 'string').slice(0, 40)) as Record<string, string>,
   }
   if (!m.layouts.some(l => l.id === m.cur)) m.cur = m.layouts[0].id
   m.active = Math.min(m.active, m.layouts.find(l => l.id === m.cur)!.cells.length - 1)

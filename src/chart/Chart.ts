@@ -186,12 +186,17 @@ export class Chart {
     // Footprints need wide bars to be readable.
     const fp = this.type === 'footprint'
     this.bw = fp ? clamp(this.bw, 72, 160) : clamp(this.bw, 3, 24)
-    this.right = fp ? this.bars.length + 0.5 : this.bars.length - 1 + Math.max(4, Math.min(12, this.plotW / this.bw / 9))
+    this.right = fp ? this.bars.length + 0.5 : this.bars.length - 1 + Math.max(4, Math.min(12, this.plotW / this.bw / 9), this.room(this.inds))
     for (const p of this.panes) p.auto = true
     this.ev.scaleAuto?.(true)
     this.draw(2)
   }
+  /** Bars of free space that an area ahead of the last bar needs, at most two fifths of the chart. */
+  private room(v: IndView[]) { let k = 0; for (const q of v) for (const c of q.out.cones ?? []) k = Math.max(k, c.i + c.layers[0].lo.length - (this.bars.length - 1) + 1.5); return Math.min(k, (this.plotW / this.bw) * 0.4) }
   setInds(v: IndView[], weights: Record<string, number>) {
+    // Make room when such an area appears, but leave a chart alone that the person has moved.
+    const more = this.room(v), end = this.bars.length - 1
+    if (more > this.room(this.inds) && this.right >= end && this.right < end + more) this.right = end + more
     this.inds = v
     const ids = ['main', ...new Set(v.filter(x => x.pane !== 'main').map(x => x.pane))]
     this.panes = ids.map(id => this.panes.find(p => p.id === id) ?? { id, top: 0, h: 0, weight: weights[id] ?? (id === 'main' ? 3 : 1), min: 0, max: 1, auto: true })
@@ -304,6 +309,7 @@ export class Chart {
           if (st.type === 'columns' || st.type === 'hist') see(0)
         }
         if (p.id !== 'main' && v.out.range) { see(v.out.range[0]); see(v.out.range[1]) }
+        for (const q of v.out.cones ?? []) for (const y of q.layers) for (let k = Math.max(0, a - q.i - 1); k < y.lo.length && q.i + 1 + k <= this.right; k++) for (const x of [y.lo[k], y.hi[k]]) if (x >= cap[0] && x <= cap[1]) see(x)
       }
       if (!p.auto) continue
       if (!(hi >= lo)) { lo = 0; hi = 1 }
@@ -633,6 +639,15 @@ export class Chart {
       g.fillStyle = q.fill; g.fillRect(x1, t, x2 - x1, h)
       if (q.stroke) { g.strokeStyle = q.stroke; g.lineWidth = 1; g.strokeRect(x1 + 0.5, t + 0.5, x2 - x1 - 1, h - 1) }
       if (q.text && h > 9) { g.font = `10px ${FONT}`; g.fillStyle = this.th.muted; g.textAlign = q.extend ? 'right' : 'left'; g.textBaseline = 'top'; g.fillText(q.text, q.extend ? this.plotW - 5 : Math.max(4, x1 + 4), t + 2) }
+    }
+    for (const q of out.cones ?? []) {
+      const end = q.i + q.layers[0].lo.length
+      if (this.xi(end) < 0 || this.xi(q.i) > this.plotW) continue
+      for (const y of q.layers) { g.beginPath(); g.moveTo(this.xi(q.i), yf(q.p)); y.hi.forEach((v, k) => g.lineTo(this.xi(q.i + 1 + k), yf(v))); for (let k = y.lo.length - 1; k >= 0; k--) g.lineTo(this.xi(q.i + 1 + k), yf(y.lo[k])); g.closePath(); g.fillStyle = y.fill; g.fill() }
+      const o = q.layers[0], x = Math.min(this.plotW - 4, this.xi(end))
+      g.font = `10px ${FONT}`; g.fillStyle = this.th.text; g.textAlign = 'right'
+      g.textBaseline = 'bottom'; g.fillText(this.fmt(o.hi.at(-1)!), x, yf(o.hi.at(-1)!) - 3)
+      g.textBaseline = 'top'; g.fillText(this.fmt(o.lo.at(-1)!), x, yf(o.lo.at(-1)!) + 3)
     }
     for (const q of out.hlines ?? []) { const y = Math.round(yf(q.v)) + 0.5; g.strokeStyle = q.color ?? alpha(this.th.muted, 0.45); g.lineWidth = 1; g.setLineDash(q.dash ?? [4, 4]); g.beginPath(); g.moveTo(0, y); g.lineTo(this.plotW, y); g.stroke(); g.setLineDash([]) }
   }

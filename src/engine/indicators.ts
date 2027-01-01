@@ -1,6 +1,8 @@
 import * as ta from './ta'
 import { candlePatterns, chartPatterns, divergences, dominantLeg, fairValueGaps, FIB_LEVELS, levels, lineAt, marketStructure, pivots, ratingLabel, technicalRating, trendlines, ultimate, zigzag } from './auto'
 import { bucketStart, DAY, iv } from './intervals'
+import { findRules, RULES } from './rules'
+import { range, usual } from './study'
 import { buyVol, niceStep, timeProfile, volumeProfile } from './profile'
 import type { Arr, Bar, CalcCtx, Fill, IndicatorDef, IndicatorOutput, Marker, ParamDef, Params, Profile, Seg, Signal, ZoneBox } from './types'
 
@@ -717,6 +719,30 @@ add({
   },
 })
 
+add({
+  id: 'auto_range', name: 'Expected Range', short: 'Expected range', group: 'Auto analysis', overlay: true, heavy: true,
+  desc: 'Where the price is likely to be over the next bars, judged by how much it usually moves. In 8 of 10 past cases it ended inside the wide area, in 5 of 10 inside the narrow one. It says nothing about the direction.',
+  params: [int('steps', 'Bars ahead', 20, 1, 120), int('back', 'Start this many bars ago', 0, 0, 5000)], plots: [],
+  calc(x, p) {
+    const i = x.n - 1 - N(p, 'back'), m = i >= 0 ? usual(x.c)[i] : NaN
+    if (!(m > 0)) return { plots: [] }
+    const r = Array.from({ length: N(p, 'steps') }, (_, k) => range(x.c[i], m, k + 1, x.ms >= DAY)), g = (k: number) => r.map(q => q[k])
+    return { plots: [], cones: [{ i, p: x.c[i], color: C.blue, layers: [{ lo: g(0), hi: g(3), fill: alpha(C.blue, 0.13) }, { lo: g(1), hi: g(2), fill: alpha(C.blue, 0.2) }] }] }
+  },
+})
+const SHOW = [{ v: 'all', label: 'All of them' }, ...RULES.map(r => ({ v: r.id, label: r.name }))]
+add({
+  id: 'auto_rules', name: 'Tested Signals', short: 'Signals', group: 'Auto analysis', overlay: true, heavy: true,
+  desc: 'Marks the signals that the Market page tests on past prices. Most of them are no better than chance, so look at their record first.',
+  params: [{ k: 'rule', label: 'Signal', type: 'select', def: 'all', options: SHOW }], plots: [], signals: RULES.map(r => ({ k: r.id, label: r.name })),
+  calc(x, p) {
+    const hits = findRules(x.bars), only = S(p, 'rule'), by = new Map<number, string[]>(), markers: Marker[] = []
+    for (const r of RULES) if (only === 'all' || only === r.id) for (const i of hits[r.id]) { const k = i * r.dir; by.set(k, [...(by.get(k) ?? []), r.name]) }
+    for (const [k, names] of [...by].sort((a, b) => Math.abs(a[0]) - Math.abs(b[0]))) markers.push({ i: Math.abs(k), pos: k > 0 ? 'below' : 'above', shape: k > 0 ? 'up' : 'down', color: k > 0 ? x.up : x.down, text: only !== 'all' ? undefined : names.length > 1 ? `${names.length} signals` : names[0] })
+    return { plots: [], markers, signals: RULES.map(r => ({ k: r.id, label: r.name, at: at(x.n, hits[r.id]) })) }
+  },
+})
+
 export const INDICATORS = list
 export const indicatorById = new Map(list.map(d => [d.id, d]))
 
@@ -769,6 +795,8 @@ export function projectHTF(out: IndicatorOutput, htf: Bar[], bars: Bar[], wait: 
     segs: out.segs?.map(s => ({ ...s, i1: first(s.i1), i2: first(s.i2) })),
     boxes: out.boxes?.map(s => ({ ...s, i1: first(s.i1), i2: first(s.i2) })),
     profiles: out.profiles?.map(s => ({ ...s, i1: first(s.i1), i2: first(s.i2) })),
+    // Its steps are bars of the higher timeframe, which do not fit this chart.
+    cones: undefined,
     signals: out.signals?.map(s => { const r = new Uint8Array(bars.length); s.at.forEach((v, k) => { if (v) r[wait ? Math.max(0, first(k + 1) - 1) : first(k)] = 1 }); return { ...s, at: r } }),
   }
 }

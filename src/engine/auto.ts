@@ -188,12 +188,17 @@ function resolve(c: Arr, h: Arr, l: Arr, from: number, maxWait: number, opts: Re
   return n - from < maxWait ? { status: 'forming' as const, at: null, o: opts[0] } : null
 }
 
-export function chartPatterns(h: Arr, l: Arr, c: Arr, opt: { sens?: number; lookback?: number } = {}): ChartPattern[] {
-  const { sens = 2.5, lookback = 1500 } = opt
+/**
+ * `all` keeps every reading. Without it, overlapping readings are thinned out afterwards, which is right for looking at
+ * a chart but uses later bars, so a test on past prices must not do it.
+ */
+export function chartPatterns(h: Arr, l: Arr, c: Arr, opt: { sens?: number; lookback?: number; all?: boolean } = {}): ChartPattern[] {
+  const { sens = 2.5, lookback = 1500, all = false } = opt
   const n = c.length
   const a = ta.atr(h, l, c, 14)
   const { pts, forming } = zigzag(h, l, c, sens)
-  const z = forming ? [...pts, forming] : pts
+  // A swing that is still forming may move, so a test on past prices only takes finished ones.
+  const z = forming && !all ? [...pts, forming] : pts
   const out: ChartPattern[] = []
   const push = (name: string, seq: Pivot[], lines: ChartPattern['lines'], opts: Resolve[], bias: Dir, wait?: number) => {
     const e = seq[seq.length - 1]
@@ -302,6 +307,7 @@ export function chartPatterns(h: Arr, l: Arr, c: Arr, opt: { sens?: number; look
       push(name, seq, [mk(up), mk(dn)], opts, bias, Math.max(10, Math.round(span * 0.6)))
     }
   }
+  if (all) return out
   // Keep the strongest reading when several patterns share the same bars.
   const rank = (p: ChartPattern) => (/shoulders/.test(p.name) ? 5 : /Triple/.test(p.name) ? 4 : /Double/.test(p.name) ? 3.5 : /flag/.test(p.name) ? 3 : /channel|Rectangle/.test(p.name) ? 1 : 2)
   const kept: ChartPattern[] = []

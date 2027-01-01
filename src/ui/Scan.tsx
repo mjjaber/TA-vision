@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { available, fetchBars, FeedError, getQuotes, label, lastQuote, quoteIssue, type Ticker } from '../data/feed'
 import { learn, nameOf } from '../data/names'
+import { loadStudy } from '../data/market'
 import { simMarket } from '../data/sim'
 import { hourly, marketList, marketMap, markets, SECTORS } from '../data/stocks'
 import { ratingLabel } from '../engine/auto'
@@ -18,7 +19,7 @@ const open = (s: string) => { const S = useStore.getState(); S.setSymbol(s); S.s
 const ownList = (src: string) => (src.startsWith('list:') ? useStore.getState().lists.find(l => l.id === src.slice(5))?.symbols ?? [] : null)
 
 /** Stocks to look at: a ready-made market list, or one of the person's own watchlists with its latest quotes. */
-async function universe(src: string, n: number): Promise<(Partial<Ticker> & { symbol: string })[]> {
+async function universe(src: string, n: number): Promise<(Partial<Ticker> & { symbol: string; strength?: number })[]> {
   const own = ownList(src)
   if (own) { await getQuotes(own); const e = quoteIssue(own); if (e && !own.some(lastQuote)) throw e; return own.map(s => ({ symbol: s, ...lastQuote(s) })) }
   const t = src === 'SIM' ? simMarket() : src === 'all' ? await marketMap(n) : await marketList(src, n)
@@ -39,14 +40,18 @@ function Problem({ err, retry, sim }: { err: FeedError; retry: () => void; sim: 
 
 const PRE: { name: string; f?: (r: ScanRow) => boolean }[] = [
   { name: 'All' }, { name: 'Strong buy', f: r => r.rating > 0.5 }, { name: 'Strong sell', f: r => r.rating < -0.5 }, { name: 'Oversold', f: r => r.rsi < 30 }, { name: 'Overbought', f: r => r.rsi > 70 },
-  { name: 'Unusual volume', f: r => r.rvol > 2 }, { name: 'Near the high', f: r => r.hi > -2 }, { name: 'Trending', f: r => r.adx > 30 }, { name: 'Chart pattern', f: r => !!r.pattern },
+  { name: 'Unusual volume', f: r => r.rvol > 2 }, { name: 'Near the high', f: r => r.hi > -2 }, { name: 'Trending', f: r => r.adx > 30 }, { name: 'Chart pattern', f: r => !!r.pattern }, { name: 'New signal', f: r => !!r.signal },
+  { name: 'Strong stocks', f: r => r.strength >= 90 }, { name: 'Weak stocks', f: r => r.strength <= 10 },
 ]
 type Key = keyof ScanRow
 const COLS: { k: Key; t: string; tip?: string; r: (r: ScanRow) => React.ReactNode; c?: (r: ScanRow) => string }[] = [
   { k: 'price', t: 'Last', r: r => px(r.price) }, { k: 'chg', t: 'Change', tip: 'Since the previous close', r: r => pct(r.chg), c: r => tone(r.chg) }, { k: 'cap', t: 'Market value', tip: 'What the whole company is worth', r: r => (Number.isFinite(r.cap) ? big(r.cap) : '') }, { k: 'vol', t: 'Volume', tip: 'Shares traded in the latest session', r: r => big(r.vol) }, { k: 'rvol', t: 'Rel. volume', tip: 'Last finished bar against its 20-bar average', r: r => (Number.isFinite(r.rvol) ? `${r.rvol.toFixed(1)}×` : '') },
   { k: 'rating', t: 'Rating', r: r => ratingLabel(r.rating), c: r => tone(Math.abs(r.rating) <= 0.1 ? 0 : r.rating) }, { k: 'rsi', t: 'RSI', r: r => r.rsi.toFixed(0) }, { k: 'adx', t: 'ADX', tip: 'Trend strength', r: r => r.adx.toFixed(0) }, { k: 'trend', t: 'vs EMA 50', r: r => pct(r.trend, 1), c: r => tone(r.trend) }, { k: 'atr', t: 'ATR', tip: 'Average range per bar', r: r => `${r.atr.toFixed(2)}%` }, { k: 'hi', t: 'From high', tip: 'Distance from the highest of the last 250 bars', r: r => pct(r.hi, 1) },
-  { k: 'pattern', t: 'Pattern', r: r => r.pattern }, { k: 'candle', t: 'Candle', r: r => r.candle },
+  { k: 'strength', t: 'Strength', tip: 'Rise over the last year against the other companies, from 1 to 99', r: r => (Number.isFinite(r.strength) ? r.strength : '') },
+  { k: 'signal', t: 'Signal', tip: 'Tested signals on the latest bar. Their record is on the Market page', r: r => r.signal }, { k: 'pattern', t: 'Pattern', r: r => r.pattern }, { k: 'candle', t: 'Candle', r: r => r.candle },
 ]
+/** Only the collected prices cover enough companies to rank them. */
+const ranked = (src: string) => !DEMO && hourly() && src !== 'SIM'
 export function Screener() {
   const [src, setSrc] = useState(DEMO ? 'SIM' : 'large_cap_stocks'), [n, setN] = useState(50), [i, setI] = useState('1D'), [conds, setConds] = useState<Cond[]>([]), [pre, setPre] = useState(0), [sort, setSort] = useState<{ k: Key; d: 1 | -1 }>({ k: 'cap', d: -1 }), [auto, setAuto] = useState(0), [q, setQ] = useState('')
   const [rows, setRows] = useState<ScanRow[]>([]), [st, setSt] = useState<{ done: number; total: number; fail: number; err?: FeedError; why?: string; at?: number } | null>(null), run = useRef(0)
@@ -58,6 +63,9 @@ export function Screener() {
     let list: Awaited<ReturnType<typeof universe>>
     try {
       list = await universe(src, n)
+      // Strength comes from the study of all collected prices. Without it the other columns still work.
+      const marks = hourly() && src !== 'SIM' ? (await loadStudy(false).catch(() => null))?.marks : undefined
+      if (marks) list = list.map(x => ({ ...x, strength: marks.get(x.symbol)?.k }))
       const key = `${src}|${n}|${i}|${JSON.stringify(conds)}|${Math.max(...list.map(x => (x as Ticker).t ?? NaN))}`, same = key === newest.current && !key.endsWith('NaN')
       if (quiet && same) return
       newest.current = key
@@ -66,7 +74,7 @@ export function Screener() {
     let done = 0, fail = 0, why = ''
     const work = async () => {
       for (let j = jobs.shift(); j !== undefined && id === run.current; j = jobs.shift()) {
-        try { const r = scan(j.symbol, await fetchBars(j.symbol, i, 300), iv(i).ms, conds, j.chg === undefined ? undefined : { chg: j.chg, vol: j.vol, cap: j.cap, name: j.name }); if (r) out.push(r); else fail++ } catch (e) { fail++; why ||= (e as Error).message }
+        try { const r = scan(j.symbol, await fetchBars(j.symbol, i, 300), iv(i).ms, conds, j.chg === undefined ? undefined : { chg: j.chg, vol: j.vol, cap: j.cap, name: j.name, strength: j.strength }); if (r) out.push(r); else fail++ } catch (e) { fail++; why ||= (e as Error).message }
         done++
         if (id === run.current && (done % 6 === 0 || done === list.length)) { setRows([...out]); setSt({ done, total: list.length, fail, why, at: done === list.length ? Date.now() : undefined }) }
       }
@@ -76,7 +84,8 @@ export function Screener() {
     if (id === run.current) working.current = false
     if (!list.length && id === run.current) { setRows([]); setSt({ done: 0, total: 0, fail: 0, at: Date.now() }) }
   }
-  const ck = JSON.stringify(conds)
+  const ck = JSON.stringify(conds), cols = COLS.filter(c => c.k !== 'strength' || ranked(src)), fits = (p: (typeof PRE)[number]) => ranked(src) || !/^(Strong|Weak) stocks$/.test(p.name)
+  useEffect(() => { if (!fits(PRE[pre])) setPre(0) }, [src])
   useEffect(() => { const t = setTimeout(() => void go(), 250); return () => { clearTimeout(t); run.current++ } }, [src, n, i, ck])
   useEffect(() => { if (!auto) return; const t = setInterval(() => { if (!document.hidden && !working.current) void go(true) }, auto * 1000); return () => clearInterval(t) }, [auto, src, n, i, ck])
   const busy = !!st && !st.err && st.at === undefined
@@ -91,14 +100,14 @@ export function Screener() {
       <span className="grow" />
       <select className="in" aria-label="Refresh" value={auto} onChange={e => setAuto(+e.target.value)}><option value={0}>Refresh by hand</option><option value={30}>Every 30 seconds</option><option value={60}>Every minute</option><option value={300}>Every 5 minutes</option></select>
       <IconBtn n="refresh" label="Scan again" disabled={busy} onClick={() => void go()} />
-      <IconBtn n="download" label="Download CSV" disabled={!view.length} onClick={() => download('screener.csv', csv([['Symbol', 'Name', ...COLS.map(c => c.t)], ...view.map(r => [r.symbol, r.name, ...COLS.map(c => r[c.k])])]), 'text/csv')} />
+      <IconBtn n="download" label="Download CSV" disabled={!view.length} onClick={() => download('screener.csv', csv([['Symbol', 'Name', ...cols.map(c => c.t)], ...view.map(r => [r.symbol, r.name, ...cols.map(c => r[c.k])])]), 'text/csv')} />
       <button type="button" className="btn" disabled={!view.length} onClick={() => { const S = useStore.getState(), id = Math.random().toString(36).slice(2); S.set({ lists: [...S.lists, { id, name: `${PRE[pre].name === 'All' ? 'Screener' : PRE[pre].name} ${iv(i).key}`, symbols: view.slice(0, 100).map(r => r.symbol) }], list: id }); S.toast('Saved as a watchlist.') }}>Save as list</button>
     </div>
-    <div className="chips" role="group" aria-label="Quick filters">{PRE.map((p, k) => <button type="button" key={p.name} className={cx(k === pre && 'on')} aria-pressed={k === pre} onClick={() => setPre(k)}>{p.name}</button>)}<span className="grow" /><span className="note" role="status">{busy ? `Scanning ${st!.done} of ${st!.total || '…'}` : st?.at ? `${view.length} of ${rows.length} symbols${st.fail ? `, ${st.fail} without enough data` : ''}, ${new Date(st.at).toLocaleTimeString()}` : ''}</span></div>
+    <div className="chips" role="group" aria-label="Quick filters">{PRE.map((p, k) => fits(p) && <button type="button" key={p.name} className={cx(k === pre && 'on')} aria-pressed={k === pre} onClick={() => setPre(k)}>{p.name}</button>)}<span className="grow" /><span className="note" role="status">{busy ? `Scanning ${st!.done} of ${st!.total || '…'}` : st?.at ? `${view.length} of ${rows.length} symbols${st.fail ? `, ${st.fail} without enough data` : ''}, ${new Date(st.at).toLocaleTimeString()}` : ''}</span></div>
     {conds.length > 0 && <p className="note pad0">{conds.map(describe).join(', and ')}</p>}
     {st?.err ? <Problem err={st.err} retry={() => void go()} sim={() => setSrc('SIM')} />
-    : <div className="scroll"><table className="tb hov scr"><thead><tr><th>Symbol</th>{COLS.map(c => <th key={c.k} className={cx(!['pattern', 'candle'].includes(c.k) && 'r')} aria-sort={sort.k === c.k ? (sort.d === 1 ? 'ascending' : 'descending') : undefined}><button type="button" title={c.tip} className={cx(sort.k === c.k && 'on')} onClick={() => setSort({ k: c.k, d: sort.k === c.k ? (-sort.d as 1 | -1) : -1 })}>{c.t}{sort.k === c.k && <Icon n={sort.d === 1 ? 'up' : 'down'} size={12} />}</button></th>)}</tr></thead>
-      <tbody>{view.map(r => <tr key={r.symbol} onClick={() => open(r.symbol)}><td><button type="button" className="lnk"><b>{label(r.symbol)}</b>{r.name && <small>{r.name}</small>}</button></td>{COLS.map(c => <td key={c.k} className={cx(!['pattern', 'candle'].includes(c.k) && 'r', c.c?.(r))}>{c.r(r)}</td>)}</tr>)}</tbody></table>
+    : <div className="scroll"><table className="tb hov scr"><thead><tr><th>Symbol</th>{cols.map(c => <th key={c.k} className={cx(!['signal', 'pattern', 'candle'].includes(c.k) && 'r')} aria-sort={sort.k === c.k ? (sort.d === 1 ? 'ascending' : 'descending') : undefined}><button type="button" title={c.tip} className={cx(sort.k === c.k && 'on')} onClick={() => setSort({ k: c.k, d: sort.k === c.k ? (-sort.d as 1 | -1) : -1 })}>{c.t}{sort.k === c.k && <Icon n={sort.d === 1 ? 'up' : 'down'} size={12} />}</button></th>)}</tr></thead>
+      <tbody>{view.map(r => <tr key={r.symbol} onClick={() => open(r.symbol)}><td><button type="button" className="lnk"><b>{label(r.symbol)}</b>{r.name && <small>{r.name}</small>}</button></td>{cols.map(c => <td key={c.k} className={cx(!['signal', 'pattern', 'candle'].includes(c.k) && 'r', c.c?.(r))}>{c.r(r)}</td>)}</tr>)}</tbody></table>
       {!busy && st?.at && !view.length && <Empty title="Nothing matches right now">{rows.length ? 'Try another filter or interval.' : st.why || (st.total ? 'These symbols do not have enough history at this interval.' : 'This list is empty.')}</Empty>}</div>}
   </main>
 }

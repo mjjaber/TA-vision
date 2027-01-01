@@ -1,12 +1,13 @@
 /** Screener and heatmap logic, kept free of the page so that it can be tested. */
 import { chartPatterns, candlePatterns, technicalRating } from '../engine/auto'
 import { CondEval, type Cond } from '../engine/conditions'
+import { findRules, RULES } from '../engine/rules'
 import * as ta from '../engine/ta'
 import type { Bar } from '../engine/types'
 
-export interface ScanRow { symbol: string; name: string; price: number; chg: number; vol: number; cap: number; rvol: number; rsi: number; atr: number; adx: number; trend: number; rating: number; hi: number; pattern: string; candle: string; hit: boolean }
+export interface ScanRow { symbol: string; name: string; price: number; chg: number; vol: number; cap: number; rvol: number; rsi: number; atr: number; adx: number; trend: number; rating: number; hi: number; pattern: string; candle: string; /** signals of the last bar */ signal: string; /** 1 to 99 against the other companies, on daily prices */ strength: number; hit: boolean }
 
-export function scan(symbol: string, bars: Bar[], ms: number, conds: Cond[], quote?: { chg: number; vol?: number; cap?: number; name?: string }, now = Date.now()): ScanRow | null {
+export function scan(symbol: string, bars: Bar[], ms: number, conds: Cond[], quote?: { chg: number; vol?: number; cap?: number; name?: string; strength?: number }, now = Date.now()): ScanRow | null {
   const n = bars.length
   if (n < 60) return null
   const f = (g: (b: Bar) => number) => Float64Array.from(bars, g), h = f(b => b.h), l = f(b => b.l), c = f(b => b.c), v = f(b => b.v), i = n - 1
@@ -16,12 +17,12 @@ export function scan(symbol: string, bars: Bar[], ms: number, conds: Cond[], quo
   while (back > 0 && day(back) === day(i)) back--
   // Volume is judged on a finished bar. The last one may still be filling up.
   const d = last.t + ms <= now ? i : i - 1
-  const av = ta.sma(v, 20), win = h.slice(-250)
+  const hits = findRules(bars), av = ta.sma(v, 20), win = h.slice(-250)
   const pat = chartPatterns(h, l, c).filter(p => p.i2 > n - 30 && (p.status === 'forming' || p.status === 'confirmed')).at(-1), cd = candlePatterns(bars, n - 3).at(-1)
   return {
     symbol, name: quote?.name ?? '', price: last.c, chg: quote?.chg ?? (last.c / c[back] - 1) * 100, vol: quote?.vol ?? bars.slice(back + 1).reduce((t, b) => t + b.v, 0), cap: quote?.cap ?? NaN,
     rvol: av[d - 1] ? v[d] / av[d - 1] : NaN, rsi: ta.rsi(c, 14)[i], atr: (ta.atr(h, l, c, 14)[i] / last.c) * 100, adx: ta.dmi(h, l, c, 14).adx[i],
-    trend: (last.c / ema[i] - 1) * 100, rating: technicalRating(h, l, c, v).all[i], hi: (last.c / Math.max(...win) - 1) * 100, pattern: pat ? pat.name : '', candle: cd?.name ?? '',
+    trend: (last.c / ema[i] - 1) * 100, rating: technicalRating(h, l, c, v).all[i], hi: (last.c / Math.max(...win) - 1) * 100, pattern: pat ? pat.name : '', candle: cd?.name ?? '', signal: RULES.filter(r => (hits[r.id].at(-1) ?? -1) === i).map(r => r.name).join(', '), strength: quote?.strength ?? NaN,
     hit: conds.length ? !!new CondEval(bars, ms).all(conds)[i] : true,
   }
 }

@@ -14,6 +14,7 @@ import { DockPanel, DOCKS } from './Dock'
 import { useAge } from './hooks'
 import { Icon, Logo } from './icons'
 import { cx, Group, IconBtn, Item, Num, Pop, px, tone, useClose } from './kit'
+import { MarketPage } from './Market'
 import { PANELS, SidePanel } from './panels'
 import { Heatmap, Screener } from './Scan'
 
@@ -22,8 +23,8 @@ const TYPES: { v: ChartType; label: string; icon: string; g: string }[] = [
   { v: 'line', label: 'Line', icon: 'line', g: 'Lines' }, { v: 'step', label: 'Step line', icon: 'step', g: 'Lines' }, { v: 'area', label: 'Area', icon: 'area', g: 'Lines' }, { v: 'baseline', label: 'Baseline', icon: 'baseline', g: 'Lines' }, { v: 'columns', label: 'Columns', icon: 'columns', g: 'Lines' },
   { v: 'heikin', label: 'Heikin Ashi', icon: 'candles', g: 'Price-based' }, { v: 'renko', label: 'Renko', icon: 'renko', g: 'Price-based' }, { v: 'range', label: 'Range bars', icon: 'renko', g: 'Price-based' }, { v: 'linebreak', label: 'Line break', icon: 'linebreak', g: 'Price-based' }, { v: 'kagi', label: 'Kagi', icon: 'kagi', g: 'Price-based' }, { v: 'pnf', label: 'Point and figure', icon: 'pnf', g: 'Price-based' },
 ]
-const AUTO = ['auto_sr', 'auto_tl', 'auto_patterns', 'auto_candles', 'auto_div', 'auto_smc', 'auto_fib', 'auto_avwap', 'auto_signal', 'auto_rating', 'auto_regime']
-const VIEWS: { v: View; label: string }[] = [{ v: 'charts', label: 'Charts' }, { v: 'screener', label: 'Screener' }, { v: 'heatmap', label: 'Heatmap' }]
+const AUTO = ['auto_sr', 'auto_tl', 'auto_patterns', 'auto_candles', 'auto_div', 'auto_smc', 'auto_fib', 'auto_avwap', 'auto_signal', 'auto_range', 'auto_rules', 'auto_rating', 'auto_regime']
+const VIEWS: { v: View; label: string }[] = [{ v: 'charts', label: 'Charts' }, { v: 'market', label: 'Market' }, { v: 'screener', label: 'Screener' }, { v: 'heatmap', label: 'Heatmap' }]
 const activeRt = () => runtimes.get(activeCell(useStore.getState()).id)
 
 export async function picture() {
@@ -207,7 +208,7 @@ export function App() {
   useEffect(() => { const r = document.documentElement; r.dataset.theme = set.theme; r.style.setProperty('--up', set.up); r.style.setProperty('--down', set.down); document.querySelector('meta[name=theme-color]')?.setAttribute('content', set.theme === 'dark' ? '#1a1b1e' : '#f3f2ef') }, [set.theme, set.up, set.down])
   return <div className="app">
     <Keys /><Top />
-    {view === 'screener' ? <Screener /> : view === 'heatmap' ? <Heatmap /> : <div className="work">
+    {view === 'market' ? <MarketPage /> : view === 'screener' ? <Screener /> : view === 'heatmap' ? <Heatmap /> : <div className="work">
       <Tools />
       <div className="mid">
         <main className="grid" style={one ? { gridTemplateColumns: '1fr', gridTemplateRows: '1fr' } : { gridTemplateColumns: g.cols, gridTemplateRows: g.rows, gridTemplateAreas: g.areas }} data-n={one ? 1 : g.n}>

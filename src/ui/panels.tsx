@@ -4,14 +4,19 @@ import { fetchBars, label } from '../data/feed'
 import { nameOf } from '../data/names'
 import { analyze, ratingLabel, type Analysis } from '../engine/auto'
 import { indicatorById } from '../engine/indicators'
-import { iv } from '../engine/intervals'
+import { findRules, RULES } from '../engine/rules'
+import { held, own, range, usual } from '../engine/study'
+import * as ta from '../engine/ta'
+import { DAY, iv } from '../engine/intervals'
 import { alertState, alertText } from '../state/alerts'
 import { priceOf } from '../state/engine'
 import { allowed, buyingPower, equity, fill, newAccount } from '../state/paper'
 import { activeCell, layoutOf, uid, useStore, type Panel, NOSAVE } from '../state/store'
 import { download, csv } from '../state/share'
+import { hourly } from '../data/stocks'
 import { useActive, useIssue, useQuotes } from './hooks'
 import { Icon } from './icons'
+import { openSignal, Strength, useStudy, verdict } from './Market'
 import { big, cx, Empty, Field, Group, IconBtn, Item, money, Num, pct, Pop, px, Seg, tone } from './kit'
 
 export const PANELS: { id: Panel; icon: string; label: string }[] = [
@@ -86,17 +91,35 @@ function AnalysisPanel() {
   const inds = useStore(s => activeCell(s).inds), has = (id: string) => inds.some(i => i.id === id)
   const toggle = (id: string) => { const i = inds.find(x => x.id === id); if (i) S.ind(i.uid, null); else S.addInd(id) }
   const f = (p: number) => r?.chart?.fmt(p) ?? px(p)
-  const auto = [['auto_sr', 'Support and resistance'], ['auto_tl', 'Trendlines'], ['auto_patterns', 'Chart patterns'], ['auto_candles', 'Candlestick patterns'], ['auto_div', 'Divergences'], ['auto_smc', 'Market structure'], ['auto_fib', 'Fib retracement'], ['auto_signal', 'Buy and sell signals']].filter(([id]) => indicatorById.has(id))
+  // What the past of this chart says: signals of the last bars with their record, and how far the price usually moves.
+  const daily = r?.cell.interval === '1D', ahead = useMemo(() => {
+    const b = r?.raw ?? []
+    if (b.length < 60) return null
+    const c = ta.from(b, x => x.c), mv = usual(c), i = b.length - 1, big = iv(r!.cell.interval).ms >= DAY, hits = findRules(b)
+    return { steps: [1, 5, 20].map(h => ({ h, g: range(c[i], mv[i], h, big), ok: held(c, mv, h, big) })), sig: RULES.flatMap(u => { const at = hits[u.id], k = i - (at.at(-1) ?? -Infinity); return k < 5 ? [{ u, k, o: own(b, at) }] : [] }).sort((x, y) => x.k - y.k) }
+  }, [key])
+  // Today's figures would show the future during replay.
+  const real = hourly() && !replaying && sym.startsWith('STOCK:'), { d: study } = useStudy(real, false), mark = real ? study?.marks.get(sym) : undefined, test = new Map(study?.m.trial.rules.map(x => [x.id, x]))
+  const auto = [['auto_sr', 'Support and resistance'], ['auto_tl', 'Trendlines'], ['auto_patterns', 'Chart patterns'], ['auto_candles', 'Candlestick patterns'], ['auto_div', 'Divergences'], ['auto_smc', 'Market structure'], ['auto_fib', 'Fib retracement'], ['auto_range', 'Expected range'], ['auto_rules', 'Tested signals'], ['auto_signal', 'Signals that agree']].filter(([id]) => indicatorById.has(id))
   return <>
     <Head title="Auto analysis" />
     <div className="scroll pad">
       {!a ? <Empty title={r?.series?.status === 'error' ? 'No data to analyse' : 'Waiting for enough bars'}>This needs at least 60 bars on the active chart.</Empty> : <>
         <p className="lead">{label(sym)}, {iv(r!.cell.interval).label}</p>
         <Meter v={a.rating} title="Overall" /><Meter v={a.maRating} title="Moving averages" /><Meter v={a.oscRating} title="Oscillators" />
+        {mark && <dl className="facts">{mark.k !== undefined && <><dt title="Rise over the last year against the other companies, recent months counting more">Strength, 1 to 99</dt><dd><Strength k={mark.k} /></dd></>}<dt>Usual day</dt><dd>{mark.u.toFixed(1)}% up or down</dd>{mark.b !== undefined && <><dt title="How far it usually moves when the S&P 500 moves 1%">Against the S&P 500</dt><dd>{mark.b.toFixed(1)}×</dd></>}<dt>Below its one-year high</dt><dd>{Math.abs(mark.hi).toFixed(1)}%</dd></dl>}
         <h3>What the chart shows</h3>
         <ul className="notes">{a.notes.map((n, k) => <li key={k} className={tone(n.bias)}><i aria-hidden="true">{n.bias > 0 ? '▲' : n.bias < 0 ? '▼' : '•'}</i><span>{n.text}</span></li>)}</ul>
         {a.patterns.length > 0 && <><h3>Patterns</h3><table className="tb"><thead><tr><th>Pattern</th><th>Status</th><th className="r">Target</th></tr></thead><tbody>{a.patterns.slice(-5).reverse().map((p, k) => <tr key={k}><td><button type="button" className="lnk" onClick={() => r!.chart?.show(r!.raw[Math.max(0, p.i1 - 15)].t, r!.raw[Math.min(r!.raw.length - 1, p.i2 + 25)].t)}>{p.name}</button></td><td>{{ forming: 'Forming', confirmed: 'Confirmed', target: 'Target hit', failed: 'Failed' }[p.status]}</td><td className="r">{p.target ? f(p.target) : ''}</td></tr>)}</tbody></table></>}
         {a.levels.length > 0 && <><h3>Key levels</h3><table className="tb"><thead><tr><th>Price</th><th className="r">Touches</th><th className="r">Away</th><th /></tr></thead><tbody>{[...a.levels].sort((x, y) => y.p - x.p).map((l, k) => <tr key={k}><td className={l.p > a.price ? 'dn' : 'up'}>{f(l.p)}</td><td className="r">{l.touches}</td><td className="r mut">{pct((l.p / a.price - 1) * 100)}</td><td className="r"><IconBtn n="bell" size={14} label={`Alert at ${f(l.p)}`} onClick={() => S.set({ modal: { k: 'alert', preset: { symbols: [sym], name: `${label(sym)} level ${f(l.p)}`, conds: [{ k: 'cmp', a: { k: 'price', f: 'close' }, op: 'x', b: { k: 'num', v: +l.p.toPrecision(8) } }] } } })} /></td></tr>)}</tbody></table></>}
+        {ahead && <>
+          <h3>Signals of the last 5 bars</h3>
+          {ahead.sig.length ? <ul className="sigs">{ahead.sig.map(({ u, k, o }) => { const t = daily && real ? test.get(u.id) : undefined; return <li key={u.id}><span className={u.dir > 0 ? 'up' : 'dn'} aria-label={u.dir > 0 ? 'Bullish' : 'Bearish'}>{u.dir > 0 ? '▲' : '▼'}</span><div><button type="button" className="lnk" title={u.text} onClick={() => (daily ? openSignal(sym, u.id) : S.addInd('auto_rules', { rule: u.id }))}>{u.name}</button> <small>{k ? `${k} ${k === 1 ? 'bar' : 'bars'} ago` : 'on the latest bar'}</small>{t && <small className={cx('blk', t.ok !== 0 && 'on')}>All companies: {verdict(t).toLowerCase()}</small>}<small className="blk">This chart: {o.n ? `higher 20 bars later in ${o.up} of ${o.n} cases${o.n < 20 ? ', too few to judge' : ''}` : 'never before'}</small></div></li> })}</ul> : <p className="note">None of the {RULES.length} tested signals.</p>}
+          {ahead.sig.some(x => x.o.n) && <p className="note">On any bar of this chart, the price was higher 20 bars later in {Math.round(ahead.sig[0].o.any)}% of cases.</p>}
+          <h3>Expected range</h3>
+          <table className="tb"><thead><tr><th>After</th><th className="r">Lowest</th><th className="r">Highest</th><th className="r" title="How often past prices of this chart ended inside such a range. The aim is 80%.">Held</th></tr></thead><tbody>{ahead.steps.map(({ h, g, ok }) => <tr key={h}><td>{h} {h === 1 ? 'bar' : 'bars'}</td><td className="r">{f(g[0])}</td><td className="r">{f(g[3])}</td><td className="r mut">{ok.n >= 100 ? `${Math.round(ok.pct)}%` : 'n/a'}</td></tr>)}</tbody></table>
+          <p className="note">The price should end between these two in 8 of 10 cases, judged by how much it usually moves. {has('auto_range') ? '' : <button type="button" className="lnk" onClick={() => toggle('auto_range')}>Show it on the chart</button>}</p>
+        </>}
       </>}
       <h3>Other timeframes</h3>
       {replaying ? <p className="note">Hidden during replay, because it would show the future.</p> : <table className="tb"><tbody>{MTF.map(k => { const v = mtf[k]; return <tr key={k}><td><button type="button" className="lnk" onClick={() => S.setInterval(k)}>{iv(k).label}</button></td><td className="w50"><div className="mini"><i style={v && Number.isFinite(v) ? { left: v < 0 ? `${50 + v * 50}%` : '50%', width: `${Math.abs(v) * 50}%`, background: v > 0 ? 'var(--up)' : 'var(--down)' } : { width: 0 }} /></div></td><td className={cx('r', v && Number.isFinite(v) ? tone(Math.abs(v) <= 0.1 ? 0 : v) : 'mut')}>{v === undefined ? '…' : ratingLabel(v ?? NaN)}</td></tr> })}</tbody></table>}

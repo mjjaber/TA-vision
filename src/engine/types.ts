@@ -81,6 +81,14 @@ export interface ZoneBox {
   extend?: boolean
 }
 
+/** An area that opens up to the right of bar `i`, such as where the price may go. Each layer has one low and one high per step. */
+export interface Cone {
+  i: number
+  p: number
+  layers: { lo: number[]; hi: number[]; fill: string }[]
+  color: string
+}
+
 export interface ProfileRow {
   p1: number
   p2: number
@@ -129,6 +137,7 @@ export interface IndicatorOutput {
   markers?: Marker[]
   segs?: Seg[]
   boxes?: ZoneBox[]
+  cones?: Cone[]
   profiles?: Profile[]
   bg?: (string | null)[]
   barColors?: (string | null)[]

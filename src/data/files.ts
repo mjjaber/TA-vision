@@ -3,6 +3,7 @@
  * Finance (see tools/collect.ts). This side reads them. Both use the same format, defined here.
  */
 import { deflateSync, inflateSync, strFromU8, strToU8 } from 'fflate'
+import type { Market } from '../engine/study'
 import type { Bar } from '../engine/types'
 import { FeedError, jitter, loop, type Provider, type Quote, type SymbolInfo, type Ticker } from './provider'
 
@@ -40,7 +41,7 @@ export function unpack(data: Uint8Array): Bar[] {
 const REFRESH = 5 * 6e4
 let base = ''
 /** Where the files are. Empty means the folder of this page. */
-export const setFiles = (u: string) => { base = u; got = null; asking = null; kept.clear() }
+export const setFiles = (u: string) => { base = u; got = null; asking = null; study = null; kept.clear() }
 const at = (f: string) => base + (base ? '' : new URL('data/', location.href).href) + f
 
 interface Got { index: Index; by: Map<string, Row>; when: number }
@@ -81,9 +82,10 @@ function bars(q: Row, part: Part): Promise<Bar[]> {
   if (kept.size > 40) kept.delete(kept.keys().next().value!)
   return p
 }
+let study: { u: string; p: Promise<Market> } | null = null
 const quote = (q: Row): Ticker => ({ symbol: `STOCK:${q.s}`, name: q.n, price: q.p, chg: q.g, vol: q.v, high: q.h, low: q.l, t: q.t, cap: q.m, sector: q.c })
 
-export const collected: Omit<Provider, 'id' | 'name'> & { list(id: string, n: number): Promise<Ticker[]>; map(n: number): Promise<Ticker[]> } = {
+export const collected: Omit<Provider, 'id' | 'name'> & { list(id: string, n: number): Promise<Ticker[]>; map(n: number): Promise<Ticker[]>; everything(): Promise<Ticker[]>; market(): Promise<Market> } = {
   note: 'The largest companies in the US, and the main funds and indices. Prices are collected about once an hour while the US market is open',
   intervals: ['5m', '1h', '1D'], session: true, every: REFRESH,
   async history(sym, i, { end = Infinity, limit }) {
@@ -117,6 +119,12 @@ export const collected: Omit<Provider, 'id' | 'name'> & { list(id: string, n: nu
     const pick = id === 'most_actives' ? stocks.sort(down(r => r.v ?? 0)) : id === 'day_gainers' ? stocks.filter(r => r.g > 0).sort(down(r => r.g)) : id === 'day_losers' ? stocks.filter(r => r.g < 0).sort(down(r => -r.g))
       : id === 'most_actives_etfs' ? rows.filter(r => r.k === 'Fund').sort(down(r => r.v ?? 0)) : stocks.filter(r => id === 'large_cap_stocks' || r.c === id).sort(down(r => r.m ?? 0))
     return pick.slice(0, n).map(quote)
+  },
+  async everything() { return (await index()).index.rows.map(quote) },
+  async market() {
+    const { index: x } = await index(), u = `${at('market.json')}?t=${x.at}`
+    if (study?.u !== u) { const p = fetch(u, { signal: AbortSignal.timeout(20000) }).then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() as Promise<Market> }); study = { u, p }; p.catch(() => { if (study?.p === p) study = null }) }
+    return study.p.catch(() => { throw new FeedError('The market study did not load. Check your internet connection, then try again.') })
   },
   async map(n) { return (await index()).index.rows.filter(r => r.m && r.c).sort((a, b) => b.m! - a.m!).slice(0, n).map(quote) },
 }
