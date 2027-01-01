@@ -94,7 +94,7 @@ function Entry({ draft, done }: { draft: Draft; done: () => void }) {
 }
 
 /** “BRK.B” and “BRK/B” are BRK-B here. */
-const known = (ticker: string) => ticker.replace(/[./ ](?=[A-Z]$)/, '-')
+const known = (ticker: string) => ticker.replace(/[./ ](?=[A-Z]$)/, '-').replace(/^(BRK|BF)(?=[AB]$)/, '$1-')
 /** The simulated market makes up prices for every name, so there the list of companies decides. */
 const real = async (ticker: string) => !DEMO || (await searchSymbols(ticker, SRC)).results.some(r => r.id === `${SRC}:${ticker}`)
 /** What the heading of a list does not have, and what counts in its place. */
