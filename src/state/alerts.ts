@@ -1,7 +1,8 @@
 /** Watches alert conditions while the page is open, and checks what was missed after it was closed. */
-import { asOf, fetchBars, finest, getSeries, isFormula, label, release, whole, type Series } from '../data/feed'
-import { CondEval, describe, type Cond } from '../engine/conditions'
+import { fetchBars, finest, getSeries, isFormula, label, release, type Series } from '../data/feed'
+import { CondEval, dated, describe, type Cond } from '../engine/conditions'
 import { bucketEnd, iv, type Interval } from '../engine/intervals'
+import { daysOf, type Days } from '../engine/since'
 import type { Bar } from '../engine/types'
 import { DEMO, leader, uid, useStore, type Alert } from './store'
 
@@ -19,8 +20,8 @@ const endOf = (bars: Bar[], k: number, i: Interval) => (k < bars.length - 1 ? Ma
 /** Is bar k finished? The newest one only when its time is over and nothing of it can still be on its way. */
 export const ended = (bars: Bar[], k: number, i: Interval, now: number, known: (t: number) => boolean = () => true) => { const end = endOf(bars, k, i); return end <= now && (k < bars.length - 1 || known(end)) }
 /** First finished bar after `since` on which the alert was true, for alerts missed while closed. Bars up to `done` have been reported. */
-export function missed(a: Pick<Alert, 'conds' | 'interval'>, bars: Bar[], since: number, now: number, done = 0, known?: (t: number) => boolean): number | null {
-  const i = iv(a.interval), hits = new CondEval(bars, i.ms).all(a.conds)
+export function missed(a: Pick<Alert, 'conds' | 'interval'>, bars: Bar[], since: number, now: number, done = 0, known?: (t: number) => boolean, days?: Days): number | null {
+  const i = iv(a.interval), hits = new CondEval(bars, i.ms, days).all(a.conds)
   for (let k = 1; k < bars.length; k++) if (hits[k] && bars[k].t > done && endOf(bars, k, i) > since && ended(bars, k, i, now, known)) return k
   return null
 }
@@ -107,10 +108,10 @@ function fire(a: Alert, symbol: string, price: number, t: number, late: boolean,
   if (a.webhook) void sendWebhook(a.webhook, msg).then(e => { if (e) useStore.getState().toast(e, 'error') })
 }
 
-interface Watch { s: Series; off: () => void; look: Look; /** newest bar that has fired */ fired: number; /** newest finished bar that has been judged */ judged: number; timer: ReturnType<typeof setTimeout> | null; ready: boolean; /** still looking at what happened while the page was closed */ behind: boolean }
+interface Watch { s: Series; off: () => void; look: Look; /** newest bar that has fired */ fired: number; /** newest finished bar that has been judged */ judged: number; timer: ReturnType<typeof setTimeout> | null; ready: boolean; /** still looking at what happened while the page was closed */ behind: boolean; /** the daily bars, for a change since a day */ d?: Series; days?: Days; /** older ones are on their way */ far?: boolean; /** not judged while the daily bars are behind, and since when */ wait?: boolean; odd?: number }
 const watches = new Map<string, Watch>()
 /** Prices can be older than the clock, so an alert has been checked only up to the newest price. */
-const upTo = (sym: string, now: number) => Math.min(now, asOf(sym) ?? now)
+const upTo = (s: Series, now: number) => Math.min(now, s.asOf ?? now)
 const mark = (id: string, sym: string, t: number, p: number) => useStore.setState(s => ({ alerts: s.alerts.map(a => (a.id === id ? { ...a, checked: { ...a.checked, [sym]: t }, seen: { ...a.seen, [sym]: p } } : a)) }))
 
 /** What happened while the page was closed. */
@@ -124,25 +125,46 @@ async function catchUp(a: Alert, sym: string, w: Watch, now: number) {
     let h: { t: number; p: number } | null
     try { h = missedLevel(L.op, L.v, flat(await fetchBars(sym, k, 1000)), iv(k).ms, since, from, told) } catch { h = missedLevel(L.op, L.v, flat(bars), i.ms, since, from, told) }
     if (h) hit = { ...h, bar: barAt(h.t - 1) }
-  } else if (!L || a.freq === 'close') { const k = missed(a, bars, since, now, done, t => whole(sym, t)); if (k !== null) hit = { t: endOf(bars, k, i), p: bars[k].c, bar: bars[k].t } }
+  } else if (!L || a.freq === 'close') { const k = missed(a, bars, since, now, done, t => w.s.whole(t), w.days); if (k !== null) hit = { t: endOf(bars, k, i), p: bars[k].c, bar: bars[k].t } }
   w.behind = false
   const cur = useStore.getState().alerts.find(x => x.id === a.id)
   if (!cur?.active || !watches.has(keyOf(cur, sym))) return
-  mark(a.id, sym, upTo(sym, now), p)
+  mark(a.id, sym, upTo(w.s, now), p)
   // The price may have passed the level again while the older bars were loading.
   if (hit && w.fired < hit.bar) { w.fired = hit.bar; fire(cur, sym, hit.p, Math.min(now, hit.t), true, hit.bar) }
 }
 
+/**
+ * The daily closes that a change since a day is counted from. Null as long as they do not go back far enough, or are behind
+ * the bars: older than them, or from before a share split that the bars already count.
+ */
+function closes(w: Watch, from: string[], again: () => void): Days | null {
+  const s = w.d!, d = s.bars, z = d.at(-1), b = w.s.bars, e = b[b.length - 1], DAY = 864e5, day = (x: { t: number }) => Math.floor(x.t / DAY), t = w.s.newest ?? e.t
+  if (s.status !== 'ready' || !z) return null
+  const back = Math.min(...from.map(f => (f === 'year' ? Date.UTC(new Date(t).getUTCFullYear() - 1, 0, 1) : Date.parse(f.split('/')[0])) - 10 * DAY))
+  if (d[0].t > back && !s.done && d.length < 20000) { if (!w.far) { w.far = true; void s.until(back, 20000).finally(() => { setTimeout(() => { w.far = false; again() }, s.bars[0]?.t < d[0].t || s.done ? 0 : 61000) }) } return null }
+  // Both were written at the same moment, so they fit. If one of them stays behind for long, the prices have to tell.
+  const k = w.s.known, l = s.known
+  if (k !== undefined && l !== undefined) { if (k && l && k.w === l.w) { w.odd = undefined; return daysOf(d) } if (Date.now() - (w.odd ??= Date.now()) < 20 * 6e4) return null }
+  if (day(z) < day({ t }) && t - z.t > DAY / 2) return null
+  const apart = (x: Bar, y?: Bar) => !!y && Math.abs(x.c / y.c - 1) > 0.25, last = w.s.interval.ms <= DAY ? b.findLast(x => day(x) < day(e)) : undefined
+  return apart(e, z) || (last && apart(last, d.findLast(x => day(x) === day(last)))) ? null : daysOf(d)
+}
 function check(id: string, sym: string, w: Watch) {
   const a = useStore.getState().alerts.find(x => x.id === id)
   const bars = w.s.bars, n = bars.length
   if (!a?.active || w.s.status !== 'ready' || n < 2) return
-  const now = Date.now(), b = bars[n - 1], i = iv(a.interval), over = (k: number) => ended(bars, k, i, now, t => whole(sym, t))
+  const now = Date.now(), from = dated(a.conds)
+  if (from.length) { const d = closes(w, from, () => { if (watches.get(keyOf(a, sym)) === w) check(id, sym, w) }); w.wait = !d; if (!d) return; w.days = d }
+  const b = bars[n - 1], i = iv(a.interval), over = (k: number) => ended(bars, k, i, now, t => w.s.whole(t))
   if (a.expires && now > a.expires) { useStore.setState(s => ({ alerts: s.alerts.map(x => (x.id === id ? { ...x, active: false } : x)) })); return }
   if (!w.ready) { w.ready = true; w.look = { t: b.t, h: b.h, l: b.l, p: b.c }; w.judged = over(n - 1) ? b.t : bars[n - 2].t; w.fired = a.done?.[sym] ?? 0; void catchUp(a, sym, w, now) }
+  // That may have been all it was waiting for.
+  const cur = useStore.getState().alerts.find(x => x.id === id)
+  if (!cur?.active || (cur.freq === 'once' && cur.off?.includes(sym))) return
   /** When a past bar was over, or now for the running one. */
-  const at = (k: number) => Math.min(k < n - 1 || over(k) ? endOf(bars, k, i) : upTo(sym, now), now)
-  const hit = (k: number, t: number) => { w.fired = bars[k].t; fire(a, sym, bars[k].c, t, false, bars[k].t); mark(id, sym, upTo(sym, now), b.c) }
+  const at = (k: number) => Math.min(k < n - 1 || over(k) ? endOf(bars, k, i) : upTo(w.s, now), now)
+  const hit = (k: number, t: number) => { w.fired = bars[k].t; fire(a, sym, bars[k].c, t, false, bars[k].t); mark(id, sym, upTo(w.s, now), b.c) }
   const L = levelOf(a)
   if (L && a.freq !== 'close') {
     const r = touched(L.op, L.v, bars, w.look, isFormula(sym))
@@ -152,11 +174,11 @@ function check(id: string, sym: string, w: Watch) {
   }
   // Several bars can be new at once, after a pause or when prices come once an hour. Each is judged, and the newest hit counts.
   const last = a.freq === 'close' && !over(n - 1) ? n - 2 : n - 1
-  let from = last
-  while (from > 0 && bars[from - 1].t > w.judged) from--
+  let first = last
+  while (first > 0 && bars[first - 1].t > w.judged) first--
   if (a.freq === 'close' && bars[last].t <= w.judged) return
-  const all = new CondEval(bars, i.ms).all(a.conds)
-  for (let k = last; k >= from; k--) if (all[k] && bars[k].t > w.fired) { hit(k, at(k)); break }
+  const all = new CondEval(bars, i.ms, w.days).all(a.conds)
+  for (let k = last; k >= first; k--) if (all[k] && bars[k].t > w.fired) { hit(k, at(k)); break }
   w.judged = over(last) ? bars[last].t : bars[last - 1].t
 }
 
@@ -164,15 +186,16 @@ const keyOf = (a: Alert, sym: string) => `${a.id}|${sym}|${a.interval}|${JSON.st
 function sync(alerts: Alert[]) {
   const want = new Map<string, { a: Alert; sym: string }>()
   for (const a of alerts) if (a.active) for (const sym of a.symbols) if (a.freq !== 'once' || !a.off?.includes(sym)) want.set(keyOf(a, sym), { a, sym })
-  for (const [k, w] of watches) if (!want.has(k)) { w.off(); if (w.timer) clearTimeout(w.timer); release(w.s); watches.delete(k) }
+  for (const [k, w] of watches) if (!want.has(k)) { w.off(); if (w.timer) clearTimeout(w.timer); release(w.s); if (w.d) release(w.d); watches.delete(k) }
   for (const [k, { a, sym }] of want) {
     if (watches.has(k)) continue
     const s = getSeries(sym, a.interval), hold = s.hold(), w: Watch = { s, off: () => {}, look: { t: 0, h: NaN, l: NaN, p: NaN }, fired: 0, judged: 0, timer: null, ready: false, behind: true }
     watches.set(k, w)
     const quick = !!levelOf(a) && a.freq !== 'close'
     const run = () => check(a.id, sym, w)
-    const off = s.on(q => { if (q === 'status') return; if (quick) run(); else w.timer ??= setTimeout(() => { w.timer = null; run() }, 1000) })
-    w.off = () => { off(); hold() }
+    const soon = (q: string) => { if (q === 'status') return; if (quick) run(); else w.timer ??= setTimeout(() => { w.timer = null; run() }, 1000) }, off = [s.on(soon), hold]
+    if (dated(a.conds).length) { w.d = getSeries(sym, '1D'); off.push(w.d.on(soon), w.d.hold()) }
+    w.off = () => off.forEach(f => f())
     if (s.status === 'ready') setTimeout(run)
   }
 }
@@ -195,7 +218,7 @@ function begin() {
       const [id, sym] = k.split('|')
       // The last bar of a day is over when its time is, although no new price arrives to say so.
       if (w.ready && !w.behind && w.s.live && !w.timer) check(id, sym, w)
-      if (w.ready && !w.behind && w.s.live && w.s.bars.length) now.set(`${id}|${sym}`, [upTo(sym, t), w.s.bars[w.s.bars.length - 1].c])
+      if (w.ready && !w.behind && !w.wait && w.s.live && w.s.bars.length) now.set(`${id}|${sym}`, [upTo(w.s, t), w.s.bars[w.s.bars.length - 1].c])
     }
     // Remember how far each alert has been checked, so that reopening the page can look back.
     const old = (a: Alert) => (a.active ? a.symbols.filter(y => { const q = now.get(`${a.id}|${y}`); return q && (a.checked[y] !== q[0] || a.seen?.[y] !== q[1]) }) : [])
@@ -205,6 +228,6 @@ function begin() {
 export const alertState = (a: Alert): 'live' | 'waiting' | 'error' | 'other' | 'paused' => {
   const S = useStore.getState()
   if (S.guest) return S.popped ? 'other' : 'paused'
-  for (const [k, w] of watches) if (k.startsWith(`${a.id}|`)) return w.s.status === 'error' ? 'error' : w.s.live ? 'live' : 'waiting'
+  for (const [k, w] of watches) if (k.startsWith(`${a.id}|`)) return w.s.status === 'error' || w.d?.status === 'error' ? 'error' : w.s.live ? 'live' : 'waiting'
   return leader.on ? 'waiting' : 'other'
 }

@@ -2,6 +2,7 @@ import * as ta from './ta'
 import { CondEval, type Cond } from './conditions'
 import { confluence, makeCtx } from './indicators'
 import { marketStructure } from './auto'
+import type { Days } from './since'
 import type { Bar, CalcCtx, ParamDef, Params } from './types'
 
 export interface BacktestSettings {
@@ -303,8 +304,8 @@ export function runSignals(bars: Bar[], g: Signals, s: BacktestSettings, ms: num
 export function runStrategy(bars: Bar[], def: StrategyDef, p: Params, s: BacktestSettings, ms: number, from = 0): BacktestResult {
   return runSignals(bars, def.gen(makeCtx(bars, { ms }), p), s, ms, from)
 }
-export function runRules(bars: Bar[], r: RuleSet, s: BacktestSettings, ms: number, from = 0): BacktestResult {
-  const e = new CondEval(bars, ms)
+export function runRules(bars: Bar[], r: RuleSet, s: BacktestSettings, ms: number, from = 0, days?: Days): BacktestResult {
+  const e = new CondEval(bars, ms, days)
   return runSignals(bars, { long: e.all(r.long), short: e.all(r.short), exitLong: e.all(r.exitLong), exitShort: e.all(r.exitShort) }, s, ms, from)
 }
 

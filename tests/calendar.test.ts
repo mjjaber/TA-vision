@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { closed, early, future } from '../src/engine/calendar'
+import { closed, early, future, sessions } from '../src/engine/calendar'
 import { aggregate, DAY, iv } from '../src/engine/intervals'
 import type { Bar } from '../src/engine/types'
 
@@ -9,6 +9,9 @@ const daily = (end: string, n = 120) => { const out: Bar[] = []; for (let t = at
 const hourly = (end: string, n = 30, bars = 7) => daily(end, n).flatMap(d => Array.from({ length: bars }, (_, k) => bar(d.t + 14.5 * 36e5 + k * 36e5)))
 
 describe('calendar', () => {
+  it('counts trading days, also in years with days of mourning and before Juneteenth was one', () => {
+    const n = (a: string, b: string) => sessions(Date.parse(a), Date.parse(b)); expect(n('2020-01-01', '2026-12-31')).toBe(1759); expect(n('2001-09-10', '2001-09-17')).toBe(2); expect(n('1985-09-26', '1985-09-30')).toBe(2); expect(n('2021-06-18', '2021-06-18')).toBe(1); expect(n('2022-06-20', '2022-06-20')).toBe(0); expect(n('2025-01-08', '2025-01-10')).toBe(2); expect(n('2027-01-01', '2027-01-03')).toBe(0)
+  })
   it('knows when the US exchanges are closed', () => {
     const y = (n: number) => Array.from({ length: 366 }, (_, k) => Date.UTC(n, 0, 1) + k * DAY).filter(t => new Date(t).getUTCFullYear() === n && closed(t) && ![0, 6].includes(new Date(t).getUTCDay())).map(t => iso(t).slice(5))
     expect(y(2026)).toEqual(['01-01', '01-19', '02-16', '04-03', '05-25', '06-19', '07-03', '09-07', '11-26', '12-25'])

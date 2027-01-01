@@ -200,6 +200,17 @@ function Dividends({ d }: { d: Data }) {
   </section>
 }
 
+/** All share splits, new shares and parts of the company that were handed out, the latest first. */
+function Splits({ d, symbol }: { d: Data; symbol: string }) {
+  const { ev: { split }, bars } = d.me, rows = [...split].reverse().slice(0, 12), n = split.reduce((x, s) => x * parted(symbol, s)[0], 1), first = split.find(s => parted(symbol, s)[0] !== 1), words = (x: [number, number]) => { const w = splitWords(symbol, x); return w[0].toUpperCase() + w.slice(1) }
+  if (d.plain === 'index') return null
+  return <section className="card" id="rep-splits"><h3>Share splits</h3>
+    {rows.length ? <><ul className="whens">{rows.map(x => <li key={x[0]}><button type="button" className="lnk" title="Show on the chart" onClick={() => openAt(symbol, x[0] - 180 * 864e5, x[0] + 120 * 864e5)}>{date(x[0])}</button><span>{words(x)}</span></li>)}</ul>
+      <p className="note">{split.length > rows.length ? `And ${split.length - rows.length} before. ` : ''}{first && Math.abs(n - 1) > 1e-3 ? `One share from before ${date(first[0])} is ${+n.toPrecision(4)} today. ` : ''}Older prices and dividends already count {split.some(x => parted(symbol, x)[1] > 1) ? 'all of this' : 'this'}, so none of these days looks like a fall.</p></>
+      : <p className="note">{d.known ? `No share split is known here since ${date(bars[0].t, false)}.` : 'The splits are not known here right now.'}</p>}
+  </section>
+}
+
 /* ------------------------------------------------------------ page */
 
 export function ReportPage() {
@@ -240,9 +251,10 @@ export function ReportPage() {
         {mark?.like && <section className="card" id="rep-like"><h3>Moves most like it</h3><p className="note">Over the last year, once the move of the whole market is taken out. 100 would be always together.</p><table className="tb hov"><tbody>{mark.like.map(([s, v]) => { const id = idOf(s), t = st!.q.get(id); return <tr key={s} onClick={() => S.setSymbol(id)}><td><button type="button" className="lnk"><b>{label(id)}</b><small>{t?.name}</small></button></td><td className={cx('r', t && tone(t.chg))}>{t ? pct(t.chg) : ''}</td><td className="r">{v}</td></tr> })}</tbody></table>
           <button type="button" className="btn small" onClick={() => { const c = activeCell(S), colors = ['#ff9800', '#2962ff', '#ab47bc']; S.cell(c.id, { mode: 'pct', compares: mark.like!.slice(0, 3).map(([s], i) => ({ symbol: idOf(s), color: colors[i] })) }); S.set({ view: 'charts' }) }}>Compare the first three in a chart</button></section>}
       </div>
+      <Splits d={d} symbol={symbol} />
       <Months d={d} />
       <div className="cols"><Falls d={d} symbol={symbol} /><Similar d={d} symbol={symbol} /></div>
-      <p className="note end">Everything here is worked out from past daily prices. It is not financial advice.{d.me.ev.split.length ? ` Older prices already count the share splits${d.me.ev.split.slice(-3).some(x => parted(symbol, x)[1] > 1) ? ' and spin-offs' : ''}: ${d.me.ev.split.slice(-3).map(x => `${splitWords(symbol, x)} on ${date(x[0])}`).join(', ')}.` : ''}</p>
+      <p className="note end">Everything here is worked out from past daily prices. It is not financial advice.</p>
     </div>
     : err ? <Empty title="No report">{err.message} {err.kind === 'setup' ? <button type="button" className="btn small" onClick={() => S.set({ modal: { k: 'search', for: 'symbol' } })}>Choose a stock</button> : <button type="button" className="btn small" onClick={retry}>Try again</button>}{!DEMO && err.kind !== 'setup' && <button type="button" className="btn small" onClick={() => S.set({ modal: { k: 'search', for: 'symbol' } })}>Choose another stock</button>}</Empty>
     : <div className="state"><span className="spin" />Loading all daily prices of {label(symbol)}</div>}

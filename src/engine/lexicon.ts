@@ -1,13 +1,14 @@
 /** Word lists and small conversions for requests in plain English. */
 import { iv } from './intervals'
+import { sinceWords } from './since'
 
-/** What the list of the screener is ordered by: one of its columns, or the change over a number of bars. */
-export interface Rank { k: string; /** -1 puts the largest first */ d: 1 | -1; over?: number }
+/** What the list of the screener is ordered by: one of its columns, or the change over a number of bars or since a day. */
+export interface Rank { k: string; /** -1 puts the largest first */ d: 1 | -1; over?: number | string }
 const RANKED: Record<string, [string, string]> = {
   over: ['Largest rise', 'Largest fall'], chg: ['Largest rise today', 'Largest fall today'], atr: ['Most volatile', 'Least volatile'], cap: ['Largest market value', 'Smallest market value'], vol: ['Highest volume', 'Lowest volume'], rvol: ['Highest relative volume', 'Lowest relative volume'],
   hi: ['Nearest to the high', 'Farthest below the high'], rsi: ['Highest RSI', 'Lowest RSI'], adx: ['Highest ADX', 'Lowest ADX'], rating: ['Best rating', 'Worst rating'], strength: ['Strongest', 'Weakest'], yield: ['Highest dividend', 'Lowest dividend'], price: ['Highest price', 'Lowest price'], sup: ['Farthest from support', 'Nearest to support'], res: ['Farthest from resistance', 'Nearest to resistance'],
 }
-export const tellRank = (r: Rank, unit = 'bars') => `${RANKED[r.k][r.d < 0 ? 0 : 1]}${r.over ? ` over ${r.over} ${unit}` : ''} first`
+export const tellRank = (r: Rank, unit = 'bars') => `${RANKED[r.k][r.d < 0 ? 0 : 1]}${typeof r.over === 'string' ? ` ${sinceWords(r.over)}` : r.over ? ` over ${r.over} ${unit}` : ''} first`
 /** Columns to order by. The longer names come first. */
 export const COLUMN: [RegExp, string][] = [
   [/relative volume|rvol|unusual volume/, 'rvol'], [/volume/, 'vol'], [/market (?:cap(?:itali[sz]ation)?|value)|size/, 'cap'], [/(?:relative strength index|rsi)/, 'rsi'], [/adx|trend strength/, 'adx'], [/volatility|atr/, 'atr'], [/rated|rating/, 'rating'], [/(?:relative )?strength/, 'strength'], [/dividends?(?: (?:yields?|payers?|payouts?))?|(?:dividend )?yields?/, 'yield'], [/(?:share )?price|priced/, 'price'], [/(?:daily )?change|(?:daily )?gains?|move/, 'chg'], [/performance|returns?/, 'over'],
@@ -60,7 +61,7 @@ const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', '
 export const TILL = `(?:${MON} )?${YEAR}(?!\\d)`
 /** A year at the end, as in "Netflix 2022", and the words before it that make something else of it. */
 export const BARE = new RegExp(`^(?:${MON} )?${YEAR}[?.!]*$`), UNBARE = new RegExp(`^(?:since|before|until|till|after|to|by|and|or|vs|versus|in|of|at|on|than|above|below|over|under|up|down|late|early|mid|end|around|summer|winter|spring|fall|autumn|throughout|through|last|next|${MON})$|[^\\p{L}&.'-]`, 'iu')
-const STRETCH = new RegExp(`^(?:(?:(?:over|for|in|during|within|from|of) )?(?:the )?(?:(?:last|past|previous) (?:(?<n>\\d{1,3}|few|couple of) )?(?<u>day|week|month|quarter|year|decade)s?|(?<n2>\\d{1,3}) ?(?<u2>years?|yrs?|y|months?|mos?|weeks|wks?|days)|(?:this|current) (?<now>week|month|quarter|year)(?: so far)?|(?<ytd>ytd|year to date))|(?:since|starting(?: (?:in|from|since))?) (?:(?:the )?(?:start|beginning) of (?:the |this )?(?<start>year|quarter|month|week)|(?:(?:early|mid|late) )?(?=[a-z\\d])(?<m>${MON})? ?(?<y>${YEAR})?)|(?:from |between |in )?(?<m3>${MON}) ?(?:to|and|-|–|until|till|through) ?(?<m4>${MON}),? (?<y3>${YEAR})|(?:(?:in|for|from|during|over) )?(?:the )?(?<part>q[1-4]|h[12]|(?:first|second|third|fourth|last|1st|2nd|3rd|4th) (?:quarter|half))(?: of)? (?<y4>${YEAR})|(?:(?<m5>${MON}) )?(?<y5>${YEAR})(?=[?.!]*$)|(?:(?:from|between|in|during) |(?=(?:${MON} )?${YEAR} ?(?:to|and|-|–|until|till|through) ?(?:${MON} )?(?:${YEAR}|now|today|present|date)))(?:(?<m1>${MON}) )?(?<y1>${YEAR})(?: ?(?:to|and|-|–|until|till|through) ?(?:(?<m2>${MON}) )?(?<y2>${YEAR}|now|today|present|date))?(?: onwards?)?(?! ?(?:to|and|-|–|until|till|through) ?\\$?\\d))(?<chart> charts?)?(?= ?(?:$|[,;.?!)]|(?:and|with|but|compared?|on|in(?! a row)|using|daily|weekly|monthly|hourly)(?![a-z])))`)
+const STRETCH = new RegExp(`^(?:(?:(?:over|for|in|during|within|from|of) )?(?:the )?(?:(?:last|past|previous) (?:(?<n>\\d{1,3}|few|couple of) )?(?<u>day|week|month|quarter|year|decade)s?|(?<n2>\\d{1,3}) ?(?<u2>years?|yrs?|y|months?|mos?|weeks|wks?|days)|(?:this|current) (?<now>week|month|quarter|year)(?: so far)?|(?<ytd>ytd|year to date))|(?:since|starting(?: (?:in|from|since))?) (?:(?:the )?(?:start|beginning) of (?:the |this )?(?<start>year|quarter|month|week)|(?:(?<part2>early|mid|late)[ -])?(?=[a-z\\d])(?<m>${MON})? ?(?<y>${YEAR})?)|(?:from |between |in )?(?<m3>${MON}) ?(?:to|and|-|–|until|till|through) ?(?<m4>${MON}),? (?<y3>${YEAR})|(?:(?:in|for|from|during|over) )?(?:the )?(?<part>q[1-4]|h[12]|(?:first|second|third|fourth|last|1st|2nd|3rd|4th) (?:quarter|half))(?: of)? (?<y4>${YEAR})|(?:(?<m5>${MON}) )?(?<y5>${YEAR})(?=[?.!]*$)|(?:(?:from|between|in|during) |(?=(?:${MON} )?${YEAR} ?(?:to|and|-|–|until|till|through) ?(?:${MON} )?(?:${YEAR}|now|today|present|date)))(?:(?<m1>${MON}) )?(?<y1>${YEAR})(?: ?(?:to|and|-|–|until|till|through) ?(?:(?<m2>${MON}) )?(?<y2>${YEAR}|now|today|present|date))?(?: onwards?)?(?! ?(?:to|and|-|–|until|till|through) ?\\$?\\d))(?<chart> charts?)?(?= ?(?:$|[,;.?!)]|(?:and|with|but|compared?|on|in(?! a row)|using|daily|weekly|monthly|hourly|that|which|who|whose|paying|yielding|trading|above|below|near|under|over|sorted|ranked|ordered)(?![a-z])))`)
 /** The stretch of time a text begins with, and how long the words are. */
 export function stretch(text: string): { p: Period; size: number } | null {
   const m = STRETCH.exec(text), g = m?.groups
@@ -78,7 +79,8 @@ export function stretch(text: string): { p: Period; size: number } | null {
   // "In 2008 and 2020" are two years, and not the time between them. Only one can be shown, so the second is left for the note.
   if (g.y1 && !g.m2 && +(g.y2 ?? 0) > +g.y1 + 1 && /^(?!between |from ).* and /.test(m[0])) return { p: { from: at(g.m1, g.y1), to: at(g.m1, g.y1) }, size: m[0].search(/ and /) }
   if (g.y1) return done({ from: at(g.m1, g.y1), to: !g.y2 ? (/^from /.test(m[0]) ? undefined : at(g.m1, g.y1)) : /^\d/.test(g.y2) ? at(g.m2, g.y2) : undefined })
-  return g.y ? done({ from: at(g.m, g.y) }) : g.m ? done({ from: at(g.m, '0') }) : null
+  // “Since mid 2022” begins in July, “since late 2023” in October.
+  return g.y ? done({ from: g.m || !g.part2 || g.part2 === 'early' ? at(g.m, g.y) : `${g.y}-${g.part2 === 'mid' ? '07' : '10'}` }) : g.m ? done({ from: at(g.m, '0') }) : null
 }
 /** Where a stretch of time begins and ends. `days` is set when so many trading days are meant. */
 export function bounds(p: Period, now = Date.now()): { from: number; to: number; days: number } {

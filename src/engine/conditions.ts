@@ -1,5 +1,6 @@
 /** Rule conditions shared by alerts, the screener and the no-code strategy builder. */
 import { defaults, indicatorById, makeCtx, SOURCES } from './indicators'
+import { sinceWords, type Days } from './since'
 import type { Arr, Bar, CalcCtx, IndicatorOutput, Params } from './types'
 
 export type Operand =
@@ -26,7 +27,9 @@ export const reach = (cs: Cond[]) => Math.max(0, ...cs.map(c => (c.past ?? 0) + 
 
 /** Averages that never quite forget their start need several times their length before they are right. */
 const WINDOW = new Set(['sma', 'wma', 'prior', 'fromhl', 'roc', 'vol', 'rvol', 'donchian', 'mom']), simple = (o: Operand) => o.k !== 'ind' || WINDOW.has(o.id) || ((o.id === 'madist' || o.id === 'bb') && (o.p.type ?? 'SMA') === 'SMA')
-/** How many bars have to be loaded before these rules are right. */
+/** The days from which these rules count a change. */
+export const dated = (cs: Cond[]) => cs.flatMap(c => (c.k === 'cmp' ? [c.a, c.b].flatMap(o => (o.k === 'ind' ? [{ id: o.id, p: o.p }] : [])) : [{ id: c.id, p: c.p }])).flatMap(o => (o.id === 'since' ? [String(o.p.from ?? 'year')] : []))
+/** How many bars have to be loaded before these rules are right, besides the days that `dated` names. */
 export const needs = (cs: Cond[]) => Math.max(0, ...cs.map(c => {
   if (c.k === 'cmp') { const n = reach([{ ...c, past: 0 }]); return (c.past ?? 0) + (simple(c.a) && simple(c.b) ? Math.round(n * 1.1) + 20 : n * 4) }
   // A signal has lengths that the rule does not name. The heavy analyses only look back, and need nothing before that.
@@ -40,7 +43,7 @@ export const endless = (cs: Cond[]) => cs.some(c => c.k === 'cmp' && [c.a, c.b].
 export class CondEval {
   ctx: CalcCtx
   private outs = new Map<string, IndicatorOutput>()
-  constructor(public bars: Bar[], ms: number) { this.ctx = makeCtx(bars, { ms }) }
+  constructor(public bars: Bar[], ms: number, days?: Days) { this.ctx = makeCtx(bars, { ms, days }) }
 
   indicator(id: string, p: Params): IndicatorOutput {
     const key = id + JSON.stringify(p)
@@ -103,6 +106,7 @@ export function describeOperand(o: Operand): string {
   if (o.k === 'line') return 'trendline'
   const d = indicatorById.get(o.id)
   if (!d) return o.id
+  if (o.id === 'since') return `Change ${sinceWords(String(o.p.from ?? 'year'))}`
   // The length always, the other settings only up to the last one that was changed.
   const nums = d.params.filter(p => p.type === 'int' || p.type === 'float'), last = nums.findLastIndex(p => (o.p[p.k] ?? p.def) !== p.def)
   const args = nums.slice(0, Math.max(last + 1, nums.length === 1 || nums[0]?.k === 'len' ? 1 : 0)).map(p => o.p[p.k] ?? p.def)
@@ -114,9 +118,9 @@ export function describe(c: Cond): string {
   if (c.past && c.past > 1) return describe({ ...c, past: undefined }) + lately(c)
   if (c.k === 'signal') {
     const d = indicatorById.get(c.id)
-    return `${d?.short ?? c.id}: ${d?.signals?.find(s => s.k === c.sig)?.label ?? c.sig}`
+    return `${c.id === 'since' ? describeOperand({ k: 'ind', id: c.id, p: c.p, plot: 'v' }) : d?.short ?? c.id}: ${d?.signals?.find(s => s.k === c.sig)?.label ?? c.sig}`
   }
   const op = OPS.find(o => o.v === c.op)!
   if (op.unary) return `${describeOperand(c.a)} ${op.v === 'rise' ? 'rises' : 'falls'} ${c.b.k === 'num' ? c.b.v : 1} bars in a row`
-  return `${describeOperand(c.a)} ${op.label} ${describeOperand(c.b)}`
+  return `${describeOperand(c.a)} ${op.label} ${describeOperand(c.b)}${c.a.k === 'ind' && c.a.id === 'since' && c.b.k === 'num' ? '%' : ''}`
 }

@@ -4,6 +4,7 @@ import { DEFAULT_STYLE, toolById, type Drawing } from '../chart/drawings'
 import { available, isFormula, label, providerOf } from '../data/feed'
 import { indicatorById } from '../engine/indicators'
 import { ALL_INTERVALS, iv } from '../engine/intervals'
+import { sinceWords } from '../engine/since'
 import { levelOf } from '../state/alerts'
 import { startReplay } from '../state/engine'
 import { allowed, buyingPower } from '../state/paper'
@@ -201,7 +202,7 @@ function Legend({ cell, r, panes, hover }: { cell: Cell; r: CellRuntime; panes: 
 }
 function Row({ x, i, dp }: { x: IndResult; i: number; dp: number }) {
   const S = useStore.getState(), d = x.def
-  const args = d?.params.filter(p => p.type === 'int' || p.type === 'float').slice(0, 4).map(p => x.inst.params[p.k] ?? p.def).join(' ')
+  const args = d?.params.filter(p => p.type === 'int' || p.type === 'float' || p.type === 'date').slice(0, 4).map(p => { const v = x.inst.params[p.k] ?? p.def; return p.type === 'date' ? sinceWords(String(v)) : v }).join(' ')
   const pick = d?.id === 'auto_rules' && x.inst.params.rule !== 'all' ? d.params[0].options?.find(o => o.v === x.inst.params.rule)?.label : undefined
   const shown = x.inst.hidden ? [] : (x.out?.plots ?? []).map(p => ({ p, f: d?.plots.find(q => q.k === p.k) })).filter(q => q.f && q.f.type !== 'none' && !x.inst.style[q.p.k]?.hidden)
     // A plot with nothing at this bar is left out, unless the whole indicator is empty here.

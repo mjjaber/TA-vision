@@ -3,6 +3,7 @@ import { available, label, lastQuote, searchSymbols } from '../data/feed'
 import { fits, nameOf, single } from '../data/names'
 import { hourly, markets, SECTORS } from '../data/stocks'
 import { ask, tell, tellAlso, tellStudy, type Ask, type Study } from '../engine/ask'
+import { dated } from '../engine/conditions'
 import { bounds, sizeFor, tellPeriod, tellRank, type Period } from '../engine/lexicon'
 import { iv } from '../engine/intervals'
 import { stopReplay } from '../state/engine'
@@ -92,7 +93,7 @@ async function prepare(a: Ask, src: string): Promise<Ready> {
   if (apart) notes.push('One alert has the same rule for all its symbols, so please ask for them one at a time.')
   const done = (title: string, body: string[], go: (() => void) | undefined): Ready => ({ title, lines: [...body, ...(a.info ?? [])], note: notes.join(' '), go: blocked || a.turned || a.never || apart || two ? undefined : go })
   switch (a.k) {
-    case 'go': if (a.view === 'report') return done(`Open the report on ${who(sym)}`, [a.part ? { dividends: 'What it has paid, and how that grew', months: 'How each month of the year went', falls: 'How deep it fell, and how long it took to come back', like: 'The stocks that moved most like it over the last year' }[a.part] : 'Returns, dividends, falls, months of the year, and the stocks that move like it'], () => { if (S.replay.on || S.replay.picking) stopReplay(); if (sym !== cur.symbol) S.setSymbol(sym); section.show(sym, a.part ?? 'top'); S.set({ view: 'report' }) })
+    case 'go': if (a.view === 'report') return done(`Open the report on ${who(sym)}`, [a.part ? { dividends: 'What it has paid, and how that grew', splits: 'When its shares were split, and what one of them became', months: 'How each month of the year went', falls: 'How deep it fell, and how long it took to come back', like: 'The stocks that moved most like it over the last year' }[a.part] : 'Returns, dividends, falls, months of the year, and the stocks that move like it'], () => { if (S.replay.on || S.replay.picking) stopReplay(); if (sym !== cur.symbol) S.setSymbol(sym); section.show(sym, a.part ?? 'top'); S.set({ view: 'report' }) })
       if (a.view === 'portfolio') return done('Open your portfolio', ['What it is worth, what it earned, and where the risk comes from'], () => S.set({ view: 'portfolio' }))
       return done(a.view === 'market' ? 'Open the Market page' : 'Open the heatmap', [a.view === 'market' ? 'How many stocks rise, which sectors are strong, and the signals of the day' : 'Every company as a tile, coloured by its change'], () => S.set({ view: a.view }))
     case 'own': {
@@ -109,7 +110,7 @@ async function prepare(a: Ask, src: string): Promise<Ready> {
       if (!DEMO && !hourly() && [...a.also, a.rank].some(x => x?.k === 'strength' || x?.k === 'yield')) notes.push('Strength and dividends need the collected prices of all companies.')
       const some = a.conds.length || a.also.length || named || a.rank, daily = (bars ?? '1D') === '1D'
       if (!some) notes.push('Say what to look for, such as “RSI below 30” or “above the 200-day average”.')
-      return done(sector && named ? `Find ${sector.label.toLowerCase()} stocks` : named ? `Find stocks: ${named.label.toLowerCase()}` : 'Find stocks', [...a.conds.map(tell), ...a.also.map(tellAlso), ...(a.rank ? [tellRank(a.rank, daily ? 'trading days' : 'bars')] : []), ...(some ? [size(bars ?? '1D')] : [])], some ? () => S.set({ view: 'screener', screen: { ...S.screen, src: DEMO || src === 'SIM' ? 'SIM' : named?.id ?? 'all', n: hourly() ? 500 : 100, i: bars ?? '1D', conds: a.conds, also: a.also, pre: 0, over: a.rank?.over ?? 0, sort: a.rank ? { k: a.rank.k, d: a.rank.d } : S.screen.sort.k === 'over' ? { k: 'cap', d: -1 } : S.screen.sort } }) : undefined)
+      return done(sector && named ? `Find ${sector.label.toLowerCase()} stocks` : named ? `Find stocks: ${named.label.toLowerCase()}` : 'Find stocks', [...a.conds.map(tell), ...a.also.map(tellAlso), ...(a.rank ? [tellRank(a.rank, daily ? 'trading days' : 'bars')] : []), ...(some ? [size(bars ?? '1D')] : [])], some ? () => S.set({ view: 'screener', screen: { ...S.screen, src: DEMO || src === 'SIM' ? 'SIM' : named?.id ?? 'all', n: hourly() ? 500 : 100, i: bars ?? '1D', conds: a.conds, also: a.also, pre: 0, over: a.rank?.over ?? dated(a.conds)[0] ?? 0, sort: a.rank ? { k: a.rank.k, d: a.rank.d } : S.screen.sort.k === 'over' ? { k: 'cap', d: -1 } : S.screen.sort } }) : undefined)
     }
     case 'alert': {
       if (!a.conds.length) notes.push('Say when, such as “closes above 350” or “RSI falls below 30”.')

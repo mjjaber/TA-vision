@@ -7,7 +7,7 @@ import { mendBars } from '../engine/mend'
 import type { Market } from '../engine/study'
 import type { Bar, Events } from '../engine/types'
 import { plain, starts, core } from './names'
-import { FeedError, jitter, loop, type Provider, type Quote, type SymbolInfo, type Ticker } from './provider'
+import { type Known, FeedError, jitter, loop, type Provider, type Quote, type SymbolInfo, type Ticker } from './provider'
 
 /* ------------------------------------------------------------ format */
 
@@ -97,6 +97,7 @@ function file(q: Row, part: Part): Promise<File> {
   if (kept.size > 40) kept.delete(kept.keys().next().value!)
   return p
 }
+const knows = (q: Row): Known => ({ t: q.t, z: !!q.z, w: stamp(q) }), given = new WeakMap<Bar[], Known | null>()
 const bars = async (q: Row, part: Part) => (await file(q, part)).bars
 /** Has the past changed, as after a share split? Small corrections do not count. */
 const moved = (was: Bar[], now: Bar[]) => { const by = new Map(now.slice(-400).map(b => [b.t, b.c])); return was.slice(-20, -1).some(b => { const c = by.get(b.t); return c !== undefined && Math.abs(c / b.c - 1) > 0.02 }) }
@@ -112,7 +113,7 @@ export const collected: Omit<Provider, 'id' | 'name'> & { list(id: string, n: nu
   note: 'The largest companies in the US, and the main funds and indices. Prices are collected about once an hour while the US market is open',
   intervals: ['5m', '1h', '1D'], session: true, every: REFRESH,
   async history(sym, i, { end = Infinity, limit }) {
-    const q = await row(sym), now = await bars(q, i.key as Part), last = (b: Bar[]) => mendBars(sym, b).filter(x => x.t < end).slice(-limit)
+    const q = await row(sym), f = await file(q, i.key as Part), now = f.bars, last = (b: Bar[]) => { const r = mendBars(sym, b).filter(x => x.t < end).slice(-limit); given.set(r, f.late ? null : knows(q)); return r }
     if (i.key !== '1D' || now.filter(b => b.t < end).length >= limit) return last(now)
     return last([...(await bars(q, 'old')).filter(b => b.t < (now[0]?.t ?? Infinity)), ...now])
   },
@@ -130,7 +131,8 @@ export const collected: Omit<Provider, 'id' | 'name'> & { list(id: string, n: nu
           if (x !== old) for (const b of x.bars) if (b.t >= seen) { cb(b); seen = b.t }
           if (!x.late) { t = stamp(q); was = Promise.resolve(x) }
         }
-        st(true)
+        // The list can be newer than the bars, and two sizes of bars do not arrive together.
+        st(true, stamp(q) <= t ? knows(q) : undefined)
       } catch { st(false) }
       return jitter(REFRESH)
     }, keep, jitter(REFRESH))
@@ -143,6 +145,7 @@ export const collected: Omit<Provider, 'id' | 'name'> & { list(id: string, n: nu
   },
   async quotes(syms) { const { by } = await index(); return syms.flatMap((s): Quote[] => { const q = by.get(s); return q ? [quote(q)] : [] }) },
   asOf: sym => got?.by.get(sym)?.t,
+  known: b => given.get(b),
   whole: (sym, t) => { const q = got?.by.get(sym); return !!q && (q.t >= t || !!q.z) },
   // The closing auction can come a little after the last bar. On London's half days the index is stamped four hours later.
   over: (sym, from, to) => { const q = got?.by.get(sym); return !!q?.z && q.t >= from && q.t < to + (q.k === 'Index' ? 5 : 1) * 36e5 },

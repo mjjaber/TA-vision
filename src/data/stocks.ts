@@ -152,7 +152,7 @@ const now = () => (hourly() ? collected : live)
 export const yahooProvider: Provider = {
   id: 'STOCK', name: 'Yahoo Finance', session: true,
   get note() { return now().note }, get intervals() { return now().intervals }, get every() { return now().every },
-  history: (...a) => now().history(...a), stream: (...a) => now().stream(...a), quotes: (...a) => now().quotes(...a), search: (...a) => now().search(...a), events: async s => mendEvents(s, await now().events!(s)), written: async s => (await now().written?.(s)) ?? 0, asOf: s => now().asOf!(s), whole: (s, t) => now().whole?.(s, t) ?? true, over: (...a) => now().over?.(...a) ?? false,
+  history: (...a) => now().history(...a), stream: (...a) => now().stream(...a), quotes: (...a) => now().quotes(...a), search: (...a) => now().search(...a), events: async s => mendEvents(s, await now().events!(s)), written: async s => (await now().written?.(s)) ?? 0, asOf: s => now().asOf!(s), known: b => now().known?.(b), whole: (s, t) => now().whole?.(s, t) ?? true, over: (...a) => now().over?.(...a) ?? false,
 }
 
 /* ------------------------------------------------------------ market lists */
@@ -200,7 +200,8 @@ export const twelve: Provider = {
   id: 'TD', name: 'Twelve Data', note: 'Stocks, funds and indices with your own free key', intervals: ['1m', '5m', '15m', '30m', '45m', '1h', '2h', '4h', '1D', '1W', '1M'], session: true, every: 120000,
   async history(sym, i, { end, limit }) {
     const k = needKey()
-    const r = await td(`/time_series?symbol=${encodeURIComponent(sym)}&interval=${tdWire(i.key)}&outputsize=${Math.min(5000, limit)}&order=ASC&timezone=UTC${end ? `&end_date=${new Date(end - 1000).toISOString().slice(0, 19)}` : ''}${k}`)
+    // No older days is an answer, not a failure.
+    const r = await td(`/time_series?symbol=${encodeURIComponent(sym)}&interval=${tdWire(i.key)}&outputsize=${Math.min(5000, limit)}&order=ASC&timezone=UTC${end ? `&end_date=${new Date(end - 1000).toISOString().slice(0, 19)}` : ''}${k}`).catch(e => { if (end && /no data is available/i.test((e as Error).message)) return {}; throw e })
     return (r.values ?? []).map((v: any) => ({ t: Date.parse(v.datetime.length > 10 ? `${v.datetime.replace(' ', 'T')}Z` : `${v.datetime}T00:00:00Z`), o: +v.open, h: +v.high, l: +v.low, c: +v.close, v: +(v.volume ?? 0) })).filter((b: Bar) => !end || b.t < end)
   },
   // The free plan allows eight requests a minute, so updates are spaced out.

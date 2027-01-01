@@ -5,6 +5,7 @@ import { falling, parted, share, splitWords } from '../engine/dividends'
 import { C, defaults, indicatorById, makeCtx, projectHTF } from '../engine/indicators'
 import { baseInterval, bucketEnd, iv, type Interval } from '../engine/intervals'
 import { footprint, niceStep } from '../engine/profile'
+import { daysOf, isFrom, type Days } from '../engine/since'
 import * as tf from '../engine/transforms'
 import type { Arr, Bar, CalcCtx, Events, IndicatorDef, IndicatorOutput, Marker } from '../engine/types'
 import type { Trade } from '../engine/backtest'
@@ -221,8 +222,32 @@ export class CellRuntime {
     const want = new Set<string>()
     for (const c of this.cell.compares) { want.add(`${c.symbol}|${this.cell.interval}`); this.learn(c.symbol) }
     for (const i of this.cell.inds) if (i.tf && iv(i.tf).ms > this.iv.ms) want.add(`${this.cell.symbol}|${i.tf}`)
+    if (this.dates.length && iv(this.cell.interval).key !== '1D') want.add(`${this.cell.symbol}|1D`)
     for (const [k, v] of this.extra) if (!want.has(k)) { v.off(); release(v.s); this.extra.delete(k) }
     for (const k of want) if (!this.extra.has(k)) { const cutAt = k.lastIndexOf('|'), s = getSeries(k.slice(0, cutAt), k.slice(cutAt + 1)); this.extra.set(k, { s, off: s.on(q => { if (q !== 'tick') { this.compute(true); this.emit(); const x = this.extra.get(k); if (x) this.reach(x) } }), busy: false }) }
+  }
+  private tested: string[] = []
+  /** The days from which the indicators, and the rules that are being tested, count a change. */
+  private get dates() { return [...this.tested, ...this.cell.inds.filter(i => i.id === 'since').map(i => String(i.params.from ?? 'year'))].filter(isFrom) }
+  ask(f: string[]) { if (f.join() !== this.tested.join()) { this.tested = f; this.wire(); this.deep(); this.emit() } }
+  private get daily() { return this.iv.key === '1D' ? this.series : this.extra.get(`${this.cell.symbol}|1D`)?.s }
+  private closes: { k: string; v: Days } | null = null
+  /** The closes of each day, which such a change is counted from on bars of every size. */
+  get days(): Days | undefined {
+    const s = this.dates.length ? this.daily : null, b = s?.status !== 'ready' ? [] : s === this.series ? this.raw : this.line(s, this.cell.symbol, s.interval), z = b.at(-1)
+    if (!z) return undefined
+    const k = `${this.cell.symbol}|${b.length}|${b[0].t}|${b[0].c}|${z.t}|${z.c}`
+    return (this.closes?.k === k ? this.closes : (this.closes = { k, v: daysOf(b) })).v
+  }
+  private seeking = new Set<Series>()
+  /** They have to go back to before the day. */
+  private deep() {
+    const s = this.daily, a = s?.bars[0]?.t, b = this.raw
+    if (!s || this.seeking.has(s) || s.status !== 'ready' || s.done || a === undefined || !b.length) return
+    const t = Math.min(...this.dates.map(f => (f === 'year' ? Date.UTC(new Date(b[s === this.series ? b.length - 1 : 0].t).getUTCFullYear(), 0, 1) : Date.parse(f.split('/')[0])) - 10 * 864e5))
+    if (!(t < a)) return
+    this.seeking.add(s)
+    void s.until(t, 20000).finally(() => { this.seeking.delete(s); if (!this.dead && s.bars[0]?.t < a) this.deep() })
   }
   /** Compared symbols and longer bars go back as far as the chart does. */
   private reach(x: { s: Series; busy: boolean }) {
@@ -243,11 +268,12 @@ export class CellRuntime {
   compute(all: boolean) {
     const bars = this.bars
     if (!bars.length) { this.push(); return }
+    if (all) this.deep()
     const t0 = performance.now(), done = this.done, hk = `${bars.length}|${bars[bars.length - 1].t}|${done}`
     const heavy = all || hk !== this.heavyKey
     this.heavyKey = hk
-    const s = this.env.settings, extra = new Map<string, Arr>()
-    const ctx = makeCtx(bars, { ms: this.iv.ms, done, up: s.up, down: s.down, view: this.view, extra })
+    const s = this.env.settings, extra = new Map<string, Arr>(), days = this.days
+    const ctx = makeCtx(bars, { ms: this.iv.ms, done, up: s.up, down: s.down, view: this.view, extra, days })
     // Averaged candles sit on the same bars as the real ones. Bricks do not.
     let real: CalcCtx | null = null
     const shaped = bars !== this.raw, aligned = bars.length === this.raw.length && this.cell.type === 'heikin'
@@ -270,9 +296,9 @@ export class CellRuntime {
           const ext = i.tf && !def.own && iv(i.tf).ms > this.iv.ms ? this.extra.get(`${this.cell.symbol}|${i.tf}`) : null
           if (ext) {
             const hb = this.line(ext.s, this.cell.symbol, iv(i.tf!))
-            r.out = hb.length ? projectHTF(def.calc(makeCtx(hb, { ms: iv(i.tf!).ms, up: s.up, down: s.down }), p), hb, bars, i.wait ?? true) : null
+            r.out = hb.length ? projectHTF(def.calc(makeCtx(hb, { ms: iv(i.tf!).ms, up: s.up, down: s.down, days }), p), hb, bars, i.wait ?? true) : null
             if (ext.s.status === 'error') r.error = ext.s.error?.message
-          } else r.out = def.calc(def.real && shaped ? (real ??= makeCtx(this.raw, { ms: this.iv.ms, done, up: s.up, down: s.down, view: this.view, extra })) : ctx, p)
+          } else r.out = def.calc((def.real && shaped) || (i.id === 'since' && aligned) ? (real ??= makeCtx(this.raw, { ms: this.iv.ms, done, up: s.up, down: s.down, view: this.view, extra, days })) : ctx, p)
         } catch (e) { const q = errorOf(e); r.out = null; r.error = q.line ? `Line ${q.line}: ${q.msg}` : q.msg }
       }
       r.out?.plots.forEach(p => extra.set(`ind:${i.uid}:${p.k}`, p.v))

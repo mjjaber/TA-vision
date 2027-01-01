@@ -108,6 +108,13 @@ describe('alerts over a day', () => {
     price = t => (t > at(16) ? 103 : 100); await open(); add({ ...above, freq: 'close' }); await run(at(23, 50)); expect(log()).toEqual([]); await run(at(25, 0)); expect(log()).toEqual(['31T00:00'])
     price = () => 100; await shut(); await open(); await run(at(24 + 16)); expect(log()).toHaveLength(1)
   })
+  it('counts a change since a day from daily closes, also on short bars', async () => {
+    // 5% since December 24 although no day since then is up by 5%. The bars of one minute do not go back that far.
+    const since = (v: number) => ({ conds: [{ k: 'cmp', a: { k: 'ind', id: 'since', p: { from: '2026-12-24' }, plot: 'v' }, op: '>', b: { k: 'num', v } }], interval: '1m' })
+    grain = MIN; price = t => (t < Date.UTC(2026, 11, 24) ? 100 : t > at(16) ? 105.5 : 104); await open(); add(since(5)); await run(at(15, 50)); expect(log()).toEqual([]); await run(at(16, 5)); expect(log()).toEqual(['30T16:01'])
+    // The daily prices are asked for again when they did not come. What is reported as missed is not reported once more.
+    await shut(); store.clear(); down = true; await open(); add(since(5)); await run(at(16, 10)); expect(log()).toEqual([]); down = false; await run(at(16, 30)); expect(log()).toEqual(['30T16:02 missed'])
+  })
   it('starts to watch when the connection comes back', async () => {
     down = true; await open(); add({}); await run(at(15, 2)); expect(mods.a.alertState(mods.s.useStore.getState().alerts[0])).toBe('error')
     down = false; await run(at(15, 10)); expect(mods.a.alertState(mods.s.useStore.getState().alerts[0])).toBe('live'); price = t => (t > at(15, 30) ? 103 : 100); await run(at(15, 32)); expect(log()).toHaveLength(1)
@@ -135,5 +142,58 @@ describe('two windows', () => {
   it('a window in the background follows completely', async () => {
     const a = await window(); a.save(); const b = await window(); b.useStore.getState().setSymbol('STOCK:KO'); b.save(); a.adopt(store.get('ta-vision:v1')!, true)
     expect(a.activeCell(a.useStore.getState()).symbol).toBe('STOCK:KO'); a.useStore.getState().setInterval('1h'); a.save(); expect(JSON.parse(store.get('ta-vision:v1')!).layouts[0].cells[0]).toMatchObject({ symbol: 'STOCK:KO', interval: '1h' })
+  })
+})
+
+describe('alerts since a day, with prices from files', () => {
+  const D = 864e5, open = (d: number) => new Date(d).getUTCDay() % 6 > 0 && d !== Date.UTC(2026, 11, 25) && d !== Date.UTC(2027, 0, 1)
+  let price: (t: number) => number, past: (t: number, now: number) => number, s: typeof import('../src/state/store')
+  /** The files are written seven minutes past each hour while the market is open. */
+  const written = (now: number) => { for (let w = Math.floor(now / H) * H + 7 * MIN; ; w -= H) { const d = Math.floor(w / D) * D; if (w <= now && open(d) && w > d + 14.5 * H && w < d + 21.2 * H) return w } }
+  const bars = (step: number, now: number, n: number) => {
+    const out: Bar[] = []
+    for (let d = Math.floor(now / D) * D; out.length < n; d -= D) if (open(d)) { const day: Bar[] = []; for (let t = d + 14.5 * H; t < Math.min(d + 21 * H, now); t += step) { const p = price(Math.min(t + step, d + 21 * H, now) - 1) * past(t, now); day.push({ t: step === D ? d : t, o: p, h: p, l: p, c: p, v: 5 }) } out.unshift(...day) }
+    return out.slice(-n)
+  }
+  async function start(now: number, alerts: [string, string, number][], freq = 'bar') {
+    vi.resetModules(); vi.setSystemTime(now); (await import('../src/data/stocks')).setHourly(true)
+    const { pack } = await import('../src/data/files'); s = await import('../src/state/store')
+    vi.stubGlobal('fetch', async (u: string) => {
+      const p = new URL(u).pathname.split('/data/')[1], w = written(Date.now()), t = Math.min(w, Math.floor(w / D) * D + 21 * H)
+      if (p === 'index.json') return new Response(JSON.stringify({ at: w, rows: [{ s: 'AAPL', n: 'Apple', k: 'Stock', p: price(t - 1), g: 0, t, w, v: 1, h: 1, l: 1, f: 0, e: 2, ...(w > t ? { z: 1 } : {}) }] }))
+      return p[0] === 'e' ? new Response('', { status: 404 }) : new Response(pack(p[0] === 'y' ? bars(D, w, 900).slice(0, -600) : bars({ d: D, h: H, m: 5 * MIN }[p[0]]!, w, 600), w) as BodyInit)
+    })
+    ;(await import('../src/state/alerts')).startAlerts()
+    s.useStore.setState({ alerts: alerts.map(([from, interval, v], k) => ({ id: `a${k}`, name: interval, symbols: ['STOCK:AAPL'], interval, conds: [{ k: 'cmp', a: { k: 'ind', id: 'since', p: { from }, plot: 'v' }, op: v < 0 ? '<' : '>', b: { k: 'num', v } }], freq, active: true, created: now, expires: null, note: '', webhook: '', sound: false, checked: {}, fired: 0, lastFired: null }) as any) })
+  }
+  const log = () => s.useStore.getState().log.map(e => e.name)
+  beforeEach(() => { price = () => 100; past = () => 1; vi.useFakeTimers({ now: 0 }); vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {} }); vi.stubGlobal('navigator', {}); vi.stubGlobal('location', { origin: 'http://t.test', hostname: 't.test', href: 'http://t.test/' }) })
+  afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals() })
+  const wait = (to: number) => vi.advanceTimersByTimeAsync(to - Date.now())
+
+  it('are not fooled by a share split while the page is open', async () => {
+    // Ten for one on December 30, and the price is up by 2%.
+    const ex = Date.UTC(2026, 11, 30, 14, 30); price = t => (t < ex ? 100 : 10.2); past = (t, now) => (now > ex && t < ex ? 0.1 : 1)
+    await start(Date.UTC(2026, 11, 30, 13), [['2026-06-01', '1h', -30], ['2026-06-01', '1D', -30], ['2026-06-01', '1W', -30], ['2026-06-01', '1h', 1]]); await wait(Date.UTC(2026, 11, 30, 16)); expect(new Set(log())).toEqual(new Set(['1h'])); expect(s.useStore.getState().alerts.map(a => a.fired > 0)).toEqual([false, false, false, true])
+  })
+  it('count from the last close of the year after a New Year asleep', async () => {
+    // From 200 at the end of 2025 down to 100, and 104 from December 31 on. In 2027 nothing has moved.
+    price = t => (t < Date.UTC(2026, 0, 1) ? 200 : t < Date.UTC(2026, 11, 31) ? 100 : 104)
+    await start(Date.UTC(2026, 11, 31, 13), [['year', '1h', 2], ['year', '1D', 2], ['year', '5m', 2]]); await wait(Date.UTC(2026, 11, 31, 14)); vi.setSystemTime(Date.UTC(2027, 0, 4, 16, 10)); await wait(Date.UTC(2027, 0, 4, 18)); expect(log()).toEqual([])
+    price = t => (t < Date.UTC(2026, 0, 1) ? 200 : t < Date.UTC(2026, 11, 31) ? 100 : t < Date.UTC(2027, 0, 4, 18) ? 104 : 107); await wait(Date.UTC(2027, 0, 4, 19, 30)); expect(new Set(log())).toEqual(new Set(['1h', '1D', '5m']))
+  })
+  it('wait for the bars themselves, not for the list of stocks', async () => {
+    // Above the line for ten minutes inside an hour that closes below it. Both the daily bars and the list are read at other moments than the hourly ones.
+    const d = Date.UTC(2026, 11, 30)
+    for (let k = 1; k <= 5; k++) {
+      let x = k * 7919; vi.spyOn(Math, 'random').mockImplementation(() => (x = (x * 1103515245 + 12345) % 2147483648) / 2147483648)
+      price = t => (t >= d + 15 * H && t < d + 15 * H + 10 * MIN ? 105 : 100)
+      await start(d + 13 * H, [['2026-06-01', '1h', 2]], 'close'); await wait(d + 20 * H); expect(log()).toEqual([])
+      vi.clearAllTimers(); vi.restoreAllMocks()
+    }
+  })
+  it('are not fooled by a small share split either', async () => {
+    const ex = Date.UTC(2026, 11, 30, 14, 30); price = t => (t < ex ? 100 : 80); past = (t, now) => (now > ex && t < ex ? 0.8 : 1)
+    await start(Date.UTC(2026, 11, 30, 13), [['2026-06-01', '5m', 5], ['2026-06-01', '1h', 5], ['2026-06-01', '4h', 5], ['2026-06-01', '1W', 5], ['2026-06-01', '1h', -5]]); await wait(Date.UTC(2026, 11, 30, 16)); expect(log()).toEqual([])
   })
 })

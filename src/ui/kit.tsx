@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { SOURCES } from '../engine/indicators'
+import { isFrom } from '../engine/since'
 import type { ParamDef, Params, ParamValue } from '../engine/types'
 import { Icon } from './icons'
 import { NOSAVE } from '../state/store'
@@ -52,6 +53,8 @@ export function Pop({ trigger, children, align = 'left', label, className, cls, 
     {open && <Float at={() => { const r = b.current!.getBoundingClientRect(); return { x: align === 'left' ? r.left : r.right, y: r.bottom + 4, top: r.top - 4 } }} align={align} onClose={close} skip={b.current} className={cls} width={width}>{children}</Float>}
   </>
 }
+/** The small windows that are open, the newest last. */
+const floats: HTMLElement[] = []
 export function Float({ at, align = 'left', onClose, children, skip, className, width }: { at: () => { x: number; y: number; top?: number }; align?: 'left' | 'right'; onClose: () => void; children: ReactNode; skip?: HTMLElement | null; className?: string; width?: number }) {
   const ref = useRef<HTMLDivElement>(null), [p, setP] = useState<CSSProperties>({ visibility: 'hidden' })
   useLayoutEffect(() => {
@@ -62,10 +65,13 @@ export function Float({ at, align = 'left', onClose, children, skip, className, 
     el.querySelector<HTMLElement>('[data-autofocus],button,input')?.focus({ preventScroll: true })
   }, [])
   useEffect(() => {
-    const down = (e: PointerEvent) => { const t = e.target as Node; if (!ref.current?.contains(t) && !skip?.contains(t)) onClose() }
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onClose() } }
+    const el = ref.current!
+    floats.push(el)
+    // One that was opened from inside this one belongs to it.
+    const down = (e: PointerEvent) => { const t = e.target as Node; if (!floats.slice(floats.indexOf(el)).some(f => f.contains(t)) && !skip?.contains(t)) onClose() }
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape' && floats.at(-1) === el) { e.stopPropagation(); e.stopImmediatePropagation(); onClose() } }
     addEventListener('pointerdown', down, true); addEventListener('keydown', esc, true)
-    return () => { removeEventListener('pointerdown', down, true); removeEventListener('keydown', esc, true) }
+    return () => { floats.splice(floats.indexOf(el), 1); removeEventListener('pointerdown', down, true); removeEventListener('keydown', esc, true) }
   }, [onClose, skip])
   const nav = (e: React.KeyboardEvent) => {
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
@@ -110,6 +116,13 @@ export function Color({ value, onChange, label }: { value: string; onChange: (v:
 function Swatch({ c, on, set }: { c: string; on: boolean; set: (c: string) => void }) { const close = useClose(); return <button type="button" className={cx('sw1', on && 'on')} style={{ backgroundColor: c }} aria-label={c} onClick={() => { set(c); close() }} /> }
 
 export interface SourceOpt { v: string; label: string }
+/** One day or two. While a year is being typed the field holds a day that does not exist yet, and it is kept here until it does. */
+function Days({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
+  const [v, setV] = useState(value.split('/'))
+  useEffect(() => setV(value.split('/')), [value])
+  const set = (n: number, x: string) => { const q = v.map((o, j) => (j === n ? x : o)); setV(q); if (isFrom(q.join('/'))) onChange(q.join('/')) }
+  return <>{v.map((x, n) => <input key={n} className="in" type="date" aria-label={n ? 'To this day' : label} value={x} min="1950-01-01" max="2099-12-31" onChange={e => set(n, e.target.value)} onBlur={() => { if (!v.every(isFrom)) setV(value.split('/')) }} />)}{v.length > 1 && v.every(isFrom) && v[0] > v[1] && <small className="warn">The second day has to come after the first.</small>}</>
+}
 export function ParamFields({ defs, value, onChange, sources = [] }: { defs: ParamDef[]; value: Params; onChange: (p: Params) => void; sources?: SourceOpt[] }) {
   const set = (k: string, v: ParamValue) => onChange({ ...value, [k]: v })
   return <div className="params">{defs.map(d => {
@@ -118,6 +131,7 @@ export function ParamFields({ defs, value, onChange, sources = [] }: { defs: Par
     return <Field key={d.k} label={d.label}>{
       d.type === 'int' || d.type === 'float' ? <Num label={d.label} value={Number(v)} min={d.min} max={d.max} step={d.type === 'int' ? 1 : d.step} onChange={x => set(d.k, d.type === 'int' ? Math.round(x) : x)} />
       : d.type === 'color' ? <Color label={d.label} value={String(v)} onChange={x => set(d.k, x)} />
+      : d.type === 'date' ? <span className="days"><select className="in" aria-label={`${d.label}: kind`} value={v === 'year' ? 'year' : String(v).includes('/') ? 'span' : 'day'} onChange={e => { const a = v === 'year' ? `${new Date().getFullYear() - 1}-01-01` : String(v).split('/')[0]; set(d.k, { year: 'year', day: a, span: `${a}/${a.slice(0, 4)}-12-31` }[e.target.value]!) }}><option value="year">Each year’s beginning</option><option value="day">A day</option><option value="span">A time with an end</option></select>{v !== 'year' && <Days key={String(v).split('/').length} label={d.label} value={String(v)} onChange={x => set(d.k, x)} />}</span>
       : <select className="in" value={String(v)} onChange={e => set(d.k, e.target.value)}>{d.type === 'source' ? <>{SOURCES.map(o => <option key={o} value={o}>{o[0].toUpperCase() + o.slice(1)}</option>)}{sources.map(o => <option key={o.v} value={o.v}>{o.label}</option>)}</> : d.options?.map(o => <option key={o.v} value={o.v}>{o.label}</option>)}</select>
     }</Field>
   })}</div>

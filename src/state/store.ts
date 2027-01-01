@@ -54,7 +54,7 @@ export interface Replay { on: boolean; picking: boolean; now: number; playing: b
 export type Modal = null | { k: 'search'; seed?: string; for: 'symbol' | 'compare' | 'watch' } | { k: 'indicators' } | { k: 'indicator'; uid: string } | { k: 'alert'; alert?: Alert; preset?: Partial<Alert> } | { k: 'settings' } | { k: 'layouts' } | { k: 'drawing'; id: string } | { k: 'goto' } | { k: 'share' } | { k: 'help' } | { k: 'interval'; seed?: string }
 /** What the screener is set to. Kept while the page is open. */
 export interface MarketView { tab: 'today' | 'signals' | 'test'; rule: string; when: '0' | '2'; dir: 'all' | 'up' | 'dn'; sector: string; sort: 'rec' | 'str' | 'chg' | 'hi' }
-export interface Screen { src: string; n: number; i: string; conds: Cond[]; also: Also[]; pre: number; /** bars of an extra column with the change, 0 for none */ over: number; sort: { k: string; d: 1 | -1 } }
+export interface Screen { src: string; n: number; i: string; conds: Cond[]; also: Also[]; pre: number; /** bars of an extra column with the change, or the day it is counted from, 0 for none */ over: number | string; sort: { k: string; d: 1 | -1 } }
 export interface Toast { id: string; text: string; kind: 'info' | 'alert' | 'error' }
 
 export interface State extends Persisted {

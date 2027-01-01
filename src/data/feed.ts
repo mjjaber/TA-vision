@@ -2,7 +2,7 @@ import { aggregate, baseInterval, bucketStart, iv, type Interval } from '../engi
 import { adjusted } from '../engine/dividends'
 import type { Bar, Events } from '../engine/types'
 import { learn } from './names'
-import { FeedError, jitter, loop, type Provider, type Quote, type Stop, type SymbolInfo } from './provider'
+import { FeedError, jitter, loop, type Known, type Provider, type Quote, type Stop, type SymbolInfo } from './provider'
 import { sim } from './sim'
 import { twelve, yahooProvider } from './stocks'
 
@@ -121,6 +121,8 @@ export class Series {
   status: Status = 'loading'
   error: FeedError | null = null
   live = false
+  /** How fresh these bars are. Null if they are behind, undefined if the source does not tell. */
+  known: Known | null | undefined
   /** No older bars exist. */
   done = false
   loadingMore = false
@@ -158,7 +160,7 @@ export class Series {
   }
 
   async start() {
-    this.status = 'loading'; this.error = null
+    this.status = 'loading'; this.error = null; this.done = false
     this.emit('status')
     try {
       if (isFormula(this.symbol)) { await this.startFormula(); return }
@@ -170,27 +172,41 @@ export class Series {
       if (!this.base) throw new FeedError(`There are no ${this.interval.label} bars here. The shortest for this stock is ${iv(p.intervals[0]).label}, and longer ones have to be a multiple of that.`, 'symbol')
       const ratio = Math.max(1, Math.round(this.interval.ms / this.base.ms))
       let raw = await p.history(this.sym, this.base, { limit: PAGE })
+      const known = p.known?.(raw)
       // Custom intervals need several native bars each, so fetch more up front.
       for (let k = 1; k < Math.min(ratio, 6) && raw.length && !this.dropped; k++) { const older = await p.history(this.sym, this.base, { limit: PAGE, end: raw[0].t }).catch(() => []); if (!older.length) break; raw = [...older, ...raw] }
       if (this.dropped) return
       if (!raw.length) throw new FeedError(`No data for ${this.sym} at this interval.`, 'symbol')
-      this.raw = raw
+      this.raw = raw; this.known = known
       this.rebuild()
       this.status = 'ready'
       this.tries = 0
       this.epoch++
       this.emit('history')
-      this.stop = p.stream(this.sym, this.base, raw[raw.length - 1].t, b => this.tick(b), live => this.setLive(live), () => this.awake > 0, () => { if (!this.dropped) this.retry() })
+      this.stop = p.stream(this.sym, this.base, raw[raw.length - 1].t, b => this.tick(b), (live, known) => { this.setLive(live); this.fresh(known) }, () => this.awake > 0, () => { if (!this.dropped) this.retry() })
     } catch (e) { if (!this.dropped) this.fail(e) }
   }
   private setLive(live: boolean) {
     if (live === this.live) return
     this.live = live
     // After a dropped connection, refetch the recent bars that were missed.
-    if (live && this.wasLive && this.p && this.base) this.p.history(this.sym, this.base, { limit: PAGE }).then(b => { b.forEach(x => this.put(x)); this.rebuild(); this.epoch++; this.emit('history') }, () => {})
+    if (live && this.wasLive && this.p && this.base) this.p.history(this.sym, this.base, { limit: PAGE }).then(b => { b.forEach(x => this.put(x)); this.rebuild(); this.known = this.p?.known?.(b) ?? this.known; this.epoch++; this.emit('history') }, () => {})
     if (live) this.wasLive = true
     this.emit('status')
   }
+  private fresh(k?: Known) {
+    const o = this.known
+    if (!k || (o && o.w === k.w && o.t === k.t && o.z === k.z)) return
+    this.known = k; this.emit('tick')
+  }
+  /** Time of the newest price in these bars. The list of all stocks may know a newer one already. */
+  get asOf(): number | undefined {
+    if (!this.formula) return this.known?.t ?? asOf(this.symbol)
+    const ts = this.legs.flatMap(l => l.asOf ?? [])
+    return ts.length ? Math.min(...ts) : undefined
+  }
+  /** Do these bars hold everything that happened before `t`? */
+  whole(t: number): boolean { return this.formula ? this.legs.every(l => l.whole(t)) : this.known === undefined ? whole(this.symbol, t) : !!this.known && (this.known.t >= t || this.known.z) }
   private put(b: Bar) {
     const r = this.raw, n = r.length
     if (!n || b.t > r[n - 1].t) r.push(b)

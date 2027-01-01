@@ -5,6 +5,7 @@ import { isFormula, parseFormula, providerOf } from '../data/feed'
 import { OPS, type Cond, type Operand } from '../engine/conditions'
 import { defaults, indicatorById } from '../engine/indicators'
 import { parseInterval } from '../engine/intervals'
+import { isFrom } from '../engine/since'
 import type { ParamDef, Params } from '../engine/types'
 
 type Any = any
@@ -35,6 +36,7 @@ function param(d: ParamDef, v: unknown): Params[string] {
   if (d.type === 'int' || d.type === 'float') { const n = num(v, d.min ?? -1e9, d.max ?? 1e9, d.def as number); return d.type === 'int' ? Math.round(n) : n }
   if (d.type === 'bool') return typeof v === 'boolean' ? v : d.def
   if (d.type === 'color') return color(v, String(d.def))
+  if (d.type === 'date') return isFrom(v) ? v : d.def
   if (d.type === 'select') return d.options?.some(o => o.v === v) ? (v as string) : d.def
   return typeof v === 'string' ? v.slice(0, 120) : d.def
 }

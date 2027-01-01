@@ -18,7 +18,7 @@ export type Params = Record<string, ParamValue>
 export interface ParamDef {
   k: string
   label: string
-  type: 'int' | 'float' | 'bool' | 'source' | 'select' | 'color'
+  type: 'int' | 'float' | 'bool' | 'source' | 'select' | 'color' | /** a day, or “year” for the beginning of each year */ 'date'
   def: ParamValue
   min?: number
   max?: number
@@ -167,6 +167,8 @@ export interface CalcCtx {
   view?: [number, number]
   /** Interval in ms. */
   ms: number
+  /** The closes of each day, for a change that is counted from a day. */
+  days?: { t: ArrayLike<number>; c: ArrayLike<number> }
   up: string
   down: string
 }

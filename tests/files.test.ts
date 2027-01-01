@@ -10,7 +10,7 @@ import { iv } from '../src/engine/intervals'
 import { restore } from '../src/state/store'
 import symbols from '../tools/symbols.json'
 import type { Bar } from '../src/engine/types'
-import { collect, join2, joinEvents, type Options } from '../tools/collect'
+import { collect, join2, joinEvents, ours, type Options } from '../tools/collect'
 import { publishing } from '../tools/publishing'
 
 const DAY = 864e5, H = 36e5, T = Date.UTC(2026, 11, 31, 20, 20)
@@ -31,6 +31,12 @@ describe('price files', () => {
     expect(join2(old, [mk(2, 102), mk(4, 104), mk(6, 106)])!.map(b => b.t)).toEqual([1, 2, 3, 4, 6])
     // After a split, prices no longer match. The same goes for a gap in between.
     expect(join2(old, [mk(3, 51.5), mk(4, 52)])).toBeNull(); expect(join2(old, [mk(9, 109)])).toBeNull()
+  })
+  it('leave out short bars of the company that had the ticker before', () => {
+    const D = 864e5, daily = Array.from({ length: 40 }, (_, k) => mk(k * D, 100 + k)), hours = (c: (k: number) => number) => daily.flatMap((b, k) => [0, 1, 2].map(h => mk(b.t + h * 36e5, c(k))))
+    expect(ours(hours(k => (k < 20 ? 10 : 100 + k)), daily).map(b => b.t)[0]).toBe(20 * D); expect(ours(hours(k => (k < 20 ? 10 : 100 + k)), daily)).toHaveLength(60)
+    // A bad day is no other company, and if the newest do not fit, it is the daily ones that may be wrong.
+    expect(ours(hours(k => (k === 20 ? 10 : 100 + k)), daily)).toHaveLength(120); expect(ours(hours(k => (100 + k) * 2), daily)).toHaveLength(120); expect(ours([], daily)).toEqual([])
   })
 })
 

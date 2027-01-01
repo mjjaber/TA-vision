@@ -6,8 +6,9 @@ import { simMarket } from '../data/sim'
 import { hourly, marketList, marketMap, markets, SECTORS } from '../data/stocks'
 import { ratingLabel } from '../engine/auto'
 import { tell, tellAlso } from '../engine/ask'
-import { endless, needs, type Cond } from '../engine/conditions'
+import { dated, endless, needs, type Cond } from '../engine/conditions'
 import { ALL_INTERVALS, iv } from '../engine/intervals'
+import { daysBack, isFrom, sinceWords } from '../engine/since'
 import { grouped, heat, passes, scan, treemap, type ScanRow } from '../state/scan'
 import { DEMO, useStore, type Screen } from '../state/store'
 import { csv, download } from '../state/share'
@@ -57,6 +58,7 @@ const COLS: Col[] = [
 const ranked = (src: string) => src === 'SIM' || hourly()
 const STUDIED = ['strength', 'yield']
 type State = { done: number; total: number; fail: number; err?: FeedError; why?: string; at?: number }
+const span = (from: string) => { const w = sinceWords(from); return w[0].toUpperCase() + w.slice(1) }
 /** The last complete scan, so that coming back from a chart shows it at once. */
 let last: { cfg: string; key: string; rows: ScanRow[]; st: State } | null = null
 export function Screener() {
@@ -81,13 +83,13 @@ export function Screener() {
       if (quiet && same) return
       newest.current = key
     } catch (e) { if (id === run.current) { setSt({ done: 0, total: 0, fail: 0, err: e as FeedError }); setRows([]) } return }
-    const out: ScanRow[] = [], jobs = [...list], far = endless(conds) ? 2e4 : Math.max(300, needs(conds), over + 20)
+    const out: ScanRow[] = [], jobs = [...list], since = [...dated(conds), ...(typeof over === 'string' ? [over] : [])], back = (every: boolean) => Math.max(0, ...since.map(f => daysBack(f, every))), far = (every: boolean) => (endless(conds) ? 2e4 : Math.max(300, needs(conds), typeof over === 'string' ? 0 : over + 20, i === '1D' ? back(every) : 0)), want = far(false), wants = Math.min(far(true), since.length ? 2e4 : 5000)
     let done = 0, fail = 0, why = ''
     const work = async () => {
       for (let j = jobs.shift(); j !== undefined && id === run.current; j = jobs.shift()) {
         // Simulated prices are worked out on the spot, so the page needs breaks to answer.
         const sim = j.symbol.startsWith('SIM:')
-        try { const r = scan(j.symbol, await fetchBars(j.symbol, i, sim ? Math.min(far, 5000) : far), iv(i).ms, conds, j.chg === undefined ? undefined : { chg: j.chg, vol: j.vol, cap: j.cap, name: j.name, strength: j.strength, yield: j.yield }, undefined, over); if (r) out.push(r); else fail++ } catch (e) { fail++; why ||= (e as Error).message }
+        try { const [bars, daily] = await Promise.all([fetchBars(j.symbol, i, sim ? wants : want), since.length && i !== '1D' ? fetchBars(j.symbol, '1D', back(sim)) : undefined]), r = scan(j.symbol, bars, iv(i).ms, conds, j.chg === undefined ? undefined : { chg: j.chg, vol: j.vol, cap: j.cap, name: j.name, strength: j.strength, yield: j.yield }, undefined, over, daily); if (r) out.push(r); else fail++ } catch (e) { fail++; why ||= (e as Error).message }
         done++
         if (sim) await new Promise(r => setTimeout(r))
         if (id === run.current && (done % 6 === 0 || done === list.length)) { setRows([...out]); setSt({ done, total: list.length, fail, why, at: done === list.length ? Date.now() : undefined }) }
@@ -100,7 +102,7 @@ export function Screener() {
   }
   /** A stock can have several patterns. The ones asked for are shown. */
   const asked = (k: Key) => also.flatMap(a => ('is' in a && a.k === k ? a.is : []))
-  const rules = conds.length + also.length, bars = i === '1D' ? 'days' : 'bars', cols = COLS.filter(c => !STUDIED.includes(c.k) || ranked(src)).flatMap((c): Col[] => (c.k === 'chg' && over ? [c, { k: 'over', t: `${over} ${bars}`, tip: `Change over the last ${over} ${bars === 'days' ? 'trading days' : 'bars'}`, r: (r: ScanRow) => (Number.isFinite(r.over) ? pct(r.over, 1) : ''), c: (r: ScanRow) => tone(r.over) }] : c.k === 'hi' ? [c, ...(['sup', 'res'] as const).filter(k => also.some(a => a.k === k)).map(k => ({ k, t: k === 'sup' ? 'To support' : 'To resistance', tip: 'How far the price has to go to get there', r: (r: ScanRow) => (Number.isFinite(r[k]) ? `${r[k].toFixed(1)}%` : '') }))] : asked(c.k).length ? [{ ...c, r: (r: ScanRow) => { const t = asked(c.k).filter(n => r[c.k === 'pattern' ? 'patterns' : 'candles'].includes(`|${n}|`)).join(', '); return t && t[0].toUpperCase() + t.slice(1) } }] : [c])), fits = (p: (typeof PRE)[number]) => ranked(src) || !/^(Strong|Weak) stocks$/.test(p.name)
+  const rules = conds.length + also.length, bars = i === '1D' ? 'days' : 'bars', cols = COLS.filter(c => !STUDIED.includes(c.k) || ranked(src)).flatMap((c): Col[] => (c.k === 'chg' && over ? [c, { k: 'over', ...(typeof over === 'string' ? { t: span(over), tip: over === 'year' ? 'Change from the last close of the year before' : `Change from the last close before that ${over.includes('/') ? 'time to the last one in it' : 'day'}. Stocks that came to the market later have none` } : { t: `${over} ${bars}`, tip: `Change over the last ${over} ${bars === 'days' ? 'trading days' : 'bars'}` }), r: (r: ScanRow) => (Number.isFinite(r.over) ? pct(r.over, 1) : ''), c: (r: ScanRow) => tone(r.over) }] : c.k === 'hi' ? [c, ...(['sup', 'res'] as const).filter(k => also.some(a => a.k === k)).map(k => ({ k, t: k === 'sup' ? 'To support' : 'To resistance', tip: 'How far the price has to go to get there', r: (r: ScanRow) => (Number.isFinite(r[k]) ? `${r[k].toFixed(1)}%` : '') }))] : asked(c.k).length ? [{ ...c, r: (r: ScanRow) => { const t = asked(c.k).filter(n => r[c.k === 'pattern' ? 'patterns' : 'candles'].includes(`|${n}|`)).join(', '); return t && t[0].toUpperCase() + t.slice(1) } }] : [c])), fits = (p: (typeof PRE)[number]) => ranked(src) || !/^(Strong|Weak) stocks$/.test(p.name)
   useEffect(() => { if (!fits(PRE[pre])) setPre(0) }, [src])
   useEffect(() => { const t = setTimeout(() => void go(last?.cfg === cfg), 250); return () => { clearTimeout(t); run.current++ } }, [src, n, i, ck, over])
   useEffect(() => { if (!auto) return; const t = setInterval(() => { if (!document.hidden && !working.current) void go(true) }, auto * 1000); return () => clearInterval(t) }, [auto, src, n, i, ck, over])
@@ -115,7 +117,7 @@ export function Screener() {
       <Source v={src} set={setSrc} />
       {!fixed(src) && <select className="in" aria-label="How many" value={n} onChange={e => setN(+e.target.value)}>{[25, 50, 100, 200, ...(hourly() ? [500] : [])].map(x => <option key={x} value={x}>First {x}</option>)}</select>}
       <select className="in" aria-label="Interval" value={i} onChange={e => setI(e.target.value)}>{ALL_INTERVALS.slice(1).flatMap(g => g.items).filter(k => available(src === 'SIM' ? 'SIM:QUARTZ' : 'STOCK:AAPL', k)).map(k => <option key={k} value={k}>{iv(k).label}</option>)}</select>
-      <select className="in" aria-label="Column with the change over a longer time" value={over} onChange={e => { const v = +e.target.value; put({ over: v, sort: v ? { k: 'over', d: -1 } : sort.k === 'over' ? { k: 'cap', d: -1 } : sort }) }}><option value={0}>Change: today</option>{[...new Set([5, 21, 63, 126, 250, ...(over ? [over] : [])])].sort((a, b) => a - b).map(x => <option key={x} value={x}>{`Change: ${x} ${bars}`}</option>)}</select>
+      <select className="in" aria-label="Column with the change over a longer time" value={over} onChange={e => { const s = e.target.value, v = isFrom(s) ? s : +s; put({ over: v, sort: v ? { k: 'over', d: -1 } : sort.k === 'over' ? { k: 'cap', d: -1 } : sort }) }}><option value={0}>Change: today</option>{[...new Set([5, 21, 63, 126, 250, ...(over && typeof over === 'number' ? [over] : [])])].sort((a, b) => a - b).map(x => <option key={x} value={x}>{`Change: ${x} ${bars}`}</option>)}{[...new Set(['year', ...(typeof over === 'string' ? [over] : [])])].map(x => <option key={x} value={x}>{`Change: ${sinceWords(x)}`}</option>)}</select>
       <Pop label="Custom filter" className={cx('btn', rules > 0 && 'on')} trigger={<><Icon n="filter" size={15} />{rules ? `${rules} ${rules === 1 ? 'rule' : 'rules'}` : 'Add rules'}</>} cls="pad wide"><h3>Show symbols where</h3><CondList value={conds} onChange={setConds} price={0} /></Pop>
       <input className="in" type="search" value={q} placeholder="Filter by name" aria-label="Filter by name or ticker" onChange={e => setQ(e.target.value)} />
       <span className="grow" />

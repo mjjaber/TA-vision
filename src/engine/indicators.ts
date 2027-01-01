@@ -2,6 +2,7 @@ import * as ta from './ta'
 import { candlePatterns, chartPatterns, divergences, dominantLeg, fairValueGaps, FIB_LEVELS, levels, lineAt, marketStructure, pivots, ratingLabel, technicalRating, trendlines, ultimate, zigzag } from './auto'
 import { bucketStart, DAY, iv } from './intervals'
 import { findRules, ruleById, RULES } from './rules'
+import { changeSince } from './since'
 import { ahead, pace } from './study'
 import { buyVol, niceStep, timeProfile, volumeProfile } from './profile'
 import type { Arr, Bar, CalcCtx, Fill, IndicatorDef, IndicatorOutput, Marker, ParamDef, Params, Profile, Seg, Signal, ZoneBox } from './types'
@@ -311,6 +312,7 @@ const osc = (id: string, name: string, short: string, desc: string, params: Para
 osc('cci', 'Commodity Channel Index', 'CCI', 'Distance from the average in mean deviations.', [int('len', 'Length', 20), src('hlc3')], C.blue, (x, p) => ta.cci(X(x, p), N(p, 'len')), zone(100, -100, C.blue))
 osc('willr', 'Williams %R', '%R', 'Inverted fast stochastic.', [int('len', 'Length', 14)], C.pink, (x, p) => ta.map(ta.stoch(x.c, x.h, x.l, N(p, 'len')), v => v - 100), { ...zone(-20, -80, C.pink), range: [-100, 0], level: -50 })
 osc('roc', 'Rate of Change', 'ROC', 'Percent change over N bars.', [int('len', 'Length', 9), src()], C.blue, (x, p) => ta.roc(X(x, p), N(p, 'len')))
+osc('since', 'Change Since a Date', 'Change', 'Percent change from the last close before a day you choose, or since each year began.', [{ k: 'from', label: 'From this day', type: 'date', def: 'year' }], C.blue, (x, p) => changeSince(x.t, x.c, x.ms, S(p, 'from'), x.days))
 osc('gap', 'Opening Gap', 'Gap', 'How far a bar opened above or below the close before it, in percent.', [], C.blue, x => x.o.map((o, i) => (i ? (o / x.c[i - 1] - 1) * 100 : NaN)), { columns: true })
 osc('madist', 'Distance from Average', 'Distance', 'How far the price is above or below its moving average, in percent.', [int('len', 'Length', 50), sel('type', 'Type', 'SMA', MA_TYPES), src()], C.blue, (x, p) => ta.zip(X(x, p), ta.ma(S(p, 'type'), X(x, p), N(p, 'len'), x.v), (a, b) => (b > 0 ? 100 * (a / b - 1) : NaN)))
 osc('mom', 'Momentum', 'Mom', 'Price change over N bars.', [int('len', 'Length', 10), src()], C.blue, (x, p) => ta.change(X(x, p), N(p, 'len')))
@@ -772,7 +774,7 @@ export const indicatorById = new Map(list.map(d => [d.id, d]))
 
 export const SOURCES = ['close', 'open', 'high', 'low', 'hl2', 'hlc3', 'ohlc4', 'volume']
 
-export function makeCtx(bars: Bar[], opt: { ms: number; done?: boolean; up?: string; down?: string; view?: [number, number]; extra?: Map<string, Arr> }): CalcCtx {
+export function makeCtx(bars: Bar[], opt: { ms: number; done?: boolean; up?: string; down?: string; view?: [number, number]; extra?: Map<string, Arr>; days?: CalcCtx['days'] }): CalcCtx {
   const n = bars.length
   const t = new Float64Array(n), o = new Float64Array(n), h = new Float64Array(n), l = new Float64Array(n), c = new Float64Array(n), v = new Float64Array(n), hl2 = new Float64Array(n), hlc3 = new Float64Array(n), ohlc4 = new Float64Array(n)
   for (let i = 0; i < n; i++) {
@@ -781,7 +783,7 @@ export function makeCtx(bars: Bar[], opt: { ms: number; done?: boolean; up?: str
     hl2[i] = (b.h + b.l) / 2; hlc3[i] = (b.h + b.l + b.c) / 3; ohlc4[i] = (b.o + b.h + b.l + b.c) / 4
   }
   const map: Record<string, Arr> = { close: c, open: o, high: h, low: l, hl2, hlc3, ohlc4, volume: v }
-  return { bars, done: !!opt.done, n, t, o, h, l, c, v, hl2, hlc3, ohlc4, ms: opt.ms, up: opt.up ?? '#26a69a', down: opt.down ?? '#ef5350', view: opt.view, src: name => map[name] ?? opt.extra?.get(name) ?? c }
+  return { bars, done: !!opt.done, n, t, o, h, l, c, v, hl2, hlc3, ohlc4, ms: opt.ms, days: opt.days, up: opt.up ?? '#26a69a', down: opt.down ?? '#ef5350', view: opt.view, src: name => map[name] ?? opt.extra?.get(name) ?? c }
 }
 
 export function defaults(def: { params: ParamDef[] }): Params {

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { label } from '../data/feed'
 import { monteCarlo, optimize, runRules, runStrategy, STRATEGIES, type BacktestResult, type OptRow, type Trade } from '../engine/backtest'
 import { defaults } from '../engine/indicators'
-import { endless, needs } from '../engine/conditions'
+import { endless, needs, dated } from '../engine/conditions'
 import { iv } from '../engine/intervals'
 import { runScript } from '../engine/script/run'
 import { compile, errorOf } from '../state/scripts'
@@ -49,18 +49,20 @@ function Tester() {
   const rules = t.mode === 'rules' ? [...t.rules.long, ...t.rules.exitLong, ...t.rules.short, ...t.rules.exitShort] : [], ms0 = iv(cell.interval).ms
   const back = endless(rules) ? 0 : t.from ? Date.parse(t.from) - Math.max(t.mode === 'rules' ? 300 : 1000, needs(rules), ...(t.mode === 'preset' ? Object.values(params).map(v => 4 * Number(v) || 0) : [])) * ms0 * (ms0 < 864e5 ? 5.5 : ms0 < 6048e5 ? 1.5 : 1) : t.to ? 0 : Infinity
   useEffect(() => { const s = r?.series; if (s?.status === 'ready' && !s.done && r!.raw.length && r!.raw[0].t > back) void s.until(back, 20000) }, [back, key])
+  // A change since a day is counted from daily closes, which the chart loads.
+  const since = dated(rules).join(); useEffect(() => { r?.ask(since ? since.split(',') : []); return () => r?.ask([]) }, [r, since])
   const out = useMemo((): { res: BacktestResult | null; err?: string } => {
     if (all.length < 30) return { res: null }
     if (bars.length < 2) return { res: null, err: `There are no prices here for the period you chose. They go from ${day(r!.raw[0].t)} to ${day(r!.raw[r!.raw.length - 1].t)}.` }
     try {
       const ms = r!.iv.ms
       if (t.mode === 'preset') return { res: runStrategy(all, def, params, t.settings, ms, start) }
-      if (t.mode === 'rules') return t.rules.long.length || t.rules.short.length ? { res: runRules(all, t.rules, t.settings, ms, start) } : { res: null, err: 'Add at least one rule for entering a long or a short trade.' }
+      if (t.mode === 'rules') return t.rules.long.length || t.rules.short.length ? { res: runRules(all, t.rules, t.settings, ms, start, r!.days) } : { res: null, err: 'Add at least one rule for entering a long or a short trade.' }
       if (!script) return { res: null, err: 'None of your scripts is a strategy. Start one with strategy("Name") in the script editor.' }
       const q = runScript(script.source, all, { ms, start, symbol: label(cell.symbol), interval: cell.interval, settings: {}, budget: 10000, params: t.params[`script:${script.id}`] })
       return { res: q.backtest ?? null }
     } catch (e) { return { res: null, err: errorOf(e).msg } }
-  }, [all, start, t.mode, t.strategy, t.params, t.rules, t.settings, script])
+  }, [all, start, t.mode, t.strategy, t.params, t.rules, t.settings, script, since && r?.days])
   const sp = useMemo(() => { try { return script ? compile(script).params : [] } catch { return [] } }, [script])
   useEffect(() => { const q = runtimes.get(cell.id); q?.setTrades(t.show ? out.res?.trades ?? null : null); return () => { q?.setTrades(null) } }, [out, t.show, cell.id])
   const more = async () => { if (!r?.series) return; setBusy(true); const n = r.series.bars.length; for (let k = 0; k < 10 && !r.series.done; k++) { await r.series.more(); setDeep(r.series.bars.length) } setBusy(false); if (r.series.bars.length === n) S.toast('The source has no older bars at this interval.') }

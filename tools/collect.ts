@@ -42,6 +42,17 @@ export function join2(old: Bar[], fresh: Bar[]): Bar[] | null {
   return [...was.values()].sort((a, b) => a.t - b.t)
 }
 
+/**
+ * A ticker can have belonged to another company before. Yahoo's daily prices are then those of the new one, but its short
+ * bars can still begin with the old one. Bars up to the last day that does not fit are left out, as long as the newest fit.
+ */
+export function ours(short: Bar[], daily: Bar[]): Bar[] {
+  const day = (b: Bar) => Math.floor(b.t / DAY), close = new Map(daily.map(b => [day(b), b.c]))
+  let cut = 0, bad = 0
+  short.forEach((b, k) => { const c = k === short.length - 1 || day(short[k + 1]) !== day(b) ? close.get(day(b)) : undefined; if (c && Math.abs(b.c / c - 1) > 0.25) { bad++; cut = k + 1 } })
+  return bad >= 5 && short.length && day(short[short.length - 1]) - day(short[cut - 1]) > 7 ? short.slice(cut) : short
+}
+
 /** New dividends and splits over the known ones. After a split `whole` replaces them, because every older amount is for a different share. */
 export function joinEvents(old: Events | null, fresh: Events, whole: boolean): Events {
   // An answer without any is more likely a gap at Yahoo than the end of decades of dividends.
@@ -137,7 +148,7 @@ export async function collect(o: Options): Promise<Result> {
     if (!d?.length || !h || !m || !reaches(q, d, m, kept(s, '5m'))) { failed.push(s); if (was) rows.set(s, { ...was, u: undefined, ...big.get(s) }); return }
     write(fileOf(s, '1D'), pack(d.slice(-RECENT), now))
     write(fileOf(s, 'old'), pack(d.slice(0, -RECENT), now))
-    write(fileOf(s, '1h'), pack(h, now)); write(fileOf(s, '5m'), pack(m, now))
+    write(fileOf(s, '1h'), pack(ours(h, d), now)); write(fileOf(s, '5m'), pack(ours(m, d), now))
     const n = news.get(s)
     if (n) write(fileOf(s, 'events'), packEvents(joinEvents(read(fileOf(s, 'events'), b => unpackEvents(new Uint8Array(b))), n.e, n.whole)))
     // On the day of a dividend Yahoo lowers the previous close by it. The chart does not, and both have to agree.

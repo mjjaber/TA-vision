@@ -12,6 +12,8 @@ function goodFriday(y: number): number {
   return Date.UTC(y, Math.floor(q / 31) - 1, (q % 31) + 1) - 2 * DAY
 }
 const years = new Map<number, Set<number>>()
+/** Attacks, hurricanes, a power cut, elections, and days of mourning for presidents. */
+const ONCE = ['1972-11-07', '1972-12-28', '1973-01-25', '1976-11-02', '1977-07-14', '1980-11-04', '1985-09-27', '1994-04-27', '2001-09-11', '2001-09-12', '2001-09-13', '2001-09-14', '2004-06-11', '2007-01-02', '2012-10-29', '2012-10-30', '2018-12-05', '2025-01-09'].map(d => Date.parse(d))
 /** Days on which the US stock exchanges stay closed, apart from weekends. */
 function holidays(y: number): Set<number> {
   const hit = years.get(y)
@@ -19,11 +21,14 @@ function holidays(y: number): Set<number> {
   // A fixed date on a Saturday is kept on Friday, one on a Sunday on Monday. New Year's Day on a Saturday is not made up for.
   const near = (m: number, d: number) => { const t = Date.UTC(y, m, d), w = new Date(t).getUTCDay(); return w === 6 ? (m === 0 ? t : t - DAY) : w === 0 ? t + DAY : t }
   const last = nth(y, 4, 1, 5), may = new Date(last).getUTCMonth() === 4 ? last : last - 7 * DAY
-  const r = new Set([near(0, 1), nth(y, 0, 1, 3), nth(y, 1, 1, 3), goodFriday(y), may, near(5, 19), near(6, 4), nth(y, 8, 1, 1), nth(y, 10, 4, 4), near(11, 25)])
+  const r = new Set([near(0, 1), ...(y > 1997 ? [nth(y, 0, 1, 3)] : []), nth(y, 1, 1, 3), goodFriday(y), may, ...(y > 2021 ? [near(5, 19)] : []), near(6, 4), nth(y, 8, 1, 1), nth(y, 10, 4, 4), near(11, 25), ...ONCE.filter(t => new Date(t).getUTCFullYear() === y)])
   years.set(y, r)
   return r
 }
 export const closed = (day: number) => { const d = new Date(day), w = d.getUTCDay(); return w === 0 || w === 6 || holidays(d.getUTCFullYear()).has(Math.floor(day / DAY) * DAY) }
+
+/** How many trading days there are from one day to another, both included. */
+export function sessions(from: number, to: number): number { let n = 0; for (let t = Math.floor(from / DAY) * DAY; t <= to; t += DAY) if (!closed(t)) n++; return n }
 
 /** Days on which the US stock exchanges close at one o'clock: before Independence Day, after Thanksgiving, and on Christmas Eve. Toronto only knows the last of them. */
 export const early = (day: number, toronto = false) => {

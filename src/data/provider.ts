@@ -7,6 +7,9 @@ export interface Quote { symbol: string; price: number; /** percent since the pr
 export interface Ticker extends Quote { cap?: number; sector?: string }
 export type Stop = () => void
 
+/** How fresh bars are: the newest price, whether the trading day is over, and when they were written. */
+export interface Known { t: number; z: boolean; w: number }
+
 export interface Provider {
   id: string
   name: string
@@ -18,7 +21,7 @@ export interface Provider {
   /** Bars strictly older than `end`, oldest first. An empty result means no more history. */
   history(sym: string, i: Interval, o: { end?: number; limit: number }): Promise<Bar[]>
   /** Bars from time `from` on, as they form. `keep` tells whether to carry on while the page is hidden. `redo` says that the past has changed, as after a share split, and has to be loaded again. */
-  stream(sym: string, i: Interval, from: number, onBar: (b: Bar) => void, onState: (live: boolean) => void, keep: () => boolean, redo?: () => void): Stop
+  stream(sym: string, i: Interval, from: number, onBar: (b: Bar) => void, onState: (live: boolean, known?: Known) => void, keep: () => boolean, redo?: () => void): Stop
   /** One answer per known symbol. Symbols without a price are left out. */
   quotes(syms: string[]): Promise<Quote[]>
   /** How often to ask for quotes again, in milliseconds. */
@@ -32,6 +35,8 @@ export interface Provider {
   asOf?(sym: string): number | undefined
   /** Is everything that happened before `t` known? Without this, prices count as up to date. */
   whole?(sym: string, t: number): boolean
+  /** How fresh the bars are that `history` gave. Null if they are behind. Without this, the source does not tell. */
+  known?(bars: Bar[]): Known | null | undefined
   /** Is the trading day over that the bar between these two times belongs to? */
   over?(sym: string, from: number, to: number): boolean
 }

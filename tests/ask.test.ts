@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { ask, tell, tellAlso, tellStudy, type Ask } from '../src/engine/ask'
 import { CondEval, type Cond } from '../src/engine/conditions'
 import { bounds, sizeFor, stretch, tellPeriod, tellRank } from '../src/engine/lexicon'
@@ -15,13 +15,16 @@ function read(text: string): string {
 }
 const all = (t: [string, string][]) => { for (const [text, want] of t) expect([text, read(text)]).toEqual([text, want]) }
 
+const NOW = Date.UTC(2026, 6, 1, 20)
+beforeAll(() => { vi.useFakeTimers({ toFake: ['Date'], now: NOW }) }); afterAll(() => { vi.useRealTimers() })
+
 describe('requests in words', () => {
   it('leaves names alone', () => { for (const t of ['apple', 'AAPL', 'V', 'Target', 'Best Buy', 'Visa', 'Home Depot', 'Berkshire Hathaway', 'energy', 'General Motors', '3M', 'NextEra Energy', 'Coca-Cola', 'Delta Air Lines', 'Bank of America', 'O\'Reilly', 'Trade Desk', 'buy', '', '  ', '123', '$$$', 'STOCK:AAPL / STOCK:MSFT', 'delete everything', 'Vanguard High Dividend Yield Index Fund ETF Shares']) expect([t, read(t)]).toEqual([t, 'search']) })
   it('finds stocks', () => all([
     ['tech stocks above the 200-day average with RSI below 40', 'screen · 1D · Technology · Close is above SMA 200 & RSI 14 is below 40'],
     ['which stocks are oversold', 'screen · RSI 14 is below 30'],
     ['energy stocks up more than 3% today', 'screen · Energy · Change today above 3%'],
-    ['stocks up 20% this year and within 5% of the high', 'screen · 1D · Change over 250 bars is above 20% · Within 5% of the 250-bar high · INFO “This year” is counted as the last 250 trading days'],
+    ['stocks up 20% this year and within 5% of the high', 'screen · 1D · Change this year is above 20% · Within 5% of the 250-bar high'],
     ['real estate stocks down 10% in a month', 'screen · 1D · Real estate · Change over 21 bars is below -10%'],
     ['healthcare companies with market cap over 100 billion in an uptrend', 'screen · Healthcare · Close is above SMA 50 & SMA 50 is above SMA 200 · Market value above 100 billion'],
     ['stocks with RSI between 30 and 50 and above the 50 day average', 'screen · 1D · RSI 14 is above 30 & RSI 14 is below 50 & Close is above SMA 50'],
@@ -118,7 +121,61 @@ describe('requests in words', () => {
   it('puts dividends into the prices', () => all([
     ['chart KO with dividends', 'chart · KO · dividends in'], ['KO with dividends', 'chart · KO · dividends in'], ['KO dividend-adjusted weekly', 'chart · 1W · KO · dividends in'], ['Coca-Cola vs Pepsi including dividends', 'compare · Coca-Cola|Pepsi · dividends in'], ['show stocks with dividends near their 52-week high', 'screen · Pays a dividend & Within 2% of the 250-bar high'],
   ]))
+  it('counts a change from a day, or over a year that is over', () => {
+    all([
+      ['best stocks since 2020', 'screen · 1D · Largest rise since Jan 1, 2020 first · INFO Stocks that came to the market later are at the end, without a figure'], ['worst tech stocks since March 2024', 'screen · 1D · Technology · Largest fall since Mar 1, 2024 first · INFO Stocks that came to the market later are at the end, without a figure'],
+      ['stocks up more than 50% since January', 'screen · 1D · Change this year is above 50%'], ['biggest losers year to date', 'screen · 1D · Largest fall this year first'], ["this year's best stocks", 'screen · 1D · Largest rise this year first'], ['best stocks of this year', 'screen · 1D · Largest rise this year first'],
+      ['stocks up 20% so far this year', 'screen · 1D · Change this year is above 20%'], ['stocks up 20% in 2026', 'screen · 1D · Change in 2026 is above 20%'], ['best stocks since mid 2022', 'screen · 1D · Largest rise since Jul 1, 2022 first · INFO Stocks that came to the market later are at the end, without a figure'], ['stocks down since late 2023', 'screen · 1D · Change since Oct 1, 2023 is below 0%'],
+      ['stocks up since May 3, 2023', 'screen · 1D · Change since May 3, 2023 is above 0%'], ['stocks up since 3/15/2024', 'screen · 1D · Change since Mar 15, 2024 is above 0%'], ['stocks up since the end of 2024', 'screen · 1D · Change since Jan 1, 2025 is above 0%'],
+      // Both limits are about the same time.
+      ['stocks up between 10% and 20% since January', 'screen · 1D · Change this year is above 10% & Change this year is below 20%'], ['stocks up 10-20% since 2020', 'screen · 1D · Change since Jan 1, 2020 is above 10% & Change since Jan 1, 2020 is below 20%'],
+      ['stocks up between 10% and 20% last month', 'screen · 1D · Change in June 2026 is above 10% & Change in June 2026 is below 20%'], ['stocks down between 5% and 15% in March 2025', 'screen · 1D · Change in March 2025 is below -5% & Change in March 2025 is above -15%'], ['stocks up 5-10% today', 'screen · Change today above 5% & Change today below 10%'], ['stocks down 10% to 20% from their high', 'screen · More than 10% below the 250-bar high & Within 20% of the 250-bar high'],
+      // The time of a signal is not the one of the list, and the last list has its own.
+      ['best stocks this year with a golden cross this month', 'screen · 1D · Golden cross, in the last 21 bars · Largest rise this year first · INFO “This month” is counted as the last 21 trading days'], ['biggest losers this year and this week', 'screen · 1D · Largest fall this year first · ?this week'],
+      ['which stocks fell the most in 2022 and rose the most in 2023', 'screen · 1D · Largest rise in 2023 first · NOTE The list can only be in one order, so the last one counts. · INFO Stocks that came to the market later are at the end, without a figure'], ['best stocks since January sorted by performance this week', 'screen · 1D · Largest rise over 5 bars first · NOTE The list can only be in one order, so the last one counts. · INFO A week is counted as 5 trading days, up to now'],
+      ['10 best stocks that rose since March', 'screen · 1D · Change since Mar 1, 2026 is above 0% · Largest rise since Mar 1, 2026 first · INFO The list is in order, so the first 10 are the ones you asked for | Stocks that came to the market later are at the end, without a figure'],
+      ['best stocks in March last year', 'screen · 1D · Largest rise in March 2025 first · INFO Stocks that came to the market later are at the end, without a figure'], ['best stocks since February last year', 'screen · 1D · Largest rise since Feb 1, 2025 first · INFO Stocks that came to the market later are at the end, without a figure'], ['stocks that fell 30% in February and March 2020', 'screen · 1D · Change from Feb 1, 2020 to Mar 31, 2020 is below -30%'], ['best stocks since Sept. 2025', 'screen · 1D · Largest rise since Sep 1, 2025 first · INFO Stocks that came to the market later are at the end, without a figure'],
+      ['stocks that gained 50% in 2023', 'screen · 1D · Change in 2023 is above 50%'],
+      // The change of a rule orders the list only if it runs the same way, and not when the market value is asked for.
+      ['top 50 stocks by market cap down 10% this month', 'screen · 1D · Change over 21 bars is below -10% · Largest market value first · INFO “This month” is counted as the last 21 trading days | The list is in order, so the first 50 are the ones you asked for'], ['best stocks that fell since March', 'screen · 1D · Change since Mar 1, 2026 is below 0% · Largest rise over 250 bars first · INFO You gave no time, so the change over the last 250 trading days counts'],
+      ['20 largest tech stocks', 'screen · Technology · Largest market value first · INFO The list is in order, so the first 20 are the ones you asked for'], ['best stocks since 2020 sorted by performance', 'screen · 1D · Largest rise since Jan 1, 2020 first · INFO Stocks that came to the market later are at the end, without a figure'], ['best stocks this month sorted by performance', 'screen · 1D · Largest rise over 21 bars first · INFO A month is counted as 21 trading days, up to now'],
+      // It is the same on bars of every size, so an average may choose them.
+      ['stocks up 20% since March and above their 30 week average', 'screen · 1W · Change since Mar 1, 2026 is above 20% & Close is above SMA 30'],
+      ['stocks down 10% to 20% from their 50-day high', 'screen · 1D · Close is more than 10% below the highest price of the last 50 bars & Close is less than 20% below the highest price of the last 50 bars'], ['stocks that fell 5% to 10% below their 50 day average', 'screen · 1D · Close is more than 5% below SMA 50 & Close is less than 10% below SMA 50'],
+      ['buy Apple when RSI is below 30, sell when it falls 10% to 20% from its high', 'test · Apple · RSI 14 is below 30 · then · trail 10'],
+      ['sell nvda when it drops 10 to 15% from its high and buy when it crosses above its 50 day average', 'test · 1D · nvda · Close crosses above SMA 50 · then · trail 10'],
+      ['10 biggest gainers in energy stocks', 'screen · Energy · Largest rise today first · INFO The list is in order, so the first 10 are the ones you asked for'],
+      ['top 10 stocks that are up this year by market cap', 'screen · 1D · Change this year is above 0% · Largest market value first · INFO The list is in order, so the first 10 are the ones you asked for'],
+      ['worst stocks this month sorted by performance', 'screen · 1D · Largest fall over 21 bars first · INFO A month is counted as 21 trading days, up to now'],
+      // “Over 20 days” is a time, “over the 20 day average” a line.
+      ['stocks down 5% over 20 days', 'screen · 1D · Change over 20 bars is below -5% · INFO 20 days are counted as the last 20 trading days'], ['alert me when Apple is down 5% to 10% over 10 days', 'alert · 1D · Apple · Change over 10 bars is below -5% & Change over 10 bars is above -10%'],
+      ['stocks with rsi below 30 largest companies', 'screen · large_cap_stocks · RSI 14 is below 30'],
+      ['stocks that fell 10% to 20% from their high', 'screen · More than 10% below the 250-bar high & Within 20% of the 250-bar high'], ['alert me when Apple falls 10% to 15% from its high', 'alert · 1D · Apple · Close is more than 10% below the highest price of the last 250 bars & Close is less than 15% below the highest price of the last 250 bars'],
+      ['stocks up 5% to 10% above their 50 day average', 'screen · 1D · Close is more than 5% above SMA 50 & Close is less than 10% above SMA 50'], ['stocks up 10% to 20% over the last month', 'screen · 1D · Change over 21 bars is above 10% & Change over 21 bars is below 20%'],
+      // What comes after a year can begin with “that”, and it has a time of its own.
+      ['best stocks of 2022 that fell in 2023', 'screen · 1D · Change in 2023 is below 0% · Largest rise in 2022 first · INFO Stocks that came to the market later are at the end, without a figure'], ['stocks up 50% in 2023 that pay a dividend', 'screen · 1D · Change in 2023 is above 50% · Pays a dividend'], ['best stocks of 2025 under $20', 'screen · 1D · Close is below 20 · Largest rise in 2025 first · INFO Stocks that came to the market later are at the end, without a figure'],
+      // A time that has not begun.
+      ['stocks up 10% in March 2027', 'screen · ?up 10% in March 2027'], ['best stocks in Q4 2026', 'screen · 1D · Largest rise over 250 bars first · ?in Q4 2026 · INFO You gave no time, so the change over the last 250 trading days counts'],
+      ['best stocks since March sorted by market cap', 'screen · Largest market value first · NOTE The list can only be in one order, so the last one counts.'], ['largest tech stocks by market cap', 'screen · Technology · Largest market value first'], ['best stocks from 2015 to 2020', 'screen · 1D · Largest rise from Jan 1, 2015 to Dec 31, 2020 first · INFO Stocks that came to the market later are at the end, without a figure'], ['best stocks last year', 'screen · 1D · Largest rise in 2025 first · INFO Stocks that came to the market later are at the end, without a figure'], ['stocks up 10% last month', 'screen · 1D · Change in June 2026 is above 10%'],
+      ['stocks that fell more than 20% in 2022 and rose more than 50% in 2023', 'screen · 1D · Change in 2022 is below -20% & Change in 2023 is above 50%'], ['best stocks in December', 'screen · 1D · Largest rise in December 2025 first · INFO Stocks that came to the market later are at the end, without a figure'],
+      ['alert me when Apple is up 20% since January', 'alert · 1D · Apple · Change this year is above 20%'],
+      // An alert does not see that far, and nothing is left of the rule without its time.
+      ['alert me when Tesla is up 30% since 2010', 'alert · 1D · Tesla · Change since Jan 1, 2010 is above 30%'], ['stocks up 20% since 2029', 'screen · ?up 20% since 2029'],
+      ['Apple since 2020', 'chart · Apple · «Since 2020»'], ['since 2020', 'chart · «Since 2020»'], ['is Apple up since 2020', 'chart · Apple · «Since 2020» · ?up'], ['Apple since mid 2022', 'chart · Apple · «Since July 2022»'],
+      ['stocks with a golden cross this year', 'screen · 1D · Golden cross, in the last 124 bars · INFO “This year” is counted as the last 124 trading days'],
+    ])
+    // At any time of a trading day, and on the first of January.
+    for (const t of [Date.UTC(2026, 6, 1, 13, 45), Date.UTC(2026, 6, 1, 15, 5), Date.UTC(2026, 11, 31, 20), Date.UTC(2027, 0, 1, 20)]) { vi.setSystemTime(t); all([['best stocks in 2026', 'screen · 1D · Largest rise in 2026 first · INFO Stocks that came to the market later are at the end, without a figure'], ['stocks up this year', 'screen · 1D · Change this year is above 0%']]) }
+    vi.setSystemTime(NOW)
+  })
+  it('opens the splits of a stock', () => all([
+    ...['when did Apple split its stock', 'has Apple ever split?', 'Apple split history', 'when was the last stock split of Apple', 'will Apple split', 'when was the last Apple split', 'did Apple have a stock split', 'did Apple do a stock split', 'is Apple planning a stock split', 'Apple 4-for-1 split', 'how many times has Apple split', 'how many stock splits has Apple had'].map((q): [string, string] => [q, 'go · report · Apple · splits']),
+    ...['did the stock split', 'when will the stock split', 'did the company split', 'has it ever split', 'did it split', 'splits of the company', 'when was the last split', 'when was its last split', 'its splits', 'has its stock ever split', 'has there been a split', 'has this stock split'].map((q): [string, string] => [q, 'go · report · splits']), ['does the stock pay a dividend', 'go · report · dividends'], ['does it pay a dividend', 'go · report · dividends'], ['when was the last dividend', 'go · report · dividends'], ['IT dividend', 'go · report · IT · dividends'], ['what is its dividend', 'go · report · dividends'], ['what are its worst months', 'go · report · months'],
+    ['First Solar stock split', 'go · report · First Solar · splits'], ['when was the last Apple dividend', 'go · report · Apple · dividends'],
+    ['stock splits', 'search'], ['did Apple go up after the split', 'search'], ['buy Nvidia after the split', 'search'], ['Apple announced a stock split', 'search'],
+  ]))
   it('opens the report of a stock at the right place', () => all([
+    ['how much did KO pay in dividends last year', 'go · report · KO · dividends'], ['KO dividends 2023', 'go · report · KO · dividends'], ['dividends of Russell 2000', 'go · report · Russell 2000 · dividends'],
     ['report on Apple', 'go · report · Apple'], ['Apple report', 'go · report · Apple'], ['report', 'go · report'], ['tell me about Microsoft', 'go · report · Microsoft'], ['analyze Tesla', 'go · report · Tesla'], ['how risky is Tesla', 'go · report · Tesla'],
     ['does Coca-Cola pay a dividend', 'go · report · Coca-Cola · dividends'], ['when did KO last pay a dividend?', 'go · report · KO · dividends'], ['how much dividends does Apple pay', 'go · report · Apple · dividends'], ['dividends of Apple', 'go · report · Apple · dividends'], ['AAPL dividend yield', 'go · report · AAPL · dividends'],
     ['seasonality of Tesla', 'go · report · Tesla · months'], ['best months for Nvidia', 'go · report · Nvidia · months'], ['Tesla max drawdown', 'go · report · Tesla · falls'], ['worst drop of Netflix', 'go · report · Netflix · falls'], ['stocks like Nvidia', 'go · report · Nvidia · like'], ['stocks that move like KO', 'go · report · KO · like'],
@@ -255,7 +312,7 @@ describe('requests in words', () => {
     ['alert me when apple hits an all time high', 'alert · apple · ?all time high · NOTE All-time highs are only known in the screener and in strategy tests. Say “52-week high” instead.'],
     ['stocks up $5 today', 'screen · ?up $5 · NOTE Moves are counted in percent here, not in dollars or points.'],
     ['biotech stocks above the 200 day average', 'screen · 1D · Healthcare · Close is above SMA 200 · NOTE “biotech” is taken for the whole sector, Healthcare.'],
-    ['stocks up 10% this year', 'screen · 1D · Change over 250 bars is above 10% · INFO “This year” is counted as the last 250 trading days'],
+    ['stocks up 10% this year', 'screen · 1D · Change this year is above 10%'],
     ['stocks with RSI above 120', 'screen · RSI 14 is above 120 · NOTE RSI only goes from 0 to 100.'],
     ['buy when rsi is below 30 and above 70', 'test · RSI 14 is below 30 & RSI 14 is above 70 · then · NEVER'],
     ['stocks with rsi below 30 and above 70', 'screen · RSI 14 is below 30 & RSI 14 is above 70 · NEVER'],
