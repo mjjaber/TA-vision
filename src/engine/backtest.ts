@@ -17,9 +17,11 @@ export interface BacktestSettings {
   sl: number
   tp: number
   trail: number
+  /** Close each entry after so many bars; 0 disables. */
+  hold: number
   pyramiding: number
 }
-export const DEFAULT_SETTINGS: BacktestSettings = { capital: 10000, sizeMode: 'percent', size: 100, commission: 0.1, slippage: 0.02, side: 'both', sl: 0, tp: 0, trail: 0, pyramiding: 1 }
+export const DEFAULT_SETTINGS: BacktestSettings = { capital: 10000, sizeMode: 'percent', size: 100, commission: 0.1, slippage: 0.02, side: 'both', sl: 0, tp: 0, trail: 0, hold: 0, pyramiding: 1 }
 
 export interface Trade {
   dir: 1 | -1
@@ -189,6 +191,8 @@ export class Broker {
       this.worst = Math.min(this.worst, (100 * d * ((d === 1 ? b.l : b.h) - this.avg)) / this.avg)
       this.trailRef = d === 1 ? Math.max(this.trailRef, b.h) : Math.min(this.trailRef, b.l)
     }
+    // An entry leaves at the open that comes `hold` bars after its own bar.
+    if (this.s.hold > 0) for (const l of this.lots) if (i - l.i >= this.s.hold - 1) this.close(this.s.hold === 1 ? 'After 1 bar' : `After ${this.s.hold} bars`, { lot: l })
     this.equity[i] = this.cash + this.pos * (b.c - this.avg)
   }
 

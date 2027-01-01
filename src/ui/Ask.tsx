@@ -3,13 +3,14 @@ import { available, label, lastQuote, searchSymbols } from '../data/feed'
 import { fits, nameOf } from '../data/names'
 import { hourly, markets, SECTORS } from '../data/stocks'
 import { ask, tell, tellAlso, tellStudy, type Ask, type Study } from '../engine/ask'
+import { tellRank } from '../engine/lexicon'
 import { iv } from '../engine/intervals'
 import { activeCell, DEMO, inst, setGrid, useStore, type Cell } from '../state/store'
 
 /** A request in words, ready to be carried out. `go` is missing if something needed is not there. */
 export interface Ready { title: string; lines: string[]; /** what was left out, or is still needed */ note: string; go?: () => void }
 
-export const EXAMPLES = DEMO ? ['Stocks above the 50-day average with RSI below 60', 'Weekly chart with RSI and Bollinger Bands', 'Buy the golden cross, sell the death cross'] : ['Tech stocks above the 200-day average with RSI below 40', 'Alert me when Apple closes above 350', 'NVDA weekly with RSI and Bollinger Bands', 'Compare Apple and Microsoft', 'Buy the golden cross and sell the death cross on SPY']
+export const EXAMPLES = DEMO ? ['Stocks above the 50-day average with RSI below 60', 'Best performing stocks this month', 'Weekly chart with RSI and Bollinger Bands', 'Buy the golden cross, sell the death cross'] : ['Tech stocks above the 200-day average with RSI below 40', 'Best performing stocks this month', 'Alert me when Apple closes above 350', 'NVDA weekly with RSI and Bollinger Bands', 'Compare Apple and Microsoft', 'Buy the golden cross and sell the death cross on SPY']
 
 const list = (a: string[]) => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} and ${a.at(-1)}`)
 const same = (i: { id: string; params: Record<string, unknown> }, s: Study) => i.id === s.id && Object.entries(s.p).every(([k, v]) => i.params[k] === v)
@@ -59,13 +60,14 @@ async function prepare(a: Ask, src: string): Promise<Ready> {
   if (apart) notes.push('One alert has the same rule for all its symbols, so please ask for them one at a time.')
   const done = (title: string, body: string[], go: (() => void) | undefined): Ready => ({ title, lines: [...body, ...(a.info ?? [])], note: notes.join(' '), go: blocked || a.turned || a.never || apart || two ? undefined : go })
   switch (a.k) {
+    case 'go': return done(a.view === 'market' ? 'Open the Market page' : 'Open the heatmap', [a.view === 'market' ? 'How many stocks rise, which sectors are strong, and the signals of the day' : 'Every company as a tile, coloured by its change'], () => S.set({ view: a.view }))
     case 'screen': {
       const sector = SECTORS.find(s => s.label === a.src), market = markets().find(m => m.id === a.src), named = DEMO ? undefined : sector ?? market
       if (a.src && !named) notes.push(DEMO ? 'The practice market has no such list.' : 'That list is not available here.')
-      if (!DEMO && !hourly() && a.also.some(x => x.k === 'strength')) notes.push('Strength needs the collected prices of all companies.')
-      const some = a.conds.length || a.also.length || named
+      if (!DEMO && !hourly() && (a.also.some(x => x.k === 'strength') || a.rank?.k === 'strength')) notes.push('Strength needs the collected prices of all companies.')
+      const some = a.conds.length || a.also.length || named || a.rank, daily = (bars ?? '1D') === '1D'
       if (!some) notes.push('Say what to look for, such as “RSI below 30” or “above the 200-day average”.')
-      return done(sector && named ? `Find ${sector.label.toLowerCase()} stocks` : named ? `Find stocks: ${named.label.toLowerCase()}` : 'Find stocks', [...a.conds.map(tell), ...a.also.map(tellAlso), ...(some ? [size(bars ?? '1D')] : [])], some ? () => S.set({ view: 'screener', screen: { ...S.screen, src: DEMO || src === 'SIM' ? 'SIM' : named?.id ?? 'all', n: hourly() ? 500 : 100, i: bars ?? '1D', conds: a.conds, also: a.also, pre: 0 } }) : undefined)
+      return done(sector && named ? `Find ${sector.label.toLowerCase()} stocks` : named ? `Find stocks: ${named.label.toLowerCase()}` : 'Find stocks', [...a.conds.map(tell), ...a.also.map(tellAlso), ...(a.rank ? [tellRank(a.rank, daily ? 'trading days' : 'bars')] : []), ...(some ? [size(bars ?? '1D')] : [])], some ? () => S.set({ view: 'screener', screen: { ...S.screen, src: DEMO || src === 'SIM' ? 'SIM' : named?.id ?? 'all', n: hourly() ? 500 : 100, i: bars ?? '1D', conds: a.conds, also: a.also, pre: 0, over: a.rank?.over ?? 0, sort: a.rank ? { k: a.rank.k, d: a.rank.d } : S.screen.sort.k === 'over' ? { k: 'cap', d: -1 } : S.screen.sort } }) : undefined)
     }
     case 'alert': {
       if (!a.conds.length) notes.push('Say when, such as “closes above 350” or “RSI falls below 30”.')
@@ -90,14 +92,14 @@ async function prepare(a: Ask, src: string): Promise<Ready> {
     }
     case 'test': {
       if (!a.buy.length) notes.push('Say when to enter, such as “buy when RSI crosses above 30”.')
-      else if (!a.sell.length && !a.stop && !a.target && !a.trail) notes.push('Without a rule for leaving, the trade stays open until the end.')
+      else if (!a.sell.length && !a.stop && !a.target && !a.trail && !a.hold && !a.turn) notes.push('Without a rule for leaving, the trade stays open until the end.')
       const [enter, leave] = a.short ? ['Sell short', 'Buy back'] : ['Buy', 'Sell']
-      return done(`Test a strategy on ${who(sym)}`, [...(a.buy.length ? [`${enter} when: ${a.buy.map(tell).join(' and ')}`] : []), ...(a.sell.length ? [`${leave} when: ${a.sell.map(tell).join(' and ')}`] : []), ...(a.stop ? [`Stop loss ${a.stop}%`] : []), ...(a.target ? [`Profit target ${a.target}%`] : []), ...(a.trail ? [`Trailing stop ${a.trail}%`] : []), size(bars ?? cur.interval)], a.buy.length ? () => {
+      return done(`Test a strategy on ${who(sym)}`, [...(a.buy.length ? [`${enter} when: ${a.buy.map(tell).join(' and ')}`] : []), ...(a.sell.length ? [`${leave} when: ${a.sell.map(tell).join(' and ')}`] : []), ...(a.turn ? [`Sell short when: ${a.turn.buy.map(tell).join(' and ')}`, ...(a.turn.sell.length ? [`Buy back when: ${a.turn.sell.map(tell).join(' and ')}`] : []), ...(a.sell.length && a.turn.sell.length ? [] : ['Each side ends when the other begins'])] : []), ...(a.stop ? [`Stop loss ${a.stop}%`] : []), ...(a.target ? [`Profit target ${a.target}%`] : []), ...(a.trail ? [`Trailing stop ${a.trail}%`] : []), ...(a.hold ? [`${leave} after ${a.hold} ${a.hold === 1 ? 'bar' : 'bars'}${a.sell.length || a.stop || a.target || a.trail ? ' at the latest' : ''}`] : []), size(bars ?? cur.interval)], a.buy.length ? () => {
         charts()
         if (sym !== cur.symbol) S.setSymbol(sym)
         if (bars) S.setInterval(bars)
         const t = useStore.getState().tester
-        S.set({ dock: 'tester', tester: { ...t, mode: 'rules', rules: a.short ? { long: [], exitLong: [], short: a.buy, exitShort: a.sell } : { long: a.buy, exitLong: a.sell, short: [], exitShort: [] }, settings: { ...t.settings, side: a.short ? 'short' : 'long', sl: a.stop ?? 0, tp: a.target ?? 0, trail: a.trail ?? 0 } } })
+        S.set({ dock: 'tester', tester: { ...t, mode: 'rules', rules: a.short ? { long: [], exitLong: [], short: a.buy, exitShort: a.sell } : { long: a.buy, exitLong: a.sell, short: a.turn?.buy ?? [], exitShort: a.turn?.sell ?? [] }, settings: { ...t.settings, side: a.turn ? 'both' : a.short ? 'short' : 'long', sl: a.stop ?? 0, tp: a.target ?? 0, trail: a.trail ?? 0, hold: a.hold ?? 0 } } })
       } : undefined)
     }
   }

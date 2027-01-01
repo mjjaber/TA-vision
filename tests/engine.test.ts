@@ -91,6 +91,16 @@ describe('broker', () => {
     const r = go(b, { trail: 10 }, (k, i) => { if (i === 0) k.order('L', 1) })
     expect(r.trades[0]).toMatchObject({ why: 'Trailing stop', p2: 110 })
   })
+  it('closes each entry after the bars it may be held', () => {
+    const b = mk(Array.from({ length: 12 }, (_, i) => [100 + i, 101 + i, 99 + i, 100.5 + i]))
+    const r = go(b, { hold: 3 }, (k, i) => { if (i === 0) k.order('L', 1) })
+    expect(r.trades).toHaveLength(1); expect(r.trades[0]).toMatchObject({ i1: 1, p1: 101, i2: 4, p2: 104, why: 'After 3 bars' })
+    expect(go(b, { hold: 1 }, (k, i) => { if (i === 0) k.order('S', -1) }).trades[0]).toMatchObject({ dir: -1, i1: 1, i2: 2, why: 'After 1 bar' })
+    // The second entry has its own time.
+    const two = go(b, { hold: 4, size: 1, pyramiding: 2 }, (k, i) => { if (i === 0) k.order('A', 1); if (i === 2) k.order('B', 1) })
+    expect(two.trades.map(t => [t.i1, t.i2])).toEqual([[1, 5], [3, 7]])
+    expect(go(b, { hold: 0 }, (k, i) => { if (i === 0) k.order('L', 1) }).trades[0].open).toBe(true)
+  })
   it('never spends more than equity at 100%', () => {
     const r = go(flat, { sizeMode: 'percent', size: 100, commission: 1 }, (k, i) => { if (i === 0) k.order('L', 1) })
     const t = r.trades[0]

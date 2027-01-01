@@ -53,7 +53,7 @@ export interface Replay { on: boolean; picking: boolean; now: number; playing: b
 export type Modal = null | { k: 'search'; seed?: string; for: 'symbol' | 'compare' | 'watch' } | { k: 'indicators' } | { k: 'indicator'; uid: string } | { k: 'alert'; alert?: Alert; preset?: Partial<Alert> } | { k: 'settings' } | { k: 'layouts' } | { k: 'drawing'; id: string } | { k: 'goto' } | { k: 'share' } | { k: 'help' } | { k: 'interval'; seed?: string }
 /** What the screener is set to. Kept while the page is open. */
 export interface MarketView { tab: 'today' | 'signals' | 'test'; rule: string; when: '0' | '2'; dir: 'all' | 'up' | 'dn'; sector: string; sort: 'rec' | 'str' | 'chg' | 'hi' }
-export interface Screen { src: string; n: number; i: string; conds: Cond[]; also: Also[]; pre: number; sort: { k: string; d: 1 | -1 } }
+export interface Screen { src: string; n: number; i: string; conds: Cond[]; also: Also[]; pre: number; /** bars of an extra column with the change, 0 for none */ over: number; sort: { k: string; d: 1 | -1 } }
 export interface Toast { id: string; text: string; kind: 'info' | 'alert' | 'error' }
 
 export interface State extends Persisted {
@@ -170,7 +170,7 @@ function cleanTester(x: any, or: Tester): Tester {
     mode: oneOf(x.mode, ['preset', 'rules', 'script'] as const, or.mode), strategy: clean.text(x.strategy, 60, or.strategy), scriptId: clean.text(x.scriptId, 40), show: x.show !== false,
     params: Object.fromEntries(Object.entries(obj(x.params) ? x.params : {}).slice(0, 100).filter(([, v]) => obj(v)).map(([k, v]) => [k, Object.fromEntries(Object.entries(v as object).filter(([, q]) => ['string', 'boolean'].includes(typeof q) || Number.isFinite(q)))])),
     rules: { long: clean.conds(r.long) ?? [], exitLong: clean.conds(r.exitLong) ?? [], short: clean.conds(r.short) ?? [], exitShort: clean.conds(r.exitShort) ?? [] },
-    settings: { capital: n(s.capital, 1, 1e15, d.capital), sizeMode: oneOf(s.sizeMode, ['percent', 'cash', 'units'] as const, d.sizeMode), size: n(s.size, 0, 1e12, d.size), commission: n(s.commission, 0, 10, d.commission), slippage: n(s.slippage, 0, 10, d.slippage), side: oneOf(s.side, ['both', 'long', 'short'] as const, d.side), sl: n(s.sl, 0, 100, d.sl), tp: n(s.tp, 0, 1000, d.tp), trail: n(s.trail, 0, 100, d.trail), pyramiding: Math.round(n(s.pyramiding, 1, 20, d.pyramiding)) },
+    settings: { capital: n(s.capital, 1, 1e15, d.capital), sizeMode: oneOf(s.sizeMode, ['percent', 'cash', 'units'] as const, d.sizeMode), size: n(s.size, 0, 1e12, d.size), commission: n(s.commission, 0, 10, d.commission), slippage: n(s.slippage, 0, 10, d.slippage), side: oneOf(s.side, ['both', 'long', 'short'] as const, d.side), sl: n(s.sl, 0, 100, d.sl), tp: n(s.tp, 0, 1000, d.tp), trail: n(s.trail, 0, 100, d.trail), hold: Math.round(n(s.hold, 0, 1e5, d.hold)), pyramiding: Math.round(n(s.pyramiding, 1, 20, d.pyramiding)) },
   }
 }
 function cleanSettings(x: any, or: Settings): Settings {
@@ -228,7 +228,7 @@ function first(): Persisted { const raw = load(); try { return restore(raw) } ca
 export const useStore = create<State>()((set, get) => ({
   ...first(),
   tool: null, selected: null, modal: null, toasts: [], maxed: false, undo: [], redo: [], guest: false, popped: false,
-  screen: { src: DEMO ? 'SIM' : 'large_cap_stocks', n: 50, i: '1D', conds: [], also: [], pre: 0, sort: { k: 'cap', d: -1 } },
+  screen: { src: DEMO ? 'SIM' : 'large_cap_stocks', n: 50, i: '1D', conds: [], also: [], pre: 0, over: 0, sort: { k: 'cap', d: -1 } },
   market: { tab: 'today', rule: '', when: '0', dir: 'all', sector: '', sort: 'rec' },
   replay: { on: false, picking: false, now: 0, playing: false, speed: 2, trades: [], pos: 0, avg: 0, pnl: 0 },
   set: p => set(p),

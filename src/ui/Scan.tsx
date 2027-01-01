@@ -8,7 +8,7 @@ import { ratingLabel } from '../engine/auto'
 import { tell, tellAlso } from '../engine/ask'
 import { endless, reach, type Cond } from '../engine/conditions'
 import { ALL_INTERVALS, iv } from '../engine/intervals'
-import { grouped, heat, scan, treemap, type ScanRow } from '../state/scan'
+import { grouped, heat, passes, scan, treemap, type ScanRow } from '../state/scan'
 import { DEMO, useStore, type Screen } from '../state/store'
 import { csv, download } from '../state/share'
 import { CondList } from './conds'
@@ -45,7 +45,8 @@ const PRE: { name: string; f?: (r: ScanRow) => boolean }[] = [
   { name: 'Strong stocks', f: r => r.strength >= 90 }, { name: 'Weak stocks', f: r => r.strength <= 10 },
 ]
 type Key = keyof ScanRow
-const COLS: { k: Key; t: string; tip?: string; r: (r: ScanRow) => React.ReactNode; c?: (r: ScanRow) => string }[] = [
+type Col = { k: Key; t: string; tip?: string; r: (r: ScanRow) => React.ReactNode; c?: (r: ScanRow) => string }
+const COLS: Col[] = [
   { k: 'price', t: 'Last', r: r => px(r.price) }, { k: 'chg', t: 'Change', tip: 'Since the previous close', r: r => pct(r.chg), c: r => tone(r.chg) }, { k: 'cap', t: 'Market value', tip: 'What the whole company is worth', r: r => (Number.isFinite(r.cap) ? big(r.cap) : '') }, { k: 'vol', t: 'Volume', tip: 'Shares traded in the latest session', r: r => big(r.vol) }, { k: 'rvol', t: 'Rel. volume', tip: 'Last finished bar against its 20-bar average', r: r => (Number.isFinite(r.rvol) ? `${r.rvol.toFixed(1)}×` : '') },
   { k: 'rating', t: 'Rating', r: r => ratingLabel(r.rating), c: r => tone(Math.abs(r.rating) <= 0.1 ? 0 : r.rating) }, { k: 'rsi', t: 'RSI', r: r => r.rsi.toFixed(0) }, { k: 'adx', t: 'ADX', tip: 'Trend strength', r: r => r.adx.toFixed(0) }, { k: 'trend', t: 'vs EMA 50', r: r => pct(r.trend, 1), c: r => tone(r.trend) }, { k: 'atr', t: 'ATR', tip: 'Average range per bar', r: r => `${r.atr.toFixed(2)}%` }, { k: 'hi', t: 'From high', tip: 'Distance from the highest of the last 250 bars', r: r => pct(r.hi, 1) },
   { k: 'strength', t: 'Strength', tip: 'Rise over the last year against the other companies, from 1 to 99', r: r => (Number.isFinite(r.strength) ? r.strength : '') },
@@ -57,10 +58,10 @@ type State = { done: number; total: number; fail: number; err?: FeedError; why?:
 /** The last complete scan, so that coming back from a chart shows it at once. */
 let last: { cfg: string; key: string; rows: ScanRow[]; st: State } | null = null
 export function Screener() {
-  const { src, n, i, conds, also, pre, sort } = useStore(s => s.screen), put = (p: Partial<Screen>) => useStore.setState(s => ({ screen: { ...s.screen, ...p } }))
+  const { src, n, i, conds, also, pre, over, sort } = useStore(s => s.screen), put = (p: Partial<Screen>) => useStore.setState(s => ({ screen: { ...s.screen, ...p } }))
   const setSrc = (src: string) => put({ src }), setN = (n: number) => put({ n }), setI = (i: string) => put({ i }), setConds = (conds: Cond[]) => put({ conds }), setPre = (pre: number) => put({ pre }), setSort = (sort: Screen['sort']) => put({ sort })
   const [auto, setAuto] = useState(0), [q, setQ] = useState('')
-  const ck = JSON.stringify(conds), cfg = `${src}|${n}|${i}|${ck}`, old = last?.cfg === cfg ? last : null
+  const ck = JSON.stringify(conds), cfg = `${src}|${n}|${i}|${ck}|${over}`, old = last?.cfg === cfg ? last : null
   const [rows, setRows] = useState<ScanRow[]>(old?.rows ?? []), [st, setSt] = useState<State | null>(old?.st ?? null), run = useRef(0)
   const newest = useRef(old?.key ?? ''), working = useRef(false)
   /** `quiet` is the automatic refresh. It does nothing while no price has changed, so that a closed market costs no requests. */
@@ -78,11 +79,11 @@ export function Screener() {
       if (quiet && same) return
       newest.current = key
     } catch (e) { if (id === run.current) { setSt({ done: 0, total: 0, fail: 0, err: e as FeedError }); setRows([]) } return }
-    const out: ScanRow[] = [], jobs = [...list], far = endless(conds) ? 2e4 : Math.max(300, Math.ceil(reach(conds) * 1.1) + 20)
+    const out: ScanRow[] = [], jobs = [...list], far = endless(conds) ? 2e4 : Math.max(300, Math.ceil(reach(conds) * 1.1) + 20, over + 20)
     let done = 0, fail = 0, why = ''
     const work = async () => {
       for (let j = jobs.shift(); j !== undefined && id === run.current; j = jobs.shift()) {
-        try { const r = scan(j.symbol, await fetchBars(j.symbol, i, far), iv(i).ms, conds, j.chg === undefined ? undefined : { chg: j.chg, vol: j.vol, cap: j.cap, name: j.name, strength: j.strength }); if (r) out.push(r); else fail++ } catch (e) { fail++; why ||= (e as Error).message }
+        try { const r = scan(j.symbol, await fetchBars(j.symbol, i, far), iv(i).ms, conds, j.chg === undefined ? undefined : { chg: j.chg, vol: j.vol, cap: j.cap, name: j.name, strength: j.strength }, undefined, over); if (r) out.push(r); else fail++ } catch (e) { fail++; why ||= (e as Error).message }
         done++
         if (id === run.current && (done % 6 === 0 || done === list.length)) { setRows([...out]); setSt({ done, total: list.length, fail, why, at: done === list.length ? Date.now() : undefined }) }
       }
@@ -92,19 +93,24 @@ export function Screener() {
     if (id === run.current) { working.current = false; if (list.length) last = { cfg, key: newest.current, rows: [...out], st: { done, total: list.length, fail, why, at: Date.now() } } }
     if (!list.length && id === run.current) { setRows([]); setSt({ done: 0, total: 0, fail: 0, at: Date.now() }) }
   }
-  const rules = conds.length + also.length, cols = COLS.filter(c => c.k !== 'strength' || ranked(src)), fits = (p: (typeof PRE)[number]) => ranked(src) || !/^(Strong|Weak) stocks$/.test(p.name)
+  /** A stock can have several patterns. The ones asked for are shown. */
+  const asked = (k: Key) => also.flatMap(a => ('is' in a && a.k === k ? a.is : []))
+  const rules = conds.length + also.length, bars = i === '1D' ? 'days' : 'bars', cols = COLS.filter(c => c.k !== 'strength' || ranked(src)).flatMap((c): Col[] => (c.k === 'chg' && over ? [c, { k: 'over', t: `${over} ${bars}`, tip: `Change over the last ${over} ${bars === 'days' ? 'trading days' : 'bars'}`, r: (r: ScanRow) => (Number.isFinite(r.over) ? pct(r.over, 1) : ''), c: (r: ScanRow) => tone(r.over) }] : c.k === 'hi' ? [c, ...(['sup', 'res'] as const).filter(k => also.some(a => a.k === k)).map(k => ({ k, t: k === 'sup' ? 'To support' : 'To resistance', tip: 'How far the price has to go to get there', r: (r: ScanRow) => (Number.isFinite(r[k]) ? `${r[k].toFixed(1)}%` : '') }))] : asked(c.k).length ? [{ ...c, r: (r: ScanRow) => { const t = asked(c.k).filter(n => r[c.k === 'pattern' ? 'patterns' : 'candles'].includes(`|${n}|`)).join(', '); return t && t[0].toUpperCase() + t.slice(1) } }] : [c])), fits = (p: (typeof PRE)[number]) => ranked(src) || !/^(Strong|Weak) stocks$/.test(p.name)
   useEffect(() => { if (!fits(PRE[pre])) setPre(0) }, [src])
-  useEffect(() => { const t = setTimeout(() => void go(last?.cfg === cfg), 250); return () => { clearTimeout(t); run.current++ } }, [src, n, i, ck])
-  useEffect(() => { if (!auto) return; const t = setInterval(() => { if (!document.hidden && !working.current) void go(true) }, auto * 1000); return () => clearInterval(t) }, [auto, src, n, i, ck])
+  useEffect(() => { const t = setTimeout(() => void go(last?.cfg === cfg), 250); return () => { clearTimeout(t); run.current++ } }, [src, n, i, ck, over])
+  useEffect(() => { if (!auto) return; const t = setInterval(() => { if (!document.hidden && !working.current) void go(true) }, auto * 1000); return () => clearInterval(t) }, [auto, src, n, i, ck, over])
   // Without the market study nothing has a strength.
   const blind = (/^(Strong|Weak) stocks$/.test(PRE[pre].name) || also.some(a => a.k === 'strength')) && rows.length > 0 && rows.every(r => Number.isNaN(r.strength))
   const busy = !!st && !st.err && st.at === undefined
-  const view = useMemo(() => rows.filter(r => r.hit && (PRE[pre].f?.(r) ?? true) && also.every(a => (a.op === '>' ? r[a.k] > a.v : r[a.k] < a.v)) && (!q || `${label(r.symbol)} ${r.name}`.toUpperCase().includes(q.toUpperCase()))).sort((a, b) => { const k = sort.k as Key, x = a[k], y = b[k]; return typeof x === 'string' ? (!x || !y ? +!x - +!y : x === y ? 0 : (x < (y as string) ? 1 : -1) * sort.d) : Number.isNaN(x) || Number.isNaN(y) ? +Number.isNaN(x) - +Number.isNaN(y as number) : ((x as number) - (y as number)) * sort.d }), [rows, pre, sort, q, also])
+  // A column that is gone cannot order the list.
+  const by = cols.some(c => c.k === sort.k) ? sort : { k: 'cap', d: -1 as const }
+  const view = useMemo(() => rows.filter(r => r.hit && (PRE[pre].f?.(r) ?? true) && also.every(a => passes(r, a)) && (!q || `${label(r.symbol)} ${r.name}`.toUpperCase().includes(q.toUpperCase()))).sort((a, b) => { const k = by.k as Key, x = a[k], y = b[k]; return typeof x === 'string' ? (!x || !y ? +!x - +!y : x === y ? 0 : (x < (y as string) ? 1 : -1) * by.d) : Number.isNaN(x) || Number.isNaN(y) ? +Number.isNaN(x) - +Number.isNaN(y as number) : ((x as number) - (y as number)) * by.d }), [rows, pre, by.k, by.d, q, also])
   return <main className="view">
     <div className="vbar">
       <Source v={src} set={setSrc} />
       {!fixed(src) && <select className="in" aria-label="How many" value={n} onChange={e => setN(+e.target.value)}>{[25, 50, 100, 200, ...(hourly() ? [500] : [])].map(x => <option key={x} value={x}>First {x}</option>)}</select>}
       <select className="in" aria-label="Interval" value={i} onChange={e => setI(e.target.value)}>{ALL_INTERVALS.slice(1).flatMap(g => g.items).filter(k => available(src === 'SIM' ? 'SIM:QUARTZ' : 'STOCK:AAPL', k)).map(k => <option key={k} value={k}>{iv(k).label}</option>)}</select>
+      <select className="in" aria-label="Column with the change over a longer time" value={over} onChange={e => { const v = +e.target.value; put({ over: v, sort: v ? { k: 'over', d: -1 } : sort.k === 'over' ? { k: 'cap', d: -1 } : sort }) }}><option value={0}>Change: today</option>{[...new Set([5, 21, 63, 126, 250, ...(over ? [over] : [])])].sort((a, b) => a - b).map(x => <option key={x} value={x}>{`Change: ${x} ${bars}`}</option>)}</select>
       <Pop label="Custom filter" className={cx('btn', rules > 0 && 'on')} trigger={<><Icon n="filter" size={15} />{rules ? `${rules} ${rules === 1 ? 'rule' : 'rules'}` : 'Add rules'}</>} cls="pad wide"><h3>Show symbols where</h3><CondList value={conds} onChange={setConds} price={0} /></Pop>
       <input className="in" type="search" value={q} placeholder="Filter by name" aria-label="Filter by name or ticker" onChange={e => setQ(e.target.value)} />
       <span className="grow" />
@@ -116,8 +122,8 @@ export function Screener() {
     <div className="chips" role="group" aria-label="Quick filters">{PRE.map((p, k) => fits(p) && <button type="button" key={p.name} className={cx(k === pre && 'on')} aria-pressed={k === pre} onClick={() => setPre(k)}>{p.name}</button>)}<span className="grow" /><span className="note" role="status">{busy ? `Scanning ${st!.done} of ${st!.total || '…'}` : st?.at ? `${view.length} of ${rows.length} symbols${st.fail ? `, ${st.fail} without enough data` : ''}, ${new Date(st.at).toLocaleTimeString()}` : ''}</span></div>
     {rules > 0 && <div className="chips" role="group" aria-label="Rules">{conds.map((c, k) => <button type="button" key={`c${k}`} className="on" title="Remove this rule" onClick={() => setConds(conds.filter((_, x) => x !== k))}>{tell(c)}<Icon n="x" size={12} /></button>)}{also.map((a, k) => <button type="button" key={`a${k}`} className="on" title="Remove this rule" onClick={() => put({ also: also.filter((_, x) => x !== k) })}>{tellAlso(a)}<Icon n="x" size={12} /></button>)}{rules > 1 && <button type="button" onClick={() => put({ conds: [], also: [] })}>Remove all</button>}</div>}
     {st?.err ? <Problem err={st.err} retry={() => void go()} sim={() => setSrc('SIM')} />
-    : <div className="scroll"><table className="tb hov scr"><thead><tr><th>Symbol</th>{cols.map(c => <th key={c.k} className={cx(!['signal', 'pattern', 'candle'].includes(c.k) && 'r')} aria-sort={sort.k === c.k ? (sort.d === 1 ? 'ascending' : 'descending') : undefined}><button type="button" title={c.tip} className={cx(sort.k === c.k && 'on')} onClick={() => setSort({ k: c.k, d: sort.k === c.k ? (-sort.d as 1 | -1) : -1 })}>{c.t}{sort.k === c.k && <Icon n={sort.d === 1 ? 'up' : 'down'} size={12} />}</button></th>)}</tr></thead>
-      <tbody>{view.map(r => <tr key={r.symbol} onClick={() => open(r.symbol)}><td><button type="button" className="lnk"><b>{label(r.symbol)}</b>{r.name && <small>{r.name}</small>}</button></td>{cols.map(c => <td key={c.k} className={cx(!['signal', 'pattern', 'candle'].includes(c.k) && 'r', c.c?.(r))}>{c.r(r)}</td>)}</tr>)}</tbody></table>
+    : <div className="scroll"><table className="tb hov scr"><thead><tr><th>Symbol</th>{cols.map(c => <th key={c.k} className={cx(!['signal', 'pattern', 'candle'].includes(c.k) && 'r')} aria-sort={by.k === c.k ? (by.d === 1 ? 'ascending' : 'descending') : undefined}><button type="button" title={c.tip} className={cx(by.k === c.k && 'on')} onClick={() => setSort({ k: c.k, d: by.k === c.k ? (-by.d as 1 | -1) : -1 })}>{c.t}{by.k === c.k && <Icon n={by.d === 1 ? 'up' : 'down'} size={12} />}</button></th>)}</tr></thead>
+      <tbody>{view.map(r => <tr key={r.symbol} onClick={() => open(r.symbol)}><td><button type="button" className="lnk"><b>{label(r.symbol)}</b>{r.name && <small>{r.name}</small>}</button></td>{cols.map(c => { const words = ['signal', 'pattern', 'candle'].includes(c.k), v = c.r(r); return <td key={c.k} className={cx(words ? 'words' : 'r', c.c?.(r))} title={words ? String(v) : undefined}>{v}</td> })}</tr>)}</tbody></table>
       {!busy && st?.at && !view.length && <Empty title="Nothing matches right now">{blind ? 'The strength of stocks is not available right now, because the market study did not load. Try again in a few minutes.' : rows.length ? 'Try another filter or interval.' : st.why || (st.total ? 'These symbols do not have enough history at this interval.' : 'This list is empty.')}</Empty>}</div>}
   </main>
 }

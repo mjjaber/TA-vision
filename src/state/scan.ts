@@ -1,13 +1,18 @@
 /** Screener and heatmap logic, kept free of the page so that it can be tested. */
-import { chartPatterns, candlePatterns, technicalRating } from '../engine/auto'
+import { chartPatterns, candlePatterns, levels, technicalRating } from '../engine/auto'
+import type { Also } from '../engine/ask'
 import { CondEval, reach, type Cond } from '../engine/conditions'
 import { findRules, RULES } from '../engine/rules'
 import * as ta from '../engine/ta'
 import type { Bar } from '../engine/types'
 
-export interface ScanRow { symbol: string; name: string; price: number; chg: number; vol: number; cap: number; rvol: number; rsi: number; atr: number; adx: number; trend: number; rating: number; hi: number; pattern: string; candle: string; /** signals of the last bar */ signal: string; /** 1 to 99 against the other companies, on daily prices */ strength: number; hit: boolean }
+export interface ScanRow { symbol: string; name: string; price: number; chg: number; vol: number; cap: number; rvol: number; rsi: number; atr: number; adx: number; trend: number; rating: number; hi: number; pattern: string; candle: string; /** signals of the last bar */ signal: string; /** 1 to 99 against the other companies, on daily prices */ strength: number; hit: boolean
+  /** every name found, as "|double bottom|bull flag|" */ patterns: string; candles: string; /** percent down to the next support and up to the next resistance */ sup: number; res: number; /** change in percent over the bars that were asked for */ over: number }
 
-export function scan(symbol: string, all: Bar[], ms: number, conds: Cond[], quote?: { chg: number; vol?: number; cap?: number; name?: string; strength?: number }, now = Date.now()): ScanRow | null {
+/** Does a stock pass a limit that is not part of a chart? */
+export const passes = (r: ScanRow, a: Also) => ('is' in a ? (a.is.length ? a.is.some(n => r[a.k === 'pattern' ? 'patterns' : 'candles'].includes(`|${n}|`)) : !!r[a.k]) : a.op === '>' ? r[a.k] > a.v : r[a.k] < a.v)
+
+export function scan(symbol: string, all: Bar[], ms: number, conds: Cond[], quote?: { chg: number; vol?: number; cap?: number; name?: string; strength?: number }, now = Date.now(), over = 0): ScanRow | null {
   // A rule about 400 bars says nothing about a stock with 300. Only the rules need more than the last 300.
   const bars = all.slice(-300), n = bars.length
   if (n < 60 || all.length <= reach(conds)) return null
@@ -19,12 +24,14 @@ export function scan(symbol: string, all: Bar[], ms: number, conds: Cond[], quot
   // Volume is judged on a finished bar. The last one may still be filling up.
   const d = last.t + ms <= now ? i : i - 1
   const hits = findRules(bars), av = ta.sma(v, 20), win = h.slice(-250)
-  const pat = chartPatterns(h, l, c).filter(p => p.i2 > n - 30 && (p.status === 'forming' || p.status === 'confirmed')).at(-1), cd = candlePatterns(bars, n - 3).at(-1)
+  const pats = chartPatterns(h, l, c).filter(p => p.i2 > n - 30 && (p.status === 'forming' || p.status === 'confirmed')), pat = pats.at(-1), cds = candlePatterns(bars, n - 3), cd = cds.at(-1), named = (a: { name: string }[]) => `|${[...new Set(a.map(x => x.name.toLowerCase()))].join('|')}|`
+  // How far the next zone is where the price turned three times or more, below and above. With two, half of all stocks are near one.
+  const zones = levels(h, l, c, v), gap = (kind: 'support' | 'resistance', far: (z: (typeof zones)[number]) => number) => zones.filter(z => z.kind === kind && z.touches > 2).reduce((m, z) => Math.min(Number.isNaN(m) ? Infinity : m, Math.max(0, (far(z) / last.c) * 100)), NaN), from = over ? all[all.length - 1 - over]?.c : undefined
   return {
     symbol, name: quote?.name ?? '', price: last.c, chg: quote?.chg ?? (last.c / c[back] - 1) * 100, vol: quote?.vol ?? bars.slice(back + 1).reduce((t, b) => t + b.v, 0), cap: quote?.cap ?? NaN,
     rvol: av[d - 1] ? v[d] / av[d - 1] : NaN, rsi: ta.rsi(c, 14)[i], atr: (ta.atr(h, l, c, 14)[i] / last.c) * 100, adx: ta.dmi(h, l, c, 14).adx[i],
     trend: (last.c / ema[i] - 1) * 100, rating: technicalRating(h, l, c, v).all[i], hi: (last.c / Math.max(...win) - 1) * 100, pattern: pat ? pat.name : '', candle: cd?.name ?? '', signal: RULES.filter(r => (hits[r.id].at(-1) ?? -1) === i).map(r => r.name).join(', '), strength: quote?.strength ?? NaN,
-    hit: conds.length ? !!new CondEval(all, ms).all(conds)[all.length - 1] : true,
+    hit: conds.length ? !!new CondEval(all, ms).all(conds)[all.length - 1] : true, patterns: named(pats), candles: named(cds), sup: gap('support', z => last.c - z.hi), res: gap('resistance', z => z.lo - last.c), over: from ? (last.c / from - 1) * 100 : NaN,
   }
 }
 

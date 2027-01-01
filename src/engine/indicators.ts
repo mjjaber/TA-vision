@@ -301,6 +301,7 @@ const osc = (id: string, name: string, short: string, desc: string, params: Para
 osc('cci', 'Commodity Channel Index', 'CCI', 'Distance from the average in mean deviations.', [int('len', 'Length', 20), src('hlc3')], C.blue, (x, p) => ta.cci(X(x, p), N(p, 'len')), zone(100, -100, C.blue))
 osc('willr', 'Williams %R', '%R', 'Inverted fast stochastic.', [int('len', 'Length', 14)], C.pink, (x, p) => ta.map(ta.stoch(x.c, x.h, x.l, N(p, 'len')), v => v - 100), { ...zone(-20, -80, C.pink), range: [-100, 0], level: -50 })
 osc('roc', 'Rate of Change', 'ROC', 'Percent change over N bars.', [int('len', 'Length', 9), src()], C.blue, (x, p) => ta.roc(X(x, p), N(p, 'len')))
+osc('gap', 'Opening Gap', 'Gap', 'How far a bar opened above or below the close before it, in percent.', [], C.blue, x => x.o.map((o, i) => (i ? (o / x.c[i - 1] - 1) * 100 : NaN)), { columns: true })
 osc('madist', 'Distance from Average', 'Distance', 'How far the price is above or below its moving average, in percent.', [int('len', 'Length', 50), sel('type', 'Type', 'SMA', MA_TYPES), src()], C.blue, (x, p) => ta.zip(X(x, p), ta.ma(S(p, 'type'), X(x, p), N(p, 'len'), x.v), (a, b) => (b > 0 ? 100 * (a / b - 1) : NaN)))
 osc('mom', 'Momentum', 'Mom', 'Price change over N bars.', [int('len', 'Length', 10), src()], C.blue, (x, p) => ta.change(X(x, p), N(p, 'len')))
 osc('ao', 'Awesome Oscillator', 'AO', '5 versus 34 bar average of the midpoint.', [], C.aqua, x => ta.sub(ta.sma(x.hl2, 5), ta.sma(x.hl2, 34)), { columns: true })

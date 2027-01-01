@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { ask, tell, tellAlso, tellStudy, type Ask } from '../src/engine/ask'
 import { CondEval, type Cond } from '../src/engine/conditions'
+import { tellRank } from '../src/engine/lexicon'
 import { indicatorById } from '../src/engine/indicators'
 import type { Bar } from '../src/engine/types'
 
@@ -9,7 +10,7 @@ function read(text: string): string {
   const a: Ask | null = ask(text)
   if (!a) return 'search'
   const c = (x: Cond[]) => x.map(tell).join(' & ')
-  const body = a.k === 'screen' ? [a.src, c(a.conds), a.also.map(tellAlso).join(' & ')] : a.k === 'alert' ? [a.names.join('|'), c(a.conds), a.close && 'on close', a.every && 'every time'] : a.k === 'chart' ? [a.names.join('|'), a.inds.map(tellStudy).join(' & ')] : a.k === 'compare' ? [a.names.join('|')] : [a.names.join('|'), a.short && 'short', c(a.buy), 'then', c(a.sell), a.stop && `stop ${a.stop}`, a.target && `target ${a.target}`, a.trail && `trail ${a.trail}`]
+  const body = a.k === 'screen' ? [a.src, c(a.conds), a.also.map(tellAlso).join(' & '), a.rank && tellRank(a.rank)] : a.k === 'alert' ? [a.names.join('|'), c(a.conds), a.close && 'on close', a.every && 'every time'] : a.k === 'chart' ? [a.names.join('|'), a.inds.map(tellStudy).join(' & ')] : a.k === 'compare' ? [a.names.join('|')] : a.k === 'go' ? [a.view] : [a.names.join('|'), a.short && 'short', c(a.buy), 'then', c(a.sell), a.stop && `stop ${a.stop}`, a.target && `target ${a.target}`, a.trail && `trail ${a.trail}`, a.hold && `hold ${a.hold}`, a.turn && `short ${c(a.turn.buy)} then ${c(a.turn.sell)}`]
   return [a.k, a.interval, ...body, a.unread.length && `?${a.unread.join('/')}`, a.turned && 'TURNED', a.mixed && 'MIXED', a.k === 'alert' && a.apart && 'APART', a.never && 'NEVER', a.notes?.length && `NOTE ${a.notes.join(' ')}`, a.info?.length && `INFO ${a.info.join(' | ')}`].filter(Boolean).join(' · ')
 }
 const all = (t: [string, string][]) => { for (const [text, want] of t) expect([text, read(text)]).toEqual([text, want]) }
@@ -85,7 +86,7 @@ describe('requests in words', () => {
   it('gives a number to the thing it belongs to', () => all([
     ['stocks with volume above 50 day average', 'screen · 1D · Volume is above Vol 50 Average'], ['companies over 10 billion', 'screen · Market value above 10 billion'], ['stocks with over 1 million volume', 'screen · Volume is above 1 million'], ['stocks with under 30 rsi', 'screen · RSI 14 is below 30'],
     ['alert me when AAPL rsi is below 30 and it closes above 300', 'alert · AAPL · RSI 14 is below 30 & Close crosses above 300 · on close'], ['stocks price > 50 sma > 200 sma', 'screen · Close is above SMA 50 & SMA 50 is above SMA 200'], ['stocks above the 200', 'screen · Close is above SMA 200'], ['stocks above 200', 'screen · Close is above 200'],
-    ['stocks with pe below 15', 'screen · ?below 15/pe'], ['stocks with short interest above 20', 'screen · ?above 20/short interest'], ['stocks up 10% in 10 minutes', 'screen · ?up 10% in 10 minutes'], ['alert aapl at $300', 'alert · aapl · Close crosses 300'],
+    ['stocks with pe below 15', 'screen · ?with pe below 15 · NOTE Only prices and volume are known here, not earnings, dividends or debt.'], ['stocks with short interest above 20', 'screen · ?with short interest above 20 · NOTE Only prices and volume are known here, not earnings, dividends or debt.'], ['stocks up 10% in 10 minutes', 'screen · ?up 10% in 10 minutes'], ['alert aapl at $300', 'alert · aapl · Close crosses 300'],
   ]))
   it('leaves companies and indicators apart', () => all([
     ['alert me when williams falls below 50', 'alert · williams · Close crosses below 50'], ['aapl with BB and RSI', 'chart · aapl · Bollinger Bands & Relative Strength Index'], ['Tesla, Inc. weekly', 'chart · 1W · Tesla Inc'], ['eli lilly and company weekly', 'chart · 1W · eli lilly'], ['bank of america weekly', 'chart · 1W · bank of america'],
@@ -103,7 +104,54 @@ describe('requests in words', () => {
     ['stocks above their 200 day average with weekly rsi below 40', 'screen · 1W · Close is above SMA 200 & RSI 14 is below 40 · MIXED'], ['apple hits 300 and microsoft hits 500', 'alert · apple|microsoft · Close crosses 300 & Close crosses 500 · APART'],
   ]))
   it('names what it does not understand', () => all([
-    ['find cheap stocks', 'screen · ?cheap'], ['best tech stocks', 'screen · Technology · ?best'], ['does the golden cross work', 'screen · Golden cross · ?work'], ['stocks with low rsi', 'screen · ?low/RSI'],
+    ['stocks with pe ratio below 15 and rsi below 40', 'screen · RSI 14 is below 40 · ?with pe ratio below 15 · NOTE Only prices and volume are known here, not earnings, dividends or debt.'], ['find spicy stocks', 'screen · ?spicy'], ['does the golden cross work', 'screen · Golden cross · ?work'], ['stocks with low rsi', 'screen · ?low/RSI'],
+  ]))
+  it('puts a list in the order that was asked for', () => all([
+    ['best performing stocks this month', 'screen · 1D · Largest rise over 21 bars first · INFO A month is counted as 21 trading days, up to now'], ['worst performers this week', 'screen · 1D · Largest fall over 5 bars first · INFO A week is counted as 5 trading days, up to now'],
+    ["this week's top gainers", 'screen · 1D · Largest rise over 5 bars first · INFO A week is counted as 5 trading days, up to now'], ['the 20 best performing tech stocks over the last 6 months', 'screen · 1D · Technology · Largest rise over 126 bars first · INFO The list is in order, so the first 20 are the ones you asked for | 6 months are counted as 126 trading days, up to now'],
+    ['best tech stocks', 'screen · 1D · Technology · Largest rise over 250 bars first · INFO You gave no time, so the change over the last 250 trading days counts'], ['best stocks over the last 20 years', 'screen · ?20 years'], ['biggest drop this month', 'screen · 1D · Largest fall over 21 bars first · INFO A month is counted as 21 trading days, up to now'],
+    ['top gainers', 'screen · day_gainers'], ['top 10 gainers', 'screen · Largest rise today first · INFO The list is in order, so the first 10 are the ones you asked for'], ['most volatile tech stocks', 'screen · Technology · Most volatile first'], ['low volatility stocks', 'screen · Least volatile first'],
+    ['most oversold stocks', 'screen · RSI 14 is below 30 · Lowest RSI first'], ['stocks above the 50-day average sorted by rsi', 'screen · 1D · Close is above SMA 50 · Highest RSI first'], ['find cheap stocks', 'screen · Lowest price first · INFO “Cheap” is counted by the price of one share, not by what the company earns'],
+    ["stocks above last week's high", "screen · ?above/last week's high"], ['strongest stocks this month', 'screen · 1D · Largest rise over 21 bars first · INFO A month is counted as 21 trading days, up to now'], ['strongest stocks', 'screen · Strength above 89'], ['Best Buy', 'search'], ['AAPL biggest drop this month', 'search'],
+  ]))
+  it('knows chart patterns, candles and gaps', () => all([
+    ['stocks with a double bottom', 'screen · Chart pattern: double bottom'], ['head and shoulders stocks', 'screen · Chart pattern: head and shoulders'], ['stocks in a triangle', 'screen · Chart pattern: ascending triangle or descending triangle or symmetrical triangle'], ['stocks with chart patterns', 'screen · Chart pattern: any'],
+    ['stocks with a bull flag breakout', 'screen · Bull flag breaks upward · INFO It counts once the price breaks out: a steep rise, a small drift lower between parallel lines, then a close above the upper line'],
+    ['alert me when AAPL forms a double top', 'alert · AAPL · Double or triple top · INFO It counts once the price breaks out: two or three highs at the same price, then a close below the low between them'],
+    ['stocks forming a cup and handle', 'screen · ?cup and handle · NOTE That pattern is not looked for here. Known are double and triple tops and bottoms, head and shoulders, triangles, wedges, flags, rectangles and channels.'],
+    ['stocks with a dragonfly doji', 'screen · Candle in the last 3 bars: dragonfly doji'], ['stocks with a hammer', 'screen · Hammer'], ['alert me when AAPL prints a doji', 'alert · AAPL · ?doji · NOTE That candle can only be searched for in the screener.'],
+    ['stocks with an inside day', 'screen · High is below the highest price of the bar before & Low is above the lowest price of the bar before · INFO An inside bar stays within the bar before it'],
+    ['stocks gapping down 3% or more today', 'screen · Gap is below -3 · INFO A gap is counted from the close before to the open'], ['alert me when NVDA gaps up', 'alert · NVDA · Open is above the highest price of the bar before · INFO A gap up is an open above the highest price of the bar before'],
+    ['alert me when Gap goes up 5%', 'alert · 1D · Gap · Change over 1 bar is above 5%'], ['triangle', 'search'], ['channel', 'search'],
+  ]))
+  it('knows support and resistance', () => all([
+    ['stocks near support', 'screen · Within 1% of support · Nearest to support first · INFO “Near” is counted as within 1% | Support is where the price turned three times or more'], ['stocks within 2% of resistance', 'screen · Within 2% of resistance · Nearest to resistance first · INFO Resistance is where the price turned three times or more'],
+    ['stocks breaking resistance', 'screen · Breaks above resistance'], ['alert me when AAPL breaks below support', 'alert · AAPL · Breaks below support'], ['show AAPL with support and resistance', 'chart · AAPL · Auto Support & Resistance'],
+    ['alert me when AAPL is near support', 'alert · AAPL · ?is near support · NOTE How near support is can only be searched for in the screener. An alert can watch for “breaks support”.'],
+    ['buy when price breaks resistance and sell after 5 days', 'test · 1D · then · hold 5 · ?breaks resistance · NOTE Breaks of support and resistance can be searched for and watched, but not tested on past prices. · INFO “5 days” is counted as 5 trading days'],
+  ]))
+  it('counts how long a trade is held', () => all([
+    ['buy when rsi is below 30 and sell after 5 days', 'test · 1D · RSI 14 is below 30 · then · hold 5 · INFO “5 days” is counted as 5 trading days'], ['buy spy on a golden cross and hold for 20 days', 'test · 1D · spy · Golden cross · then · hold 20 · INFO “20 days” is counted as 20 trading days'],
+    ['buy when rsi is below 30, sell when rsi is above 70 or after 2 weeks', 'test · 1D · RSI 14 is below 30 · then · RSI 14 is above 70 · hold 10 · INFO “2 weeks” is counted as 10 trading days'], ['buy when rsi is below 30 and sell the next day', 'test · 1D · RSI 14 is below 30 · then · hold 1'],
+    ['buy when rsi is below 30 then hold for 5 bars then sell', 'test · RSI 14 is below 30 · then · hold 5'], ['buy when macd crosses up on the 1h chart and hold for 2 days', 'test · 1h · MACD crosses above MACD Signal · then · hold 14 · INFO “2 days” is counted as 14 bars'],
+    ['buy when rsi is below 30 on the weekly chart and sell after 2 days', 'test · 1W · RSI 14 is below 30 · then · ?2 days'], ['buy when rsi is below 30 and sell at 50 day average', 'test · 1D · RSI 14 is below 30 · then · Close crosses SMA 50'], ['buy when rsi is below 30 and hold until rsi is above 60', 'test · RSI 14 is below 30 · then · RSI 14 is above 60'],
+    ['buy spy when it drops 2% in a day and sell when it gains 2% in a day', 'test · 1D · spy · Change over 1 bar is below -2% · then · Change over 1 bar is above 2%'], ['buy apple when it gaps up 3% and sell at the close', 'test · apple · Gap is above 3 · then · ?close · NOTE Selling at the close of the same day cannot be tested. Try “sell the next day”. · INFO A gap is counted from the close before to the open'],
+  ]))
+  it('tests buying and selling short in one', () => all([
+    ['go long when macd crosses up, go short when macd crosses down', 'test · MACD crosses above MACD Signal · then · short MACD crosses below MACD Signal then '], ['long spy when rsi is below 30 and short when above 70', 'test · spy · RSI 14 is below 30 · then · short RSI 14 is above 70 then '],
+    ['go short on a death cross and go long on a golden cross', 'test · Golden cross · then · short Death cross then '], ['short spy when rsi is above 70 and buy back when rsi is below 50', 'test · spy · short · RSI 14 is above 70 · then · RSI 14 is below 50'],
+    ['buy spy when rsi below 30 and exit long when rsi above 70', 'test · spy · RSI 14 is below 30 · then · RSI 14 is above 70'],
+  ]))
+  it('understands the everyday words for what a stock does', () => all([
+    ['stocks that fell the most this week', 'screen · 1D · Largest fall over 5 bars first · INFO A week is counted as 5 trading days, up to now'], ['tech gainers', 'screen · Technology · Largest rise today first'], ['large cap tech stocks', 'screen · Technology · Largest market value first'], ['biggest companies', 'screen · large_cap_stocks'],
+    ['stocks breaking out', 'screen · Breaks above resistance'], ['alert me when TSLA breaks out', 'alert · TSLA · Breaks above resistance'], ['alert me when AAPL breaks out above 350', 'alert · AAPL · Close crosses above 350'], ['alert me when apple breaks down 300', 'alert · apple · Close crosses below 300'], ['breakout', 'search'],
+    ['stocks about to break out', 'screen · Within 1% of resistance · Nearest to resistance first · INFO “About to break out” is counted as within 1% below resistance'], ['stocks with the biggest drop from their high', 'screen · Farthest below the high first'], ['stocks going sideways', 'screen · ADX 14 is below 20 · INFO Going sideways is counted as an ADX below 20'],
+    ['bullish tech stocks', 'screen · Technology · Rated Buy or Strong buy'], ['bearish engulfing stocks', 'screen · Bearish engulfing'], ['Flat Glass', 'search'], ['Value Line', 'search'],
+    ['apple stock price', 'chart · apple'], ['how is apple doing', 'chart · apple'], ['show me apple price', 'chart · apple'], ['T. Rowe Price', 'search'], ['apple price 300', 'search'],
+  ]))
+  it('sends questions about the market to its pages, and promises nothing', () => all([
+    ['how is the market doing', 'go · market'], ['strongest sectors this week', 'go · market'], ['show me the heatmap', 'go · heatmap'], ['MarketAxess', 'search'],
+    ['best tech stocks to buy now', 'screen · Technology · Rated Strong buy · NOTE Nobody can tell which stocks will rise. This lists the ones that 26 averages and oscillators rate Strong buy today. In the past, such stocks did no better than others.'], ['should I buy AAPL', 'search'],
   ]))
   it('keeps each number with its own subject', () => all([
     ['stocks under $20, rsi below 30', 'screen · Close is below 20 & RSI 14 is below 30'],

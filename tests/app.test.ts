@@ -10,7 +10,7 @@ import type { Bar } from '../src/engine/types'
 import { crossed, levelOf, missed, missedLevel, webhookBody } from '../src/state/alerts'
 import { allowed, buyingPower, equity, fill, newAccount, onPrice } from '../src/state/paper'
 import { cut } from '../src/state/runtime'
-import { grouped, heat, scan, treemap } from '../src/state/scan'
+import { passes, grouped, heat, scan, treemap } from '../src/state/scan'
 import { compile, registerScripts } from '../src/state/scripts'
 import { csv, csvCell, decodeLayout, encodeLayout } from '../src/state/share'
 import { cleanLayout, GRIDS, inst, newCell, newLayout, restore, setGrid, layoutOf, useStore } from '../src/state/store'
@@ -280,6 +280,14 @@ describe('screener and heatmap', () => {
     expect(scan('X', b, 864e5, sma(50))!.hit).toBe(true); expect(scan('X', b, 864e5, sma(400))!.hit).toBe(false); expect(scan('X', b.slice(-350), 864e5, sma(400))).toBeNull(); expect(scan('X', b.slice(-350), 864e5, sma(50))!.hit).toBe(true)
     // The highest price of the last 100 days is no all-time high.
     expect(scan('X', b, 864e5, top)!.hit).toBe(false); expect(scan('X', b.slice(-99).map((x, i) => ({ ...x, h: x.c, c: x.c + i })), 864e5, top)!.hit).toBe(true)
+  })
+  it('knows patterns, support and the change over a longer time', () => {
+    // It swings between 100 and 110 and has come down to 100.4.
+    const b = Array.from({ length: 330 }, (_, i) => { const k = (i + 10) % 40, c = 100.4 + (k < 20 ? k : 40 - k) * 0.5; return { t: i * 864e5, o: c, h: c + 0.4, l: c - 0.4, c, v: 1000 } }), r = scan('X', b.slice(0, 311), 864e5, [], undefined, undefined, 20)!
+    expect(r.price).toBe(100.4); expect(r.sup).toBeLessThan(1); expect(r.res).toBeGreaterThan(5); expect(r.over).toBeCloseTo((100.4 / 110.4 - 1) * 100, 6); expect(passes(r, { k: 'sup', op: '<', v: 1 })).toBe(true); expect(passes(r, { k: 'res', op: '<', v: 1 })).toBe(false)
+    expect(scan('X', b.slice(0, 311), 864e5, [], undefined, undefined, 2000)!.over).toBeNaN(); expect(scan('X', b.slice(0, 311), 864e5, [])!.over).toBeNaN()
+    const q = { ...r, pattern: 'Bull flag', patterns: '|inverse head and shoulders|bull flag|', candle: '', candles: '||' }
+    expect([['bull flag'], ['head and shoulders'], ['double top', 'inverse head and shoulders'], []].map(is => passes(q, { k: 'pattern', is }))).toEqual([true, false, true, true]); expect(passes(q, { k: 'candle', is: [] })).toBe(false)
   })
   it('counts the move and the volume of the latest session only', () => {
     // 40 sessions of 7 hourly bars. The last one has traded for 3 hours and its third bar is still running.
