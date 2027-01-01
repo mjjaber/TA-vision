@@ -9,6 +9,7 @@ import { stopReplay } from '../state/engine'
 import { runtimes } from '../state/runtime'
 import { activeCell, DEMO, inst, layoutOf, setGrid, useStore, type Cell } from '../state/store'
 import { wanted } from './ChartCell'
+import { enter, SRC } from './Portfolio'
 import { section } from './Report'
 
 /** A request in words, ready to be carried out. `go` is missing if something needed is not there. */
@@ -92,7 +93,12 @@ async function prepare(a: Ask, src: string): Promise<Ready> {
   const done = (title: string, body: string[], go: (() => void) | undefined): Ready => ({ title, lines: [...body, ...(a.info ?? [])], note: notes.join(' '), go: blocked || a.turned || a.never || apart || two ? undefined : go })
   switch (a.k) {
     case 'go': if (a.view === 'report') return done(`Open the report on ${who(sym)}`, [a.part ? { dividends: 'What it has paid, and how that grew', months: 'How each month of the year went', falls: 'How deep it fell, and how long it took to come back', like: 'The stocks that moved most like it over the last year' }[a.part] : 'Returns, dividends, falls, months of the year, and the stocks that move like it'], () => { if (S.replay.on || S.replay.picking) stopReplay(); if (sym !== cur.symbol) S.setSymbol(sym); section.part = a.part ?? 'top'; S.set({ view: 'report' }) })
+      if (a.view === 'portfolio') return done('Open your portfolio', ['What it is worth, what it earned, and where the risk comes from'], () => S.set({ view: 'portfolio' }))
       return done(a.view === 'market' ? 'Open the Market page' : 'Open the heatmap', [a.view === 'market' ? 'How many stocks rise, which sectors are strong, and the signals of the day' : 'Every company as a tile, coloured by its change'], () => S.set({ view: a.view }))
+    case 'own': {
+      if (!a.names.length || sym.split(':')[0] !== SRC) notes.push('A portfolio needs a stock with daily prices.')
+      return done(`Add to your portfolio: ${a.qty < 0 ? 'sold' : 'bought'} ${Math.abs(a.qty).toLocaleString('en-US')} ${who(sym)}`, [`${a.price === undefined ? 'At the closing price' : `At ${+a.price.toPrecision(8)} a share`}, ${a.t === undefined ? 'today. Say “on May 3, 2023” for another day' : `on ${new Date(a.t).toLocaleDateString(undefined, { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' })}`}`], sym.split(':')[0] !== SRC ? undefined : () => { S.set({ view: 'portfolio' }); void enter(sym, a.qty, a.price, a.t).then(e => { if (e) S.toast(e, 'error') }) })
+    }
     case 'screen': {
       const sector = SECTORS.find(s => s.label === a.src), market = markets().find(m => m.id === a.src), named = DEMO ? undefined : sector ?? market
       if (a.src && !named) notes.push(DEMO ? 'The practice market has no such list.' : 'That list is not available here.')

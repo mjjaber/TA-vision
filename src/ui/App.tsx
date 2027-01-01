@@ -16,6 +16,7 @@ import { Icon, Logo } from './icons'
 import { cx, Group, IconBtn, Item, Num, Pop, px, tone, useClose } from './kit'
 import { MarketPage } from './Market'
 import { PANELS, SidePanel } from './panels'
+import { PortfolioPage } from './Portfolio'
 import { ReportPage } from './Report'
 import { Heatmap, Screener } from './Scan'
 
@@ -25,7 +26,7 @@ const TYPES: { v: ChartType; label: string; icon: string; g: string }[] = [
   { v: 'heikin', label: 'Heikin Ashi', icon: 'candles', g: 'Price-based' }, { v: 'renko', label: 'Renko', icon: 'renko', g: 'Price-based' }, { v: 'range', label: 'Range bars', icon: 'renko', g: 'Price-based' }, { v: 'linebreak', label: 'Line break', icon: 'linebreak', g: 'Price-based' }, { v: 'kagi', label: 'Kagi', icon: 'kagi', g: 'Price-based' }, { v: 'pnf', label: 'Point and figure', icon: 'pnf', g: 'Price-based' },
 ]
 const AUTO = ['auto_sr', 'auto_tl', 'auto_patterns', 'auto_candles', 'auto_div', 'auto_smc', 'auto_fib', 'auto_avwap', 'auto_signal', 'auto_range', 'auto_rules', 'auto_rating', 'auto_regime']
-const VIEWS: { v: View; label: string }[] = [{ v: 'charts', label: 'Charts' }, { v: 'report', label: 'Report' }, { v: 'market', label: 'Market' }, { v: 'screener', label: 'Screener' }, { v: 'heatmap', label: 'Heatmap' }]
+const VIEWS: { v: View; label: string }[] = [{ v: 'charts', label: 'Charts' }, { v: 'report', label: 'Report' }, { v: 'portfolio', label: 'Portfolio' }, { v: 'market', label: 'Market' }, { v: 'screener', label: 'Screener' }, { v: 'heatmap', label: 'Heatmap' }]
 const activeRt = () => runtimes.get(activeCell(useStore.getState()).id)
 
 export async function picture() {
@@ -55,10 +56,13 @@ function popOut() {
 function Top() {
   const view = useStore(s => s.view), cell = useStore(activeCell), l = useStore(layoutOf), favs = useStore(s => s.favIvs), undo = useStore(s => s.undo.length), redo = useStore(s => s.redo.length), replay = useStore(s => s.replay), layouts = useStore(s => s.layouts), guest = useStore(s => s.guest), S = useStore.getState()
   const type = TYPES.find(t => t.v === cell.type)!, autos = cell.inds.filter(i => AUTO.includes(i.id)).length, chart = view === 'charts'
+  const tabs = useRef<HTMLElement>(null)
+  // On a phone not all tabs fit, so the open one comes into view.
+  useEffect(() => { const n = tabs.current, e = n?.querySelector<HTMLElement>('.on'); if (n && e) n.scrollTo({ left: e.offsetLeft - n.offsetLeft - (n.clientWidth - e.offsetWidth) / 2 }) }, [view])
   const fits = favs.filter(k => available(cell.symbol, k)), shown = fits.includes(cell.interval) ? fits : [...fits, cell.interval]
   return <header className="top">
     <div className="brand"><Logo /><span>TA Vision</span></div>
-    <nav className="tabs" aria-label="Views">{VIEWS.map(v => <button type="button" key={v.v} className={cx(view === v.v && 'on')} aria-current={view === v.v ? 'page' : undefined} onClick={() => S.set({ view: v.v })}>{v.label}</button>)}</nav>
+    <nav className="tabs" ref={tabs} aria-label="Views">{VIEWS.map(v => <button type="button" key={v.v} className={cx(view === v.v && 'on')} aria-current={view === v.v ? 'page' : undefined} onClick={() => S.set({ view: v.v })}>{v.label}</button>)}</nav>
     {chart && <div className="tools">
       <button type="button" className="btn sym1" onClick={() => S.set({ modal: { k: 'search', for: 'symbol' } })} title="Change symbol, or say what you want (Ctrl + K)"><Icon n="search" size={15} />{label(cell.symbol)}</button>
       <IconBtn n="compare" label="Compare symbols" onClick={() => S.set({ modal: { k: 'search', for: 'compare' } })} />
@@ -213,7 +217,7 @@ export function App() {
   useEffect(() => { const r = document.documentElement; r.dataset.theme = set.theme; r.style.setProperty('--up', set.up); r.style.setProperty('--down', set.down); document.querySelector('meta[name=theme-color]')?.setAttribute('content', set.theme === 'dark' ? '#1a1b1e' : '#f3f2ef') }, [set.theme, set.up, set.down])
   return <div className="app">
     <Keys /><Top />
-    {view === 'report' ? <ReportPage /> : view === 'market' ? <MarketPage /> : view === 'screener' ? <Screener /> : view === 'heatmap' ? <Heatmap /> : <div className="work">
+    {view === 'report' ? <ReportPage /> : view === 'portfolio' ? <PortfolioPage /> : view === 'market' ? <MarketPage /> : view === 'screener' ? <Screener /> : view === 'heatmap' ? <Heatmap /> : <div className="work">
       <Tools />
       <div className="mid">
         <main className="grid" style={one ? { gridTemplateColumns: '1fr', gridTemplateRows: '1fr' } : { gridTemplateColumns: g.cols, gridTemplateRows: g.rows, gridTemplateAreas: g.areas }} data-n={one ? 1 : g.n}>

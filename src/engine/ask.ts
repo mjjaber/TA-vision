@@ -2,6 +2,7 @@
  * Understands short requests in plain English, such as "tech stocks above the 200-day average with RSI below 40".
  * Nothing is done without showing first how the words were read, and words without a meaning here are named.
  */
+import { dayOf } from './portfolio'
 import { describe, type Cond, type Op, type Operand } from './conditions'
 import { indicatorById, INDICATORS } from './indicators'
 import { ABSENT, BARE, barsIn, BOOKS, CANDLES, COLUMN, days as inDays, PLAIN, SHAPES, stretch, suits, tellPeriod, TILL, UNBARE, type Period, type Rank, type Span } from './lexicon'
@@ -15,7 +16,8 @@ export interface Study { id: string; p: Params }
 export type Part = 'dividends' | 'months' | 'falls' | 'like'
 export type Ask = { /** words that were not understood */ unread: string[]; interval?: string; /** days, weeks or intervals were named that do not fit one bar size */ mixed?: true; /** a word such as "not" or "or" was left out, so the rest may mean the opposite */ turned?: true; /** no bar can ever pass all of it */ never?: true; /** the time it is about */ period?: Period; /** to be read before it is run */ notes?: string[]; /** how a word was counted */ info?: string[] } & (
   | { k: 'screen'; /** sector or ready-made list */ src?: string; conds: Cond[]; also: Also[]; rank?: Rank }
-  | { k: 'go'; names: string[]; view: 'market' | 'heatmap' | 'report'; /** the part of the report that was asked for */ part?: Part }
+  | { k: 'go'; names: string[]; view: 'market' | 'heatmap' | 'report' | 'portfolio'; /** the part of the report that was asked for */ part?: Part }
+  | { k: 'own'; names: string[]; /** shares, negative for a sale */ qty: number; /** for one share, if it was said */ price?: number; /** the day, if it was said */ t?: number }
   | { k: 'alert'; names: string[]; conds: Cond[]; /** judged on closed bars only */ close: boolean; /** two symbols have a condition each, which one alert cannot hold */ apart?: true; /** again and again */ every?: true }
   | { k: 'chart'; names: string[]; inds: Study[]; adj?: true }
   | { k: 'compare'; names: string[]; /** with dividends put into the prices */ adj?: true }
@@ -868,6 +870,27 @@ const ANY = /\b(?:an?|any|every|each|some) (?:[a-z]+ )?(?:stock|company)\b|\b(?:
 const SAYS = new RegExp(`\\b(?:${WORDS}|sector)\\b`, 'i')
 
 /** "How is the market doing", "strongest sectors": there are pages for these. */
+const PORTFOLIO = /^(?:(?:show|open|see|view|go to|check|analy[sz]e|how(?:'s| is| are| did| much is| risky is)?|what(?:'s| is| are)?)(?: me)? )?(?:the (?:value|performance|risk|returns?|dividends) of )?my (?:portfolio|holdings?|investments?|own stocks|stocks (?=doing|worth))(?: ?(?:doing|do|worth|page|performance|returns?|risk|value|up|down|today|now|right now|overall|so far|this year))*[?.! ]*$|^what do i own[?.! ]*$|^(?:open |show )?portfolio[?.! ]*$/i
+const OWN = /^(?:please )?(?:(?:i|we)(?:'ve| have)?(?: just| also)? (bought|sold|purchased|own|hold|have|got)|(?:just )?(bought|sold|purchased)|(add)(?=.* to (?:my |the )?(?:portfolio|holdings)[.! ]*$))(?: another)? (\d[\d,]*(?:\.\d+)?) (?:more )?(?:(?:shares?|stocks?|units?) )?(?:of |in )?(.+)$/i
+/** “I bought 10 Apple at 150 on May 3, 2023”. Only the past: “buy” is about a rule or an order. */
+function own(text: string, now = Date.now()): Ask | null {
+  const m = OWN.exec(text)
+  if (!m) return null
+  const qty = +m[4].replace(/,/g, ''), day = new Date(now), today = Date.UTC(day.getFullYear(), day.getMonth(), day.getDate())
+  let s = ` ${m[5].replace(/ to (?:my |the )?(?:portfolio|holdings)[.! ]*$/i, '').replace(/[.! ]+$/, '')} `, price: number | undefined, t: number | undefined
+  const cut = (re: RegExp) => { const x = re.exec(s); if (x) s = `${s.slice(0, x.index)} ${s.slice(x.index + x[0].length)}`; return x }, ago = cut(/ (?:about )?(\d{1,3}|a|an|one|two|three|four|five) (day|week|month|year)s? ago(?= )/i)
+  if (ago) { const n = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5 }[ago[1].toLowerCase()] ?? +ago[1], d = new Date(today), u = ago[2].toLowerCase(); if (u === 'day' || u === 'week') d.setUTCDate(d.getUTCDate() - n * (u === 'week' ? 7 : 1)); else d.setUTCMonth(d.getUTCMonth() - n * (u === 'year' ? 12 : 1)); t = d.getTime() }
+  else if (cut(/ yesterday(?= )/i)) t = today - 864e5
+  else if (cut(/ today(?= )/i)) t = today
+  else { const x = / (?:on |back on |from )?(?:the )?(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/.]\d{1,2}[/.]\d{2,4}|[a-z]{3,9} \d{1,2}(?:st|nd|rd|th)?,? \d{4}|\d{1,2}(?:st|nd|rd|th)?(?: of)? [a-z]{3,9},? \d{4})(?= )/i.exec(s), d = x && dayOf(x[1].replace(/ of /i, ' ').replace(/,/g, '')); if (x && d) { t = d; s = `${s.slice(0, x.index)} ${s.slice(x.index + x[0].length)}` } }
+  const p = cut(/ (?:bought |sold )?(?:at|for|@|priced at) ?(?:about |around |an average of |an average price of )?[$€£]?(\d[\d,]*(?:\.\d+)?)[$€£]?( ?(?:in total|total|altogether|in all))?(?: ?(?:dollars?|usd|bucks|each|apiece|a share|per share|a piece|on average))*(?= )/i)
+  if (p) price = +p[1].replace(/,/g, '') / (p[2] ? qty : 1)
+  const name = s.replace(/ +/g, ' ').trim().replace(/ (?:shares?|stocks?)$/i, '')
+  // Anything else in there was not understood, so a name has to look like one.
+  if (!(qty > 0) || !name || !/[a-z]/i.test(name) || name.split(' ').length > 5 || /\b(?:when|if|at|on|for|above|below|percent|and|or|after|before|days?|weeks?|months?|years?|last|reasons?|questions?|problems?)\b|[%\d]{3}/i.test(name)) return null
+  const sold = /sold/i.test(m[1] ?? m[2] ?? '')
+  return { k: 'own', names: [name], qty: sold ? -qty : qty, ...(price !== undefined ? { price } : {}), ...(t !== undefined ? { t } : {}), unread: [] }
+}
 const MARKET = /^(?:(?:show|open|see|view|give|go to|what(?:'s| is| are)?|how(?:'s| is| are| did| was)?|which(?: are)?)(?: me)?(?: the)? )?(?:(?:stock )?markets? (?:overview|summary|today|doing(?: today)?|breadth|brief(?:ing)?|page|report|health|do today|going|mood)|stock market|(?:strongest|weakest|best|worst|top|leading|lagging|hottest)(?: performing)? sectors?(?: (?:today|this (?:week|month|year)|right now|now|are (?:leading|strongest|weakest)))?|sectors? (?:performance|strength|rotation|rankings?|are (?:strongest|weakest|leading|lagging)|is (?:strongest|weakest|leading|lagging)))[?.! ]*$/i
 const HEAT = /^(?:(?:show|open|see|view|go to)(?: me)?(?: the| a)? )?(?:(?:stock )?(?:market )?heat ?map|(?:market|sector) map)(?: of (?:the )?(?:market|stocks|sectors|s&p ?500))?[?.! ]*$/i
 /** "Price of Apple", "how is Apple doing": the chart shows it. */
@@ -912,6 +935,9 @@ export function ask(text: string): Ask | null {
   if (t.length < 3 || !/[a-z]/i.test(t)) return null
   // A whole sentence in capitals says nothing about which words are tickers.
   if (!/[a-z]/.test(t) && /\b(?:WHEN|IF|ME|THE|ABOVE|BELOW|STOCKS|WITH|SHOW|BUY|SELL|CROSS|[A-Z]+ ON [A-Z]+)\b/.test(t)) return ask(t.replace(/\b[A-Z']+\b/g, w => w.toLowerCase()))
+  if (PORTFOLIO.test(t)) return { k: 'go', names: [], view: 'portfolio', unread: [] }
+  const mine = own(t)
+  if (mine) return mine
   if (MARKET.test(t) || HEAT.test(t)) return { k: 'go', names: [], view: HEAT.test(t) ? 'heatmap' : 'market', unread: [] }
   if (/^(?:(?:show|open|see|view|go to)(?: me)?(?: the)? )?(?:stock )?report[?.! ]*$/i.test(t)) return { k: 'go', names: [], view: 'report', unread: [] }
   const bare = WITHDIV.test(t) && !new RegExp(`\\b(?:${WORDS})\\b`, 'i').test(t) ? t.replace(WITHDIV, ' ').replace(/ {2,}/g, ' ').trim() : ''

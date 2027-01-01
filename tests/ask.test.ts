@@ -10,7 +10,7 @@ function read(text: string): string {
   const a: Ask | null = ask(text)
   if (!a) return 'search'
   const c = (x: Cond[]) => x.map(tell).join(' & ')
-  const body = a.k === 'screen' ? [a.src, c(a.conds), a.also.map(tellAlso).join(' & '), a.rank && tellRank(a.rank)] : a.k === 'alert' ? [a.names.join('|'), c(a.conds), a.close && 'on close', a.every && 'every time'] : a.k === 'chart' ? [a.names.join('|'), a.inds.map(tellStudy).join(' & '), a.adj && 'dividends in'] : a.k === 'compare' ? [a.names.join('|'), a.adj && 'dividends in'] : a.k === 'go' ? [a.view, a.names.join('|'), a.part] : [a.names.join('|'), a.short && 'short', c(a.buy), 'then', c(a.sell), a.stop && `stop ${a.stop}`, a.target && `target ${a.target}`, a.trail && `trail ${a.trail}`, a.hold && `hold ${a.hold}`, a.turn && `short ${c(a.turn.buy)} then ${c(a.turn.sell)}`]
+  const body = a.k === 'screen' ? [a.src, c(a.conds), a.also.map(tellAlso).join(' & '), a.rank && tellRank(a.rank)] : a.k === 'alert' ? [a.names.join('|'), c(a.conds), a.close && 'on close', a.every && 'every time'] : a.k === 'chart' ? [a.names.join('|'), a.inds.map(tellStudy).join(' & '), a.adj && 'dividends in'] : a.k === 'compare' ? [a.names.join('|'), a.adj && 'dividends in'] : a.k === 'go' ? [a.view, a.names.join('|'), a.part] : a.k === 'own' ? [a.qty, a.names.join('|'), a.price !== undefined && `at ${a.price}`, a.t !== undefined && new Date(a.t).toISOString().slice(0, 10)] : [a.names.join('|'), a.short && 'short', c(a.buy), 'then', c(a.sell), a.stop && `stop ${a.stop}`, a.target && `target ${a.target}`, a.trail && `trail ${a.trail}`, a.hold && `hold ${a.hold}`, a.turn && `short ${c(a.turn.buy)} then ${c(a.turn.sell)}`]
   return [a.k, a.interval, ...body, a.period && `«${tellPeriod(a.period)}»`, a.unread.length && `?${a.unread.join('/')}`, a.turned && 'TURNED', a.mixed && 'MIXED', a.k === 'alert' && a.apart && 'APART', a.never && 'NEVER', a.notes?.length && `NOTE ${a.notes.join(' ')}`, a.info?.length && `INFO ${a.info.join(' | ')}`].filter(Boolean).join(' · ')
 }
 const all = (t: [string, string][]) => { for (const [text, want] of t) expect([text, read(text)]).toEqual([text, want]) }
@@ -124,6 +124,13 @@ describe('requests in words', () => {
     ['seasonality of Tesla', 'go · report · Tesla · months'], ['best months for Nvidia', 'go · report · Nvidia · months'], ['Tesla max drawdown', 'go · report · Tesla · falls'], ['worst drop of Netflix', 'go · report · Netflix · falls'], ['stocks like Nvidia', 'go · report · Nvidia · like'], ['stocks that move like KO', 'go · report · KO · like'],
     // No name, or more than a name.
     ['market report', 'go · market'], ['earnings report', 'search'], ['tech dividends', 'search'], ['what is a dividend', 'search'], ['best month for the market', 'search'], ['Microsoft falls', 'search'], ['tell me when Apple falls below 200', 'alert · Apple · Close crosses below 200'],
+  ]))
+  it('writes purchases and sales down', () => all([
+    ['I bought 10 Apple at 150 on May 3, 2023', 'own · 10 · Apple · at 150 · 2023-05-03'], ['bought 10 shares of AAPL for $150.25 each on 2023-05-03', 'own · 10 · AAPL · at 150.25 · 2023-05-03'], ['sold 5 MSFT at 410 on 3/1/2024', 'own · -5 · MSFT · at 410 · 2024-03-01'], ['I own 1,200 shares of Coca-Cola bought at 58', 'own · 1200 · Coca-Cola · at 58'], ['add 20 KO at 60 to my portfolio', 'own · 20 · KO · at 60'],
+    ['I bought 3 shares of berkshire hathaway for 1,500 in total on the 2nd of March 2024', 'own · 3 · berkshire hathaway · at 500 · 2024-03-02'], ["I've sold 2.5 NVDA", 'own · -2.5 · NVDA'],
+    ['how is my portfolio doing', 'go · portfolio'], ['my portfolio', 'go · portfolio'], ['show my holdings', 'go · portfolio'], ['what is my portfolio worth?', 'go · portfolio'], ['portfolio', 'go · portfolio'],
+    // Orders, rules and names are something else.
+    ['buy 10 when rsi is below 30', 'test · RSI 14 is below 30 · then · ?10'], ['sold 10', 'search'], ['I have 3 questions', 'search'], ['I have 10 reasons to buy apple', 'search'], ['Portfolio Recovery Associates', 'search'],
   ]))
   it('puts a list in the order that was asked for', () => all([
     ['best performing stocks this month', 'screen · 1D · Largest rise over 21 bars first · INFO A month is counted as 21 trading days, up to now'], ['worst performers this week', 'screen · 1D · Largest fall over 5 bars first · INFO A week is counted as 5 trading days, up to now'],

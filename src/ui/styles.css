@@ -158,3 +158,7 @@ kbd { font: 11px 'IBM Plex Mono', monospace; color: var(--mut); background: var(
 
 /* report */
 .pile { display: flex; flex-direction: column; gap: 14px; min-width: 0; } .pile > :last-child { flex: 1; } .figs .tile { align-items: center; } .figs .tile:hover { border-color: var(--line); } .figs .str { grid-column: 1 / -1; justify-content: flex-start; font-size: 17px; font-weight: 600; } .figs .str i { width: 70px; } .yrs td { min-width: 42px; } .one td:first-child { white-space: nowrap; } .yrs td:first-child, .yrs th:first-child { position: sticky; left: 0; background: var(--panel); } .wide + .btn, .tb + .btn { margin-top: 8px; } .facts.two-c { grid-template-columns: auto 1fr; } .card > .chips { margin-top: 8px; }
+
+/* portfolio */
+.entry { display: flex; flex-direction: column; gap: 8px; } .entry .row { align-items: flex-end; gap: 10px; } .entry .field { min-width: 110px; flex: 0 1 150px; } .entry textarea { width: 100%; font-family: inherit; resize: vertical; } .entry .field:has(textarea) { flex: none; width: 100%; max-width: none; } .hold td { white-space: nowrap; } .nowrap { white-space: nowrap; }
+.parts { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; } .parts li { display: grid; grid-template-columns: 150px 1fr 42px; align-items: center; gap: 10px; } .parts i { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; } .parts u { display: block; height: 100%; border-radius: 4px; background: var(--c1); } .parts b { text-align: right; }

@@ -11,6 +11,7 @@ import { retryFailed } from '../data/feed'
 import { setProxy, setTwelveKey } from '../data/stocks'
 import * as clean from './clean'
 import { EXAMPLES } from './examples'
+import type { Deal } from '../engine/portfolio'
 import { newAccount, type Account } from './paper'
 
 export const uid = () => Math.random().toString(36).slice(2, 10)
@@ -42,12 +43,12 @@ export interface Script { id: string; name: string; source: string }
 export interface Settings { theme: 'dark' | 'light'; up: string; down: string; tz: string; grid: boolean; countdown: boolean; /** dividends and splits on the chart */ events: boolean; watermark: boolean; magnet: boolean; stayInTool: boolean; proxy: string; tdKey: string; hideDrawings: boolean }
 export type Panel = 'watch' | 'analysis' | 'alerts' | 'trade' | 'objects'
 export type Dock = 'tester' | 'script' | 'data'
-export type View = 'charts' | 'report' | 'market' | 'screener' | 'heatmap'
+export type View = 'charts' | 'report' | 'portfolio' | 'market' | 'screener' | 'heatmap'
 export interface Tester { mode: 'preset' | 'rules' | 'script'; strategy: string; params: Record<string, Params>; rules: RuleSet; scriptId: string; settings: BacktestSettings; show: boolean; /** the period that is tested, as dates; empty for no limit */ from: string; to: string }
 
 export interface Persisted {
   layouts: Layout[]; cur: string; active: number; settings: Settings; lists: Watchlist[]; list: string; alerts: Alert[]; log: LogEntry[]; scripts: Script[]
-  templates: { name: string; inds: IndInst[] }[]; favInds: string[]; favIvs: string[]; panel: Panel | null; dock: Dock | null; dockH: number; view: View; account: Account; tester: Tester; recent: string[]; toolFav: Record<string, string>
+  templates: { name: string; inds: IndInst[] }[]; favInds: string[]; favIvs: string[]; panel: Panel | null; dock: Dock | null; dockH: number; view: View; account: Account; tester: Tester; recent: string[]; toolFav: Record<string, string>; /** purchases and sales that the person entered */ deals: Deal[]
 }
 export interface Replay { on: boolean; picking: boolean; now: number; playing: boolean; speed: number; trades: { dir: 1 | -1; p: number; t: number }[]; pos: number; avg: number; pnl: number }
 export type Modal = null | { k: 'search'; seed?: string; for: 'symbol' | 'compare' | 'watch' } | { k: 'indicators' } | { k: 'indicator'; uid: string } | { k: 'alert'; alert?: Alert; preset?: Partial<Alert> } | { k: 'settings' } | { k: 'layouts' } | { k: 'drawing'; id: string } | { k: 'goto' } | { k: 'share' } | { k: 'help' } | { k: 'interval'; seed?: string }
@@ -132,12 +133,12 @@ function initial(): Persisted {
     lists: LISTS.map(l => ({ ...l, symbols: [...l.symbols] })),
     list: 'main', alerts: [], log: [], scripts: EXAMPLES.map(e => ({ ...e, id: uid() })), templates: [], favInds: ['rsi', 'macd', 'ema', 'auto_sr', 'auto_patterns'], favIvs: ['1m', '5m', '15m', '1h', '4h', '1D', '1W'],
     panel: typeof innerWidth !== 'undefined' && innerWidth > 1000 ? 'watch' : null, dock: null, dockH: 300, view: 'charts', account: newAccount(),
-    tester: { mode: 'preset', strategy: 'supertrend', params: {}, rules: { long: [], exitLong: [], short: [], exitShort: [] }, scriptId: '', settings: { ...DEFAULT_SETTINGS }, show: true, from: '', to: '' }, recent: [], toolFav: {},
+    tester: { mode: 'preset', strategy: 'supertrend', params: {}, rules: { long: [], exitLong: [], short: [], exitShort: [] }, scriptId: '', settings: { ...DEFAULT_SETTINGS }, show: true, from: '', to: '' }, recent: [], toolFav: {}, deals: [],
   }
 }
 
 const KEY = 'ta-vision:v1'
-export const PERSIST = ['layouts', 'cur', 'active', 'settings', 'lists', 'list', 'alerts', 'log', 'scripts', 'templates', 'favInds', 'favIvs', 'panel', 'dock', 'dockH', 'view', 'account', 'tester', 'recent', 'toolFav'] as const
+export const PERSIST = ['layouts', 'cur', 'active', 'settings', 'lists', 'list', 'alerts', 'log', 'scripts', 'templates', 'favInds', 'favIvs', 'panel', 'dock', 'dockH', 'view', 'account', 'tester', 'recent', 'toolFav', 'deals'] as const
 
 const obj = (x: unknown): x is Record<string, any> => !!x && typeof x === 'object' && !Array.isArray(x)
 const oneOf = <T>(x: unknown, ok: readonly T[], or: T): T => (ok.includes(x as T) ? (x as T) : or)
@@ -196,7 +197,8 @@ export function restore(raw: string | null): Persisted {
     scripts: Array.isArray(s.scripts) ? s.scripts.filter((e: any) => obj(e) && typeof e.id === 'string' && typeof e.source === 'string').slice(0, 200).map((e: any) => ({ id: e.id.slice(0, 40), name: clean.text(e.name, 120, 'Script'), source: e.source.slice(0, 200000) })) : base.scripts,
     templates: clean.list(s.templates).filter(obj).slice(0, 200).map(t => ({ name: clean.text(t.name, 60, 'Template'), inds: clean.indicators(t.inds, uid) })), favInds: Array.isArray(s.favInds) ? strings(s.favInds, 300) : base.favInds,
     favIvs: Array.isArray(s.favIvs) ? [...new Set(strings(s.favIvs, 40).map(k => clean.interval(k, '')).filter(Boolean))] : base.favIvs, panel: s.panel === null ? null : oneOf(s.panel, ['watch', 'analysis', 'alerts', 'trade', 'objects'] as const, base.panel as 'watch'), dock: oneOf(s.dock, ['tester', 'script', 'data', null] as const, null), dockH: clean.num(s.dockH, 120, 2000, base.dockH),
-    view: oneOf(s.view, ['charts', 'report', 'market', 'screener', 'heatmap'] as const, 'charts'), account: cleanAccount(s.account, base.account), tester: cleanTester(s.tester, base.tester), recent: clean.symbols(s.recent, 12), toolFav: Object.fromEntries(Object.entries(obj(s.toolFav) ? s.toolFav : {}).filter(([, v]) => typeof v === 'string').slice(0, 40)) as Record<string, string>,
+    view: oneOf(s.view, ['charts', 'report', 'portfolio', 'market', 'screener', 'heatmap'] as const, 'charts'), account: cleanAccount(s.account, base.account), tester: cleanTester(s.tester, base.tester), recent: clean.symbols(s.recent, 12), toolFav: Object.fromEntries(Object.entries(obj(s.toolFav) ? s.toolFav : {}).filter(([, v]) => typeof v === 'string').slice(0, 40)) as Record<string, string>,
+    deals: clean.list(s.deals).filter(d => obj(d) && !!clean.symbol(d.symbol) && Number.isFinite(d.qty) && d.qty !== 0 && Number.isFinite(d.price) && d.price >= 0 && Number.isFinite(d.t)).slice(0, 5000).map(d => ({ id: clean.text(d.id, 40) || uid(), symbol: clean.symbol(d.symbol)!, qty: d.qty, price: d.price, t: clean.num(d.t, -1e12, 4e12, 0) })),
   }
   if (!m.layouts.some(l => l.id === m.cur)) m.cur = m.layouts[0].id
   m.active = Math.min(m.active, m.layouts.find(l => l.id === m.cur)!.cells.length - 1)
@@ -323,7 +325,7 @@ export function save(all = false) {
 }
 /** Take over what another window saved. One that is on screen keeps its own charts. */
 export function adopt(raw: string, hidden: boolean) {
-  const s = useStore.getState(), n = restore(raw), all = mergeAll(mine(s), n), keys: readonly (keyof Persisted)[] = hidden ? PERSIST : ['alerts', 'log', 'account', 'lists', 'scripts', 'templates', 'settings']
+  const s = useStore.getState(), n = restore(raw), all = mergeAll(mine(s), n), keys: readonly (keyof Persisted)[] = hidden ? PERSIST : ['alerts', 'log', 'account', 'lists', 'scripts', 'templates', 'settings', 'deals']
   adopting = true
   useStore.setState({ ...Object.fromEntries(keys.map(k => [k, all[k]])), ...(hidden && all.layouts !== s.layouts ? { undo: [], redo: [] } : {}) })
   adopting = false

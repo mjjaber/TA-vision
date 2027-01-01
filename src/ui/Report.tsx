@@ -20,7 +20,7 @@ interface Side { bars: Bar[]; ev: Events; /** with dividends */ v: Arr }
 interface Data { me: Side; market: Side | null; /** dividends could be looked up */ known: boolean }
 /** What a stock is measured against: the fund that holds the 500 largest US companies, because its dividends are known too. */
 const YARD: Record<string, { id: string; name: string }> = { STOCK: { id: 'STOCK:SPY', name: 'S&P 500 fund' }, TD: { id: 'TD:SPY', name: 'S&P 500 fund' }, SIM: { id: 'SIM:ORBIT', name: 'Orbit Composite' } }
-const yard = (s: string) => YARD[s.split(':')[0]]
+export const yard = (s: string) => YARD[s.split(':')[0]]
 
 function useReport(symbol: string) {
   const [st, set] = useState<{ s: string; d: Data | null; err: FeedError | null }>({ s: '', d: null, err: null }), [n, again] = useState(0)
@@ -59,7 +59,7 @@ function openAt(symbol: string, from: number, to: number) {
 
 /* ------------------------------------------------------------ plots */
 
-const date = (t: number, day = true) => new Date(t).toLocaleDateString(undefined, { timeZone: 'UTC', ...(day ? { day: 'numeric' } : {}), month: 'short', year: 'numeric' })
+export const date = (t: number, day = true) => new Date(t).toLocaleDateString(undefined, { timeZone: 'UTC', ...(day ? { day: 'numeric' } : {}), month: 'short', year: 'numeric' })
 /** Round steps for an axis, at most about `n`. */
 export function steps(a: number, b: number, n = 4): number[] { const raw = (b - a) / n || 1, p = 10 ** Math.floor(Math.log10(raw)), s = [1, 2, 2.5, 5, 10].map(k => k * p).find(k => k >= raw)!, out: number[] = []; for (let v = Math.ceil(a / s) * s; v <= b + s * 1e-9; v += s) out.push(+v.toPrecision(12)); return out }
 /** The same for a scale on which equal percentages are equally long. */
@@ -71,7 +71,7 @@ function useWidth() {
 }
 export interface Line { name: string; v: (number | null)[]; color: string; /** thin and in the background */ faint?: boolean; width?: number }
 /** Lines over the same points, with the values under the pointer in the heading. */
-function Plot({ title, lines, x, log, H = 190, y, tick, area, zero, mark, children }: { title: string; lines: Line[]; /** label of a point */ x: (i: number) => string; log?: boolean; H?: number; y: (v: number) => string; /** points that get a label below */ tick: (n: number) => { i: number; t: string }[]; /** fill down from zero */ area?: boolean; zero?: boolean; /** upright line at this point */ mark?: number; children?: React.ReactNode }) {
+export function Plot({ title, lines, x, log, H = 190, y, tick, area, zero, mark, children }: { title: string; lines: Line[]; /** label of a point */ x: (i: number) => string; log?: boolean; H?: number; y: (v: number) => string; /** points that get a label below */ tick: (n: number) => { i: number; t: string }[]; /** fill down from zero */ area?: boolean; zero?: boolean; /** upright line at this point */ mark?: number; children?: React.ReactNode }) {
   const [ref, w] = useWidth(), [at, setAt] = useState<number | null>(null), n = Math.max(...lines.map(l => l.v.length)), main = lines.filter(l => !l.faint), R0 = 8, B = 18, T = 6, end = main[0] ? main[0].v.reduce<number>((m, v, i) => (v !== null && Number.isFinite(v) ? i : m), n - 1) : n - 1
   const all = lines.flatMap(l => l.v).filter((v): v is number => v !== null && Number.isFinite(v)), lo0 = Math.min(...all), hi0 = Math.max(...all), lo = log ? lo0 : Math.min(lo0, zero ? 0 : lo0), hi = Math.max(hi0, zero ? 0 : hi0), pad = log ? 0 : (hi - lo) * 0.04 || 1
   const f = (v: number) => (log ? Math.log(v) : v), a = f(log ? lo * 0.97 : area ? lo - pad : lo - pad), b = f(log ? hi * 1.03 : area ? 0 : hi + pad), ys = (log ? logSteps(lo, hi) : steps(area ? lo : lo - pad, area ? 0 : hi + pad)).filter(v => f(v) >= a && f(v) <= b), L = 10 + Math.max(...ys.map(v => y(v).length), 2) * 6.2
@@ -94,7 +94,7 @@ function Plot({ title, lines, x, log, H = 190, y, tick, area, zero, mark, childr
   </figure>
 }
 /** Labels for an axis of time: years, or months when it is short. */
-const times = (t: number[]) => (n: number) => {
+export const times = (t: number[]) => (n: number) => {
   const short = t[t.length - 1] - t[0] < 800 * 864e5, key = (x: number) => { const d = new Date(x); return short ? d.getUTCFullYear() * 12 + d.getUTCMonth() : d.getUTCFullYear() }, at = t.flatMap((x, i) => (i && key(x) !== key(t[i - 1]) ? [{ i, k: key(x), t: short ? new Date(x).toLocaleDateString(undefined, { timeZone: 'UTC', month: 'short', ...(new Date(x).getUTCMonth() === 0 ? { year: 'numeric' } : {}) }) : String(new Date(x).getUTCFullYear()) }] : []))
   const e = Math.ceil(at.length / n), s = e <= 1 ? 1 : short ? ([2, 3, 4, 6, 12].find(q => q >= e) ?? 12) : ([2, 5, 10, 20].find(q => q >= e) ?? 20)
   return at.filter(q => q.k % s === 0)
