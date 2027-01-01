@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { amount, apart, dayOf, holding, mix, past, rate, readDeals, splitsSince, type Asset, type Deal } from '../src/engine/portfolio'
+import { amount, apart, dayOf, holding, mix, onDay, past, rate, readDeals, splitsSince, type Asset, type Deal } from '../src/engine/portfolio'
 import { restore } from '../src/state/store'
 import type { Bar, Events } from '../src/engine/types'
 
@@ -186,6 +186,37 @@ Open Positions,Data,Summary,Stocks,USD,KO,"1,200",59.98`, a = readDeals(ib)
     const at = (s: string) => Date.parse(s), ev = { div: [[at('2022-03-01'), 1], [at('2023-03-01'), 1], [at('2023-09-01'), 1], [at('2025-03-01'), 2]] as [number, number][], split: [] as [number, number][] }
     const h = holding('S:X', [{ id: 'a', symbol: 'S:X', qty: 10, price: 50, t: at('2022-06-01') }, { id: 'b', symbol: 'S:X', qty: 5, price: 50, t: at('2023-06-01') }, { id: 'c', symbol: 'S:X', qty: -15, price: 50, t: at('2024-06-01') }], { ev }, at('2026-01-01'))
     expect(h.years).toEqual({ 2023: 25 }); expect(h.div).toBe(25)
+  })
+  const brief = (s: string) => { const r = readDeals(s); return [r.deals.map(d => `${d.ticker} ${d.qty} @${d.price}${d.t === null ? '' : ` ${new Date(d.t).toISOString().slice(0, 10)}`}`), r.bad.length, r.aside] }
+  it('makes no purchase of dividends to come, splits, options and orders that were called off', () => {
+    const head = 'Trades,Header,DataDiscriminator,Asset Category,Currency,Symbol,Date/Time,Quantity,T. Price,C. Price,Code\nTrades,Data,Order,Stocks,USD,KO,"2024-01-03, 11:00:00","1,200",59.98,59.97,O\n'
+    expect(brief(`${head}Change in Dividend Accruals,Header,Asset Category,Currency,Symbol,Date,Ex Date,Pay Date,Quantity,Tax,Fee,Gross Rate,Gross Amount,Net Amount,Code\nChange in Dividend Accruals,Data,Stocks,USD,KO,2024-03-13,2024-03-14,2024-04-01,1200,0,0,0.485,582,582,Po`)).toEqual([['KO 1200 @59.98 2024-01-03'], 0, 1])
+    expect(brief('DATE,TRANSACTION ID,DESCRIPTION,QUANTITY,SYMBOL,PRICE,AMOUNT\n07/20/2021,1,STOCK SPLIT (NVDA),30,NVDA,,0.00\n01/04/2021,2,Bought 10 NVDA @ 524.54,10,NVDA,524.54,-5245.40\n02/01/2021,3,TRANSFER OF SECURITY OR OPTION IN (MSFT),10,MSFT,,0.00')).toEqual([['NVDA 10 @524.54 2021-01-04'], 1, 1])
+    expect(brief('Date,Type,Sub Type,Action,Symbol,Instrument Type,Quantity,Average Price\n2024-06-10T09:00:00+0000,Receive Deliver,Forward Split,BUY_TO_OPEN,NVDA,Equity,100,-120.89\n2024-06-10T09:00:00+0000,Receive Deliver,Forward Split,SELL_TO_CLOSE,NVDA,Equity,10,1208.88\n2024-04-22T09:00:00+0000,Trade,Buy to Open,BUY_TO_OPEN,NVDA,Equity,10,-781.00')).toEqual([['NVDA 10 @781 2024-04-22'], 0, 2])
+    expect(brief(',Exec Time,Spread,Side,Qty,Pos Effect,Symbol,Exp,Strike,Type,Price\n,6/7/24 10:00:05,SINGLE,BUY,+1,TO OPEN,AAPL,21 JUN 24,200,CALL,3.15\n,4/22/24 09:31:00,STOCK,BUY,+10,TO OPEN,AAPL,,,STOCK,169.00')).toEqual([['AAPL 10 @169 2024-04-22'], 1, 0])
+    const buy = '"04/22/2024","Buy","AAPL","10","$169.00"', off = '"04/23/2024","Cancel Buy","AAPL","10","$169.00"', h = '"Date","Action","Symbol","Quantity","Price"'
+    expect(brief([h, off, buy, buy].join('\n'))).toEqual([['AAPL 10 @169 2024-04-22'], 0, 2]); expect(brief([h, off].join('\n'))).toEqual([[], 1, 0])
+    expect(brief('Date,Symbol,Side,Quantity,Price,Status\n2024-04-22,AAPL,Buy,10,169.00,Filled\n2024-04-22,TSLA,Buy,10,150.00,Cancelled')).toEqual([['AAPL 10 @169 2024-04-22'], 0, 1])
+  })
+  it('never reads the columns in the wrong order', () => {
+    for (const q of ['# of shares', 'Shares owned', 'Quantity #', 'Total shares']) expect(brief(`Ticker\tBuy price\t${q}\tBuy date\nAAPL\t$168.50\t10\t5/1/2023`)).toEqual([['AAPL 10 @168.5 2023-05-01'], 0, 0])
+    expect(brief('Ticker,Buy price,How many,Buy date\nAAPL,168.50,10,5/1/2023')).toEqual([[], 2, 0])
+    expect(brief('Name\tTicker\tShares\tPrice\tDate\n\tAAPL\t10\t168.50\t5/1/2023')).toEqual([['AAPL 10 @168.5 2023-05-01'], 0, 0])
+    expect(brief('Symbol,Exchange,Shares,Price\nAAPL,NASDAQ,10,168.50')).toEqual([['AAPL 10 @168.5'], 0, 0]); expect(brief('Symbol,Shares,Average cost,Ex-dividend date\nAAPL,10,168.50,2024-05-10')).toEqual([['AAPL 10 @168.5'], 0, 0])
+    expect(brief('"Trade Date" ,"Type" ,"Symbol/ CUSIP" ,"Quantity" ,"Price" ,"Amount" ," "\n"06/14/2024" ,"Sale" ,"AAPL" ,"-5" ,"$212.49" ,"$1,062.43" ," "\n"" ,"" ,"" ,"" ,"Total" ,"($627.57)" ," "')).toEqual([['AAPL -5 @212.49 2024-06-14'], 0, 1])
+    expect(brief('Date,Type,Symbol,Quantity,Price\n"Jun 14, 2024",Sell,AAPL,(5),212.49')).toEqual([['AAPL -5 @212.49 2024-06-14'], 0, 0]); expect(brief('Date,Action,Symbol,Name,Shares,Price\n2024-01-03,Buy,PSX,Phillips 66,1000,132.50')).toEqual([['PSX 1000 @132.5 2024-01-03'], 0, 0])
+  })
+  it('reads a purchase and its sale in one row, and a line typed below a file', () => {
+    expect(brief('Ticker\tShares\tBuy date\tBuy price\tSell date\tSell price\tProfit\nAAPL\t10\t5/1/2023\t$168.50\t6/14/2024\t$212.49\t$439.90\nKO\t5\t1/3/2024\t$59.98\t\t\t')).toEqual([['AAPL 10 @168.5 2023-05-01', 'AAPL -10 @212.49 2024-06-14', 'KO 5 @59.98 2024-01-03'], 0, 0])
+    expect(brief('Symbol,Shares,Sell date,Sell price\nAAPL,10,6/14/2024,212.49')).toEqual([[], 1, 0])
+    expect(brief('Symbol,Quantity,Price,Date\nAAPL,10,168.50,2023-05-01\nsold 4 AAPL at 228 on 2025-02-10')).toEqual([['AAPL 10 @168.5 2023-05-01', 'AAPL -4 @228 2025-02-10'], 0, 0])
+    expect(brief('AAPL, 10, 168,50, 01.05.2023\n20230501 AAPL 10 168.50\nAAPL x10 @168.50\nKO 100, 60, 1/3/2024\nKO,10,60,50,03.01.2024\nAAPL 10 sold 5')).toEqual([['AAPL 10 @168.5 2023-05-01', 'AAPL 10 @168.5 2023-05-01', 'AAPL 10 @168.5', 'KO 100 @60 2024-01-03'], 2, 0])
+  })
+  it('turns lots in the shares of today back into those of their day', () => {
+    // 481.68 on a day before a split of one into ten is 48.17 in the bars of today.
+    const bar = { l: 47.3, h: 49.3 }
+    expect(onDay({ qty: 10, price: 481.7 }, bar, 10)).toEqual({ qty: 10, price: 481.7 }); expect(onDay({ qty: 100, price: 48.17 }, bar, 10)).toEqual({ qty: 10, price: 481.7 })
+    expect(onDay({ qty: 10, price: 150 }, bar, 10)).toEqual({ qty: 10, price: 150, odd: true }); expect(onDay({ qty: 10, price: 50 }, bar, 1)).toEqual({ qty: 10, price: 50 }); expect(onDay({ qty: 10, price: 5 }, null, 1)).toEqual({ qty: 10, price: 5 })
   })
   it('takes the name of a company where there is no ticker, and headings in other languages', () => {
     const short = (s: string) => readDeals(s).deals.map(d => [d.ticker, d.name, d.qty, d.price, new Date(d.t ?? 0).toISOString().slice(0, 10)])

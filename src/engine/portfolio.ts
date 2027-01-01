@@ -172,6 +172,16 @@ export function mix(parts: { symbol: string; value: number; bars: Bar[] }[], mar
   return { n: N, vol: Math.sqrt(v * 252) * 100, beta: m && mv > 0 && N > 60 ? cov(sum, m) / mv : null, worst: { t: days[k + 1], v: sum[k] * 100 }, fall: fall * 100, risk: new Map(own.map((p, j) => [p.symbol, (w[j] * cov(rs[j], sum) * 100) / v])), calm: single > 0 ? (1 - Math.sqrt(v) / single) * 100 : 0 }
 }
 
+/**
+ * What was entered for a day, in the shares of that day. Brokers often list lots with today's number of shares and the first
+ * day. Then the price only fits that day if it is counted in today's shares, and both are turned back.
+ */
+export function onDay(d: { qty: number; price: number }, bar: { l: number; h: number } | null, f: number): { qty: number; price: number; /** it does not fit that day at all */ odd?: true } {
+  const fits = (p: number) => !!bar && p >= bar.l * 0.85 && p <= bar.h * 1.15
+  if (!bar || fits(d.price / f)) return { qty: d.qty, price: d.price }
+  return f !== 1 && fits(d.price) ? { qty: +(d.qty / f).toPrecision(12), price: +(d.price * f).toPrecision(10) } : { qty: d.qty, price: d.price, odd: true }
+}
+
 /* ------------------------------------------------------------ reading a list */
 
 const MONTHS = 'jan feb mar apr may jun jul aug sep oct nov dec'.split(' ')
@@ -196,35 +206,43 @@ const ABROAD: Record<string, string> = {
   kurs: 'price', kaufkurs: 'purchase price', einstandskurs: 'purchase price', ausführungskurs: 'execution price', koers: 'price', cours: 'price', prix: 'price', precio: 'price', typ: 'type', transaktion: 'transaction', produkt: 'product', producto: 'product', produit: 'product', bezeichnung: 'name', wertpapier: 'name', titel: 'name', naam: 'name', nom: 'name', libellé: 'name', währung: 'currency', valuta: 'currency', devise: 'currency', divisa: 'currency',
   kauf: 'buy', gekauft: 'buy', verkauf: 'sell', verkauft: 'sell', koop: 'buy', aankoop: 'buy', verkoop: 'sell', achat: 'buy', vente: 'sell', compra: 'buy', venta: 'sell',
 }
+const GONE = /^(?:(?:sell|sold|sale|selling|exit|closed?|closing|disposal) ?(?:date|day|on)|(?:date|day) (?:sold|closed|of sale))$/i, GOT = /^(?:(?:sell|sold|sale|selling|exit) price|sold at|(?:sale )?proceeds (?:per|\/) ?share)$/i
+/** Columns that only options have, and what they hold for a stock. */
+const OPTION = /^(?:strike(?: price)?|(?:put|call) ?(?:\/|or) ?(?:put|call)|option type)$/i, NONE = /^(?:-*|—|0(?:\.0+)?|n\/?a|none|stocks?|shares?|equity)$/i
 /** What a column of a broker file holds, and how well its name fits. A price of today or the day of payment is not what was paid. */
 function column(name: string): [string, number] {
-  const own = name.trim().replace(/\s+/g, ' ').replace(/^(.+?) \(.*\)$/, '$1'), c = ABROAD[own.toLowerCase()] ?? own
-  if (/^(?:symbol|ticker|ticker symbol|stock symbol|stock|instrument)$/i.test(c)) return ['s', /symbol|ticker/i.test(c) ? 2 : 1]
-  if (/^(?:shares|quantity|qty\.?|units|(?:amount|number|no\.?) of shares|number|share quantity|quantity of shares|filled(?: (?:qty|quantity))?)$/i.test(c)) return ['q', 1]
+  const own = name.trim().replace(/\s+/g, ' ').replace(/^(.+?) (?:\(.*\)|[#$])$/, '$1'), c = ABROAD[own.toLowerCase()] ?? own
+  if (/^(?:symbol|symbol ?\/ ?cusip|ticker|ticker symbol|stock symbol|stock|instrument)$/i.test(c)) return ['s', /symbol|ticker/i.test(c) ? 2 : 1]
+  if (/^(?:shares|quantity|qty\.?|units|(?:amount|number|no\.?|#) (?:of )?shares|(?:total |current )?shares(?: (?:owned|held|bought|purchased|qty|quantity|count))?|number|share quantity|quantity of shares|(?:fill(?:ed)?|exec(?:uted)?|order|total) (?:qty\.?|quantity)|filled)$/i.test(c)) return ['q', /^(?:fill|exec)/i.test(c) ? 3 : /^(?:order|total) q/i.test(c) ? 1 : 2]
   if (/^(?:bought|purchased|acquired) at$/i.test(c)) return ['p', 2]
+  // One row can have both the purchase and the sale.
+  if (GONE.test(c)) return ['gt', 1]
+  if (GOT.test(c)) return ['gp', 1]
   if (/price|cost (?:per|\/|basis)|average|\bavg\b|unit cost|^paid$/i.test(c) && !/current|\blast\b|market|clos|chang|limit|\bstop\b|\bhigh\b|\blow\b|\btotal\b|value/i.test(c) && !/^cost basis(?! ?(?:per|\/))/i.test(c)) return ['p', /purchase|buy|bought|entry|trade|t\. ?price|average|\bavg\b|unit|cost|paid|fill|exec/i.test(c) ? 2 : 1]
   if (/^(?:total cost(?: basis)?|cost basis(?: total)?)$/i.test(c)) return ['c', 1]
   // An order can be placed weeks before it is filled.
-  if (/date|^day$|^(?:(?:placed|filled|order|exec\w*|trade|activity|transaction) ?)?time$|^(?:trade|activity|transaction) day$|^(?:bought|purchased|acquired)(?: on)?$/i.test(c) && !/settle|expir|process|quote|update|price/i.test(c)) return ['t', (/date|day/i.test(c) ? 2 : 1) + (/trade|purchase|acquired|bought|activity|transaction|open|exec|run|filled/i.test(c) ? 2 : 0)]
+  if (/date|^day$|^(?:(?:placed|placing|fill(?:ed)?|closing|order|exec\w*|trade|activity|transaction) ?)?time$|^(?:trade|activity|transaction) day$|^(?:bought|purchased|acquired)(?: on)?$/i.test(c) && !/settle|expir|process|quote|update|price|\bex\b|ex-|div|\bpay|earn/i.test(c)) return ['t', (/date|day/i.test(c) ? 2 : 1) + (/trade|purchase|acquired|bought|activity|transaction|open|exec|run|fill|closing/i.test(c) ? 2 : 0)]
   if (/^(?:side|action|buy ?\/ ?sell|b ?\/ ?s|direction|operation|order ?side)$/i.test(c)) return ['a', 3]
   if (/^(?:trans(?:action)? ?code|transaction ?type|trade ?type|activity(?: ?type)?)$/i.test(c)) return ['a', 2]
   // Where there is no ticker, the name of the company has to do.
   if (/^(?:product|name|company|security|investment)(?: name)?$/i.test(c)) return ['n', 1]
   if (/^(?:currency|ccy|price currency)$/i.test(c)) return ['u', 1]
+  if (/^sub[- ]?type$/i.test(c)) return ['b', 1]
+  if (/^(?:order )?status$/i.test(c)) return ['o', 1]
   if (/^(?:description|details)$/i.test(c)) return ['d', 1]
   if (/^(?:data ?discriminator|level ?of ?detail)$/i.test(c)) return ['l', 1]
   return /^(?:type|transaction)$/i.test(c) ? ['a', 1] : ['', 0]
 }
 /** Words of a typed line that say nothing about the stock. “ON” is one. */
-const FILL = /^(?:[Bb]uy|BUY|[Bb]ought|BOUGHT|shares?|of|at|on|for|@|each|USD|)$/
-const NAME = /^(?!(?:buy|bought|sell|sold|sale|kauf|gekauft|verkauf|verkauft|koop|aankoop|verkoop|achat|vente|compra|venta|i|my|have|own|had|shares?|of|at|on|for|each|usd)(?: |$))(?:[a-z][a-z0-9&.'’-]*|&)(?: (?:[a-z][a-z0-9.'’-]*|&))*$/i
+const FILL = /^(?:[Bb]uy|BUY|[Bb]ought|BOUGHT|shares?|of|at|on|for|@|[-–—]|each|USD|)$/
+const NAME = /^(?!x\d|(?:buy|bought|sell|sold|sale|kauf|gekauft|verkauf|verkauft|koop|aankoop|verkoop|achat|vente|compra|venta|i|my|have|own|had|shares?|of|at|on|for|each|usd)(?: |$))(?:[a-z][a-z0-9&.'’-]*|&)(?: (?:[a-z][a-z0-9.'’-]*|&))*$/i
 const KIND = /\b(?:(buy|bought|purchased?|reinvest\w*)|sell|sold|sale)\b|^(?:(b|bot)|s|sld)$/i
 /** Rows that are no purchase and no sale. Dividends and splits are known here anyway. */
 const ASIDE = /split|dividend|\bdiv\b|interest|\bfees?\b|\btax|withh|in lieu|deposit|withdraw|\bwire\b|\bach\b|^(?:spl|slip|cdiv|int|cash)$/i, MOVED = /spin|merge|transfer|journal|exchange|acat/i
 /** What a column “Type” holds where it tells the kind of account or security, and nothing about buying. */
 const PLAIN = /\b(?:cash|margin|stocks?|equit(?:y|ies)|eq|etfs?|funds?|shares?|adrs?|reits?|common|preferred|long|individual|ira|brokerage)\b/i
 
-export interface Line { ticker: string; /** it can be the name of the company, in a column for names or in small letters */ name?: string; qty: number; price: number | null; t: number | null; /** the line itself */ raw: string }
+export interface Line { ticker: string; /** it can be the name of the company, in a column for names or in small letters */ name?: string; qty: number; price: number | null; t: number | null; /** the line has both the purchase and its sale */ trip?: true; /** the line itself */ raw: string }
 /** How a file writes its days and numbers, and whether it names purchases. It is learned from all of it, so it is kept for the rows that are left. */
 export interface Way { /** the day comes before the month */ swap: boolean; /** a comma before the decimals */ euro: boolean; told: boolean }
 export interface Read { deals: Line[]; bad: string[]; /** rows that are no purchase and no sale, such as dividends, splits and cash */ aside: number; /** rows of a list of holdings in a file that has the purchases too */ held: number; heading?: string; /** columns that the heading does not have */ lacks: ('day' | 'price')[]; /** a column that can be the price of one share or of all */ cost?: string; /** rows in these currencies are in `bad`, because the prices here are in dollars */ money: string[]; way: Way }
@@ -235,10 +253,12 @@ export interface Read { deals: Line[]; bad: string[]; /** rows that are no purch
  */
 export function readDeals(source: string, was?: Way): Read {
   // A cell in quotes can go over several lines.
-  const text = source.replace(/(?<=^|[,;\t])"[^"]*"(?=[,;\t]|\r?$)/gm, c => c.replace(/\s*\r?\n\s*/g, ' '))
-  const rows: { at: number; deal?: Line; bad?: string }[] = [], lines = text.split(/\r?\n/), heads: { line: string; cells: string[]; order: string[]; sep: string }[] = []
+  const text = source.replace(/^"[^"\n]*"[ \t]+,.*$/gm, l => l.replace(/"[ \t]+(?=,)/g, '"')).replace(/(?<=^|[,;\t])"[^"]*"(?=[,;\t]|\r?$)/gm, c => c.replace(/\s*\r?\n\s*/g, ' '))
+  const rows: { at: number; deal?: Line; bad?: string }[] = [], lines = text.split(/\r?\n/), heads: { line: string; cells: string[]; order: string[]; sep: string; /** the description tells purchases from the rest */ spoken?: boolean }[] = []
   const money = new Set<string>()
-  let order: string[] | null = null, told = !!was?.told, aside = 0
+  /** purchases and sales that were called off later */
+  const off: { ticker: string; qty: number; price: number | null; raw: string; at: number }[] = []
+  let order: string[] | null = null, told = !!was?.told, aside = 0, lost = false
   // A statement in parts names the part at the beginning of each row.
   const inParts = /^[^,\n]+,Header,/m.test(text)
   // One file writes all its days and prices in one way, so one that is certain tells how to read the others.
@@ -250,12 +270,15 @@ export function readDeals(source: string, was?: Way): Read {
   const swap = was?.swap || /(?:^|[\s,;"])(?:1[3-9]|2\d|3[01])([/-])(?:0?[1-9]|1[0-2])\1(?:\d{4}|\d{2})(?!\d)/m.test(text) || ((euro || abroad) && !/(?:^|[\s,;"])(?:0?[1-9]|1[0-2])([/-])(?:1[3-9]|2\d|3[01])\1(?:\d{4}|\d{2})(?!\d)/m.test(text))
   const day = (s: string) => dayOf(swap ? s.trim().replace(/^(\d{1,2})([/-])(\d{1,2})(?=\2\d)/, '$3$2$1') : s), solid = (s: string) => s.replace(/^((?:19|20)\d\d)(\d\d)(\d\d)(?:[; ]\d{4,6})?$/, '$1-$2-$3')
   const num = (s: string) => { let x = s.replace(/^(?:usd |@)(?=[\d$])/i, '').replace(/ ?(?:shares?|usd|each)$/i, '').replace(/[$€£\s]/g, ''); x = euro ? x.replace(/\.(?=\d{3}(?:\D|$))/g, '').replace(',', '.') : x.replace(/,(?=\d{3}(?:\D|$))/g, ''); return /^[-+]?(?!0\d)\d*\.?\d+$/.test(x) ? +x : null }
+  const minus = (s: string) => num(s.replace(/^\(([^()]+)\)$/, '-$1'))
   const split = (line: string, sep: string) => (sep ? [...line.matchAll(sep === ',' ? /"([^"]*)"|([^,]+)|(?<=,)(?=,|$)|^(?=,)/g : sep === ';' ? /"([^"]*)"|([^;]+)|(?<=;)(?=;|$)|^(?=;)/g : /"([^"]*)"|([^\t]+)|(?<=\t)(?=\t|$)|^(?=\t)/g)].map(m => (m[1] ?? m[2] ?? '').trim()) : line.split(/\s+/))
+  const seen = new Map<string, boolean>(), other = (re: string) => { let v = seen.get(re); if (v === undefined) { const x = new RegExp(`(?:^|[,;\\t"])(?:${re})(?:[,;\\t"]|$)`, 'i'); seen.set(re, (v = lines.some(l => x.test(l)))) } return v }
   const english = (s: string) => s.replace(/^\p{L}+/u, w => ABROAD[w.toLowerCase()] ?? w)
   const parts = (raw: string): [string, string, string[]] => {
-    let line = raw.trim().replace(/\b([a-z]{3,9} \d{1,2}(?:st|nd|rd|th)?), ?(\d{4})\b/gi, '$1 $2')
+    // The first cell of a table can be empty.
+    let line = (/^ *\t.*\S.*\t/.test(raw) ? raw.replace(/^ +|\s+$/g, '') : raw.trim()).replace(/\b((?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]* \d{1,2}(?:st|nd|rd|th)?), ?(\d{4})\b/gi, '$1 $2')
     // “AAPL, 1,000, 168.50”: a comma without a space after it is part of the number, if the others have one.
-    if (!order && !/[\t;"]/.test(line)) { const one = line.replace(/(?<=\b\d{1,3}|,\d{3}),(?=\d{3}(?!\d))/g, ''); if (one !== line && !/,(?! |$)/.test(one)) line = one }
+    if (!order && !/[\t;"]/.test(line)) { const one = line.replace(/(?<=\b\d{1,3}|,\d{3}),(?=\d{3}(?!\d))/g, ''); if (one !== line && !/,(?! |$)/.test(one)) line = one; else if (/, /.test(line)) { const two = line.replace(/(?<=(?:^|[^\d.,])\d+),(?=\d{1,2}(?:,? |,?$))/g, '.'); if (two !== line && !/,(?! |$)/.test(two)) line = two } }
     // What is between quotes does not tell what separates the cells.
     const bare = line.replace(/"[^"]*"/g, ''), sep = /\t/.test(bare) ? '\t' : bare.includes(';') ? ';' : bare.includes(',') ? ',' : line.includes('"') ? (heads.at(-1)?.sep ?? ',') : ''
     return [line, sep, split(line, sep)]
@@ -271,52 +294,77 @@ export function readDeals(source: string, was?: Way): Read {
       if (best('p') >= 0 && cells[best('p') + 1] === '') order[best('p') + 1] = 'u'
       // Without a day it is a list of holdings. A plain “Price” beside the gains in it is the price of today.
       const p = best('p')
-      if (p >= 0 && cols[p][1] < 2 && !order.includes('t') && cells.some(c => /gain|chang|chng|market|mkt|cost/i.test(c))) order[p] = ''
-      heads.push({ line, cells, order, sep })
+      if (p >= 0 && cols[p][1] < 2 && !order.includes('t') && cells.some(c => /gain|\bchang|chng|market (?:val|price)|mkt|cost/i.test(c))) order[p] = ''
+      // Parts of a statement about dividends to come and about shares that are lent.
+      if (cells.some(c => /^(?:gross ?rate|collateral ?amount)$/i.test(c))) order = order.map(() => '')
+      heads.push({ line, cells, order, sep }); lost = false
       // A column “Type” can also hold “Stock” or “Cash”. It tells purchases from sales only if it does so somewhere.
       told = !!was?.told || (a >= 0 && (cols[a][1] > 1 || lines.slice(n0 + 1).some(l => KIND.test(english(parts(l)[2][a] ?? '')))))
       continue
     }
+    // Rows below a heading that is not understood could be read in the wrong order.
+    if (!order && !/\d/.test(line) && cols.filter(c => c[0]).length > 1) lost = true
+    if (!order && lost) { no(); continue }
+    // A line can be typed below the rows of a file.
+    const typed = !!order && !sep && !!heads[at].sep && (/^(?:bought|buy|sold|sell)\b.*\d/i.test(line) || /^(?!TOTAL)[A-Z]{1,5}(?:[.-][A-Z])? +\$?\d/.test(line))
     let ticker = '', name = '', qty: number | null = null, price: number | null = null, t: number | null = null, sold = false
-    if (order) {
+    if (order && !typed) {
       const g = (k: string) => { const c = cells[order!.indexOf(k)] ?? ''; return /^(?:-+|—|n\/?a)$/i.test(c) ? '' : c }, 
         // Best Buy is a company. Without a column for it, the description can begin with what was done.
-        kind = english(g('a').replace(/_/g, ' ')).replace(/\bbest buy\b/gi, '') || (order.includes('a') ? '' : /^(?:you )?(?:bought|sold|buy|sell)\b/i.exec(g('d'))?.[0] ?? ''), k = KIND.exec(kind), p = g('p'), d = g('t'), level = g('l'), who = g('s') || g('n'), head = heads[at].cells
+        said = /^(?:you )?(?:bought|sold|buy|sell)\b/i.exec(g('d'))?.[0] ?? '', spoken = !order.includes('a') && (/^(?:stock split|(?:internal )?transfer|mandatory)\b/i.test(g('d')) || (order.includes('d') && (told || (heads[at].spoken ??= lines.some(l => /^(?:you )?(?:bought|sold) /i.test(parts(l)[2][order!.indexOf('d')] ?? '')))))),
+        kind = english(g('a').replace(/_/g, ' ')).replace(/\bbest buy\b/gi, '') || (order.includes('a') ? '' : said || (spoken ? g('d') : '')), k = g('a') || said ? KIND.exec(kind) : null, sub = g('b'), p = g('p'), d = g('t'), level = g('l'), who = g('s') || g('n'), head = heads[at].cells
       if (inParts && cells[0] !== head[0]) continue
       // Sums, and the single pieces of what has a row of its own.
-      if (cells.some(c => /^sub-?total$/i.test(c)) || /lot$/i.test(level) || (/^(?:trade|execution)$/i.test(level) && lines.some(l => /(?:^|[,;\t"])order(?:[,;\t"]|$)/i.test(l)))) continue
+      if (cells.some(c => /^sub-?total$/i.test(c)) || (/lot$/i.test(level) && other('order|trade|execution|summary')) || (/symbol_?summary|wash/i.test(level) && other('order|trade|execution')) || (/^(?:trade|execution)$/i.test(level) && other('order'))) continue
       // No shares at all: money that moved, or an order that was cancelled.
-      if (num(g('q')) === 0) { aside++; continue }
+      if (num(g('q')) === 0 || (num(g('q')) === null && cells.some(c => /^(?:grand |account )?total$/i.test(c))) || /^(?:cancel|reject|expire|pending|working|fail|queue|inactive|void)/i.test(g('o'))) { aside++; continue }
       // Cash has no ticker, and the payment of a dividend that is reinvested has a row of its own. A row with far fewer cells was not read right.
       if (!who && !g('q') && cells.length > 1 && cells.length * 2 < order.length && sep) { no(); continue }
       if ((!who && !g('q')) || (!sep && heads[at].sep) || (!g('q') && (/reinvest/i.test(kind) || /^(?:(?:account |grand )?total$|cash\b|pending activity$)/i.test(who) || (!p && cells.some(c => ASIDE.test(c) || /money market/i.test(c)))))) { aside++; continue }
       if (!k && ASIDE.test(kind) && (told || !/^cash$/i.test(kind))) { aside++; continue }
-      if (!k && kind && (told || MOVED.test(kind) || !PLAIN.test(kind))) { no(); continue }
+      // The new and the old shares of a split can be a purchase and a sale in the file.
+      if (sub && !KIND.test(sub)) { if (ASIDE.test(sub)) { aside++; continue } if (MOVED.test(sub) || !PLAIN.test(sub)) { no(); continue } }
+      if (head.some((c, i) => OPTION.test(c) && !NONE.test(cells[i] ?? ''))) { no(); continue }
+      if (!k && kind && (told || spoken || MOVED.test(kind) || !PLAIN.test(kind))) { no(); continue }
       const unit = g('u').toUpperCase()
       if (/^[A-Z]{3}$/.test(unit) && unit !== 'USD') { money.add(unit); no(); continue }
       ticker = who; if (!g('s') || /[a-z]/.test(who)) name = who
-      qty = num(g('q')); price = num(p); t = day(solid(d))
+      qty = minus(g('q')); price = minus(p.replace(/^[\d,.]+ ?@ ?/, '')); t = day(solid(d))
       // What is there but cannot be read must not turn into the close of the day, or into today. Shares for nothing were moved or split.
       if ((p && price === null) || (d && t === null) || (!k && price === 0) || cells.slice(order.length).some(Boolean)) { no(); continue }
+      if (k && qty && /cancel|\(ca\.?\)/i.test(kind)) { off.push({ ticker: who.toUpperCase(), qty: Math.abs(qty) * (k[1] || k[2] ? 1 : -1), price: price === null ? null : Math.abs(price), raw: raw.trim(), at }); continue }
       if (k && qty !== null) { sold = !(k[1] || k[2]); qty = Math.abs(qty); if (price !== null) price = Math.abs(price) }
       // What all of them cost together.
       if (!order.includes('p') && g('c')) { const all = num(g('c')); if (all === null || !qty) { no(); continue } price = +Math.abs(all / qty).toPrecision(8) }
+      if (g('gt') || g('gp')) {
+        const end = day(solid(g('gt'))), got = num(g('gp'))
+        if (!ticker || !qty || qty < 0 || sold || t === null || end === null || end < t || (g('gp') && got === null) || (price !== null && price < 0)) { no(); continue }
+        const one = { ticker: ticker.toUpperCase(), ...(name ? { name } : {}), trip: true as const, raw: raw.trim() }
+        rows.push({ at, deal: { ...one, qty, price, t } }, { at, deal: { ...one, qty: -qty, price: got === null ? null : Math.abs(got), t: end } }); continue
+      }
     } else {
       let n = 0
+      // “KO 100, 60” is “KO, 100, 60”.
+      if (sep) for (let i = cells.length - 1; i >= 0; i--) { const m = /^([A-Z]{1,5}(?:[.-][A-Z])?) (\d[\d,.]*)$/.exec(cells[i]); if (m) cells.splice(i, 1, m[1], m[2]) }
       // “Home Depot 5 300”: words that stand together are one name.
       if (!sep) for (let i = 0; i < cells.length - 1;) { if (NAME.test(cells[i]) && NAME.test(cells[i + 1]) && !(MONTHS.includes(cells[i + 1].slice(0, 3).toLowerCase()) && /^\d/.test(cells[i + 2] ?? ''))) cells.splice(i, 2, `${cells[i]} ${cells[i + 1]}`); else if (NAME.test(cells[i]) && cells[i + 1] === 'of' && NAME.test(cells[i + 2] ?? '')) cells.splice(i, 3, cells.slice(i, i + 3).join(' ')); else i++ }
       for (let i = 0; i < cells.length; i++) {
-        const c = qty === null ? cells[i] : solid(cells[i]), three = cells.slice(i, i + 3).join(' '), d = day(c) ?? (sep ? null : day(three)), v = num(c)
-        if (d !== null) { t ??= d; if (day(c) === null) i += 2 } else if (v !== null) { n++; if (qty === null) qty = v; else price ??= v } else if (/^(?:sell|sold|sale)$/i.test(english(c))) sold = true; else if (!FILL.test(english(c))) { if (!ticker && /^\^?[a-z][a-z0-9.^/-]{0,11}$/i.test(c)) { ticker = c; if (/[a-z]/.test(c)) name = c } else if (!ticker && /^[a-z][a-z0-9&.'’-]*(?: [a-z0-9&.'’-]+){1,5}$/i.test(c)) ticker = name = c; else { ticker = ''; break } }
+        const c = solid(cells[i]).replace(/^x(?=\d)|(?<=^[\d,.]+)x$/i, ''), three = cells.slice(i, i + 3).join(' '), d = day(c) ?? (sep ? null : day(three)), v = num(c)
+        if (d !== null) { t ??= d; if (day(c) === null) i += 2 } else if (v !== null) { n++; if (qty === null) qty = v; else price ??= v } else if (/^(?:sell|sold|sale)$/i.test(english(c))) { sold = true; if (qty !== null && num(cells[i + 1] ?? '') !== null) { ticker = ''; break } } else if (!FILL.test(english(c))) { if (!ticker && /^\^?[a-z][a-z0-9.^/-]{0,11}$/i.test(c)) { ticker = c; if (/[a-z]/.test(c)) name = c } else if (!ticker && /^[a-z][a-z0-9&.'’-]*(?: [a-z0-9&.'’-]+){1,5}$/i.test(c)) ticker = name = c; else { ticker = ''; break } }
       }
       // “AAPL,1,000,168.50” can mean one share or a thousand.
-      if (n > 2 && /\d,\d{3}(?!\d)/.test(line)) ticker = ''
+      if (n > 2 && /\d,\d{3}(?!\d)|(?<![.\d])\d+,\d{2}(?![\d.])/.test(line)) ticker = ''
     }
     if (!ticker || !qty || (price !== null && price < 0)) { no(); continue }
-    rows.push({ at, deal: { ticker: ticker.toUpperCase(), ...(name ? { name } : {}), qty: sold ? -Math.abs(qty) : qty, price, t, raw: raw.trim() } })
+    rows.push({ at: typed ? -1 : at, deal: { ticker: ticker.toUpperCase(), ...(name ? { name } : {}), qty: sold ? -Math.abs(qty) : qty, price, t, raw: raw.trim() } })
+  }
+  // A purchase that was called off goes together with the row that says so.
+  for (const c of off) {
+    const i = rows.findLastIndex(x => x.deal && x.deal.ticker === c.ticker && x.deal.qty === c.qty && x.deal.price === c.price)
+    if (i < 0) rows.push({ at: c.at, bad: c.raw }); else { rows.splice(i, 1); aside += 2 }
   }
   // A file that has the purchases and also a list of what they came to would count everything twice.
-  const dated = heads.some(h => h.order.includes('t')), twice = (x: { at: number }) => dated && x.at >= 0 && !heads[x.at].order.includes('t'), use = rows.filter(x => !twice(x) && !(x.bad && x.at < 0 && heads.length && !/^\W*[a-z]{1,5}\W+\d/i.test(x.bad))), head = heads[use.find(x => x.at >= 0)?.at ?? heads.length - 1]
+  const dated = heads.some(h => h.order.includes('t')), twice = (x: { at: number }) => dated && x.at >= 0 && !heads[x.at].order.includes('t'), use = rows.filter(x => !twice(x) && !(x.bad && x.at < 0 && heads.length && !/^\W*(?!total)[a-z]{1,5}\W+\d/i.test(x.bad))), head = heads[use.find(x => x.at >= 0)?.at ?? heads.length - 1]
   const cost = head && !head.order.includes('p') && !head.order.includes('c') ? head.cells.find(c => /^(?:cost|amount|price)$/i.test(c)) : undefined
   return {
     deals: use.flatMap(x => x.deal ?? []), bad: use.flatMap(x => x.bad ?? []), aside, money: [...money], held: rows.filter(x => twice(x) && x.deal).length, way: { swap, euro, told },

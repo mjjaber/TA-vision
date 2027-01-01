@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { allDays, eventsOf, label, searchSymbols, type FeedError } from '../data/feed'
 import { exact, fits, nameOf } from '../data/names'
 import type { SymbolInfo } from '../data/provider'
-import { amount, apart, holding, mix, past, readDeals, splitsSince, type Asset, type Deal, type Holding, type Read, type Way } from '../engine/portfolio'
+import { amount, apart, holding, mix, onDay, past, readDeals, splitsSince, type Asset, type Deal, type Holding, type Read, type Way } from '../engine/portfolio'
 import { download } from '../state/share'
 import { DEMO, NOSAVE, uid, useStore } from '../state/store'
 import { useAge, useQuotes } from './hooks'
@@ -93,8 +93,8 @@ function Entry({ draft, done }: { draft: Draft; done: () => void }) {
   </form>
 }
 
-/** “BRK.B” and “BRK/B” are BRK-B here. */
-const known = (ticker: string) => ticker.replace(/[./ ](?=[A-Z]$)/, '-').replace(/^(BRK|BF)(?=[AB]$)/, '$1-')
+/** “BRK.B” and “BRK/B” are BRK-B here, and “NASDAQ:AAPL” is AAPL. */
+const known = (ticker: string) => ticker.replace(/^(?:NASDAQ|NYSE|NYSEARCA|ARCA|AMEX|BATS|CBOE|US):/, '').replace(/\.US$/, '').replace(/[./ ](?=[A-Z]$)/, '-').replace(/^(BRK|BF)(?=[AB]$)/, '$1-')
 /** The simulated market makes up prices for every name, so there the list of companies decides. */
 const real = async (ticker: string) => !DEMO || (await searchSymbols(ticker, SRC)).results.some(r => r.id === `${SRC}:${ticker}`)
 /** The ticker of a company that is named in full, if there is only one. “Alphabet” has two kinds of shares, and “gold” is no company. */
@@ -112,11 +112,18 @@ function Paste({ done }: { done: () => void }) {
       if (!a?.bars.length && d.name) { const n = await named(d.name); if (n) { k = n; a = await get(k) } }
       ok.set(d.ticker, { k, a })
     }))
+    const fail = new Set<string>(), fine: { raw: string; deal: Deal }[] = []
     for (const d of r.deals) {
       const { k, a } = ok.get(d.ticker)!, t = d.t ?? today(), b = a?.bars.length && t >= a.bars[0].t ? barOf(a, t) : null, p = d.price ?? (b && a ? cents(b.c * splitsSince(a.ev.split, t)) : null)
-      if (!a?.bars.length || p === null || t > today() + DAY) { left.push(d.raw); no.push(`${d.name ?? d.ticker}${a?.bars.length ? (p === null ? ', no price for that day' : ', a day to come') : d.name ? ', no single stock has that name here' : ', not found here'}`) }
-      else out.push({ id: uid(), symbol: `${SRC}:${k}`, qty: d.qty, price: +p.toPrecision(10), t })
+      if (!a?.bars.length || p === null || t > today() + DAY) { fail.add(d.raw); no.push(`${d.name ?? d.ticker}${a?.bars.length ? (p === null ? ', no price for that day' : ', a day to come') : d.name ? ', no single stock has that name here' : ', not found here'}`) }
+      else {
+        const x = d.price === null || d.t === null ? { qty: d.qty, price: p } : onDay({ qty: d.qty, price: p }, b, splitsSince(a.ev.split, t))
+        fine.push({ raw: d.raw, deal: { id: uid(), symbol: `${SRC}:${k}`, qty: +x.qty.toPrecision(12), price: +x.price.toPrecision(10), t } })
+      }
     }
+    // A row with a purchase and its sale is added as a whole or not at all.
+    for (const x of fine) if (!fail.has(x.raw)) out.push(x.deal)
+    for (const raw of fail) for (let i = r.deals.filter(d => d.raw === raw).length / (r.deals.some(d => d.raw === raw && d.trip) ? 2 : 1); i > 0; i--) left.push(raw)
     setBusy(false)
     if (out.length) { S.set({ deals: [...useStore.getState().deals, ...out] }); S.toast(`${out.length} ${out.length === 1 ? 'entry' : 'entries'} added.`) }
     // Only what is missing stays in the box, so that nothing is added twice. It is still read the way the whole file was.
@@ -148,7 +155,8 @@ export function PortfolioPage() {
     // Years without a dividend in between count as nothing, not as missing.
     const sums: Record<number, number> = {}, thisYear = new Date(now).getUTCFullYear(); for (const r of rows) for (const y in r.years) sums[y] = (sums[y] ?? 0) + r.years[y]
     const first = Math.min(...Object.keys(sums).map(Number)), years = Number.isFinite(first) ? Array.from({ length: thisYear - first + 1 }, (_, i) => [first + i, sums[first + i] ?? 0] as const).slice(-25) : []
-    return { rows, p, total, m, years, gain: p ? total + p.sold + p.paid - p.bought : 0, div: rows.reduce((s, r) => s + r.div, 0), income: rows.reduce((s, r) => s + r.income, 0) }
+    const odd = own.filter(d => { const a = have.get(d.symbol)!; return d.t >= a.bars[0].t && onDay(d, barOf(a, d.t), splitsSince(a.ev.split, d.t)).odd })
+    return { rows, p, total, m, years, odd, gain: p ? total + p.sold + p.paid - p.bought : 0, div: rows.reduce((s, r) => s + r.div, 0), income: rows.reduce((s, r) => s + r.income, 0) }
   }, [have, deals, ready])
   const day = k?.p?.day ?? 0, over = k?.rows.filter(r => r.over) ?? []
   const sectors = useMemo(() => { const m = new Map<string, number>(); for (const r of k?.rows ?? []) if (r.value > 0) { const s = st?.q.get(r.symbol)?.sector ?? 'Other'; m.set(s, (m.get(s) ?? 0) + r.value) } return [...m].sort((a, b) => b[1] - a[1]) }, [k, st])
@@ -166,6 +174,7 @@ export function PortfolioPage() {
       {bad.size > 0 && <p className="note warn" role="alert">{[...bad.keys()].map(label).join(', ')} could not be loaded{[...bad.keys()].some(s => !have.has(s)) ? ' and is left out of all sums' : ''}. {[...bad.values()][0]} <button type="button" className="btn small" onClick={retry}>Try again</button></p>}
       {lost.length > 0 && <p className="note warn" role="alert">The dividends and splits of {lost.map(label).join(', ')} could not be loaded, so gains and comparisons are wrong for now. <button type="button" className="btn small" onClick={retry}>Try again</button></p>}
       {over.length > 0 && <p className="note warn" role="alert">More shares of {over.map(r => label(r.symbol)).join(', ')} were sold than bought. What is missing is not counted. Is there a purchase that is not entered yet?</p>}
+      {k.odd.length > 0 && <p className="note" role="note">Please check {k.odd.slice(0, 4).map(d => `${label(d.symbol)} at ${px(d.price)} on ${date(d.t)}`).join(', ')}{k.odd.length > 4 ? ` and ${k.odd.length - 4} more` : ''}. The stock did not trade near that price on that day, so the day, the price or the number of shares may be wrong.</p>}
       <div className="split"><section className="lede"><h2>Your portfolio</h2>{words(k, sectors, y.name).map((w, i) => <p key={i}>{w}</p>)}</section>
         <section className="card"><Plot title={view === 'value' ? 'Value' : 'What 100 became'} x={i => date(p.t[at[i]])} tick={times(at.map(i => p.t[i]))} H={230} zero={view === 'value'}
           lines={view === 'value' ? [{ name: 'Put in', v: at.map(i => p.put[i]), color: 'var(--c2)' }, { name: 'Value', v: at.map(i => p.value[i]), color: 'var(--c1)' }] : [...(p.market ? [{ name: y.name, v: at.map(i => p.market![i] * 100), color: 'var(--c2)' }] : []), { name: 'Yours', v: at.map(i => p.index[i] * 100), color: 'var(--c1)' }]}
