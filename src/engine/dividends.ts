@@ -1,5 +1,6 @@
 /** Dividends and share splits: what they did to the value of a share, and how much a stock pays. */
 import { bucketEnd, iv, type Interval } from './intervals'
+import { known } from './mend'
 import * as ta from './ta'
 import type { Arr, Bar, Events } from './types'
 
@@ -68,23 +69,9 @@ export function even(bars: Bar[], div: Events['div']): { bars: Bar[]; div: Event
 const spun = (r: number) => r >= 1.02 && !Array.from({ length: 20 }, (_, k) => r * (k + 1)).some(x => Math.abs(x - Math.round(x)) < 2e-3)
 /** These pay dividends in new shares of their own, often by uneven numbers. */
 const INSHARES = new Set(['TSM', 'ASX', 'UMC', 'CHT', 'DHI', 'KB'])
-/**
- * What the number alone does not tell: the day, the number of the source, how many shares one share really became, and by what the
- * part that was handed out would divide the older prices. Honeywell joined two shares into one and handed out a part on the same day.
- */
-const KNOWN: Record<string, [string, number, number, number][]> = {
-  HON: [['2016-10-03', 1.00533, 1, 1.00533], ['2018-10-01', 1.011, 1, 1.011], ['2026-06-29', 0.9535, 0.5, 1.907]], HLT: [['2017-01-04', 0.487329, 1 / 3, 1.462]], MSI: [['2011-01-04', 0.247372, 1 / 7, 1.7316]], VOD: [['2014-02-24', 0.981, 6 / 11, 1.7985]],
-  // Handed out a part, by a small number.
-  DIS: [['2007-06-13', 1.01368, 1, 1.01368]], VZ: [['2008-04-01', 1.00465, 1, 1.00465]], BN: [['2012-05-01', 1.12341, 1, 1], ['2016-06-20', 1.016, 1, 1.016]], C: [['1995-10-03', 1.00402, 1, 1.00402]], OXY: [['2016-02-25', 1.0017, 1, 1.0017]], FWONA: [['2023-07-20', 1.018, 1, 1.018]], FWONK: [['2023-07-20', 1.017, 1, 1.017]],
-  // New shares, by an uneven number.
-  ITUB: [['2025-12-29', 1.03, 1.03, 1]], NWG: [['2008-09-10', 1.025, 1.025, 1]], BHP: [['2001-07-13', 2.0651, 2.0651, 1]], DELL: [['2018-12-28', 1.806, 1.806, 1]], LMT: [['1995-03-16', 1.63, 1.63, 1]], FER: [['2014-11-04', 1.024, 1.024, 1]], BAP: [['1996-04-19', 1.175, 1.175, 1]], IRM: [['2014-09-26', 1.082, 1.082, 1]],
-  // Here the source has the number upside down.
-  VTR: [['2015-08-18', 0.8757, 1, 1.142]],
-}
 /** How many shares one became on that day, and by what a part of the company that was handed out divided the price: 1 if there was none. */
 export function parted(symbol: string, [t, r]: [number, number]): [number, number] {
-  const s = symbol.replace(/^STOCK:/, ''), k = KNOWN[s]?.find(x => Date.parse(x[0]) === t && Math.abs(r / x[1] - 1) < 0.01)
-  return k ? [k[2], k[3]] : INSHARES.has(s) || !spun(r) ? [r, 1] : [1, r]
+  return known(symbol, [t, r]) ?? (INSHARES.has(symbol.replace(/^STOCK:/, '')) || !spun(r) ? [r, 1] : [1, r])
 }
 /** The same in words: “4 for 1”, “5% more shares”, “a spin-off or similar worth 22% of the price”. */
 export function splitWords(symbol: string, x: [number, number]): string { const [s, g] = parted(symbol, x); return [s !== 1 || g === 1 ? splitText(s) : '', g > 1 ? `a spin-off or similar worth ${+((1 - 1 / g) * 100).toFixed(g < 1.02 ? 1 : 0)}% of the price` : ''].filter(Boolean).join(' and ') }
@@ -110,7 +97,11 @@ export function converted(e: Events): Events {
 /** Payments far above the usual ones, without one like it at the same time of another year. The large one at the end of every year of a fund is usual. */
 function special(div: Events['div']): boolean[] {
   const Y = 365.25 * DAY
-  return div.map(([t, a]) => a > 2.5 * median(div.filter(d => Math.abs(d[0] - t) < 345 * DAY).map(d => d[1])) && !div.some(([u, b]) => b > a * 0.4 && [1, 2].some(k => Math.abs(Math.abs(u - t) - k * Y) < 45 * DAY)))
+  return div.map(([t, a]) => {
+    const m = median(div.filter(d => Math.abs(d[0] - t) < 345 * DAY).map(d => d[1])), like = (part: number) => div.some(([u, b]) => b > a * part && [1, 2].some(k => Math.abs(Math.abs(u - t) - k * Y) < 45 * DAY))
+    // One that comes within weeks of a usual one is on top of it, so it need not be as large.
+    return (a > 2.5 * m && !like(0.4)) || (a > 1.5 * m && !like(0.7) && div.some(([u, b]) => u !== t && Math.abs(u - t) < 32 * DAY && Math.abs(b / m - 1) < 0.3))
+  })
 }
 export interface Payer { /** payments in a year */ often: number; /** sum of the last twelve months, for one share, and how much of it was paid on top of the usual ones */ year: number; extra: number; last: [number, number]; /** percent a year that the usual payments grew over five years */ grew: number | null; /** sum of each calendar year */ years: [number, number][]; /** nothing for more than a year. It stopped, or the source has a gap */ over: boolean }
 export function payer(div: Events['div'], now: number): Payer | null {
@@ -122,13 +113,17 @@ export function payer(div: Events['div'], now: number): Payer | null {
   // The dates move by some days from year to year, and for who pays once a year by more. The payment of a year before the last one does not count again.
   const from = Math.max(now - (now - last[0] > 379 * DAY ? 400 : 379) * DAY, last[0] - 345 * DAY), year = div.filter(d => d[0] > from), over = !year.length
   // All of a year up to its last payment. Of twelve, one can slip into the next year.
-  const yearTo = (to: number): [number, number] => {
+  const yearTo = (to: number): [number, number, number] => {
     const z = usual.reduce((a, d) => (Math.abs(d[0] - to) < Math.abs(a - to) ? d[0] : a), -Infinity), within = (days: number) => usual.filter(d => d[0] <= z && d[0] > z - days * DAY)
+    // Who pays once or twice a year, and now at another time of the year: everything that was paid around then.
+    if (often < 4 && z - to > 90 * DAY) { const a = usual.filter(d => d[0] > to - 320 * DAY && d[0] < to + 45 * DAY); return [to, a.length ? sum(a) : NaN, a.length] }
     // A date that moved by some weeks must not bring in a payment of the year before. Of twelve, the first would be lost.
     const a = within(345).length > 9 ? within(345) : within(320)
-    return [z, Math.abs(z - to) < (180 / often + 60) * DAY && a.length >= often * 0.9 ? sum(a) / (often === 12 ? a.length : 1) : NaN]
+    return [z, Math.abs(z - to) < (180 / often + 60) * DAY && a.length >= often * 0.9 ? sum(a) : NaN, a.length]
   }
-  const [t1, is] = yearTo(last[0]), [t0, was] = yearTo(last[0] - 5 * 365.25 * DAY)
+  const [t1, now1, n1] = yearTo(last[0]), [t0, was1, n0] = yearTo(last[0] - 5 * 365.25 * DAY)
+  // Of twelve payments, one can fall out of a year. With more than that, the amounts are not all alike, so only their sum tells.
+  const each = often === 12 && Math.max(n0, n1) < 14 && Math.abs(n1 - n0) < 2, is = each ? now1 / n1 : now1, was = each ? was1 / n0 : was1
   const years = new Map<number, number>()
   for (const [t, a] of div) { const y = new Date(t).getUTCFullYear(); years.set(y, (years.get(y) ?? 0) + a) }
   // Years without a payment belong in the row too.

@@ -23,6 +23,8 @@ export function starts(name: string, said: string): number {
   return 0
 }
 interface Named { id: string; name: string; kind?: string; alias?: boolean }
+/** Exactly the ticker, the name or another name of it. */
+export const exact = (said: string, r: Named) => { const q = said.trim().replace(/['’]s$/, ''); return !!r.alias || r.id.replace(/^\w+:\^?/, '').toUpperCase() === q.toUpperCase().replace(/[. ](?=[A-Z]$)/, '-') || [core(r.name), plain(r.name)].includes(plain(q)) }
 /** Whether a symbol found is surely the one that was named, and not just one that has the word somewhere. `all` is what else was found: "United" begins the names of several companies. */
 export function fits(said: string, r: Named, all: Named[] = []): boolean {
   const t = r.id.replace(/^\w+:\^?/, '').toUpperCase(), name = core(r.name)

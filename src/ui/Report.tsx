@@ -138,7 +138,7 @@ function Growth({ d, name, other }: { d: Data; name: string; other: string }) {
 }
 
 /** Names the payouts that were put back into the older prices. */
-const paidOut = (big: Side['big']) => { const l = big.slice(-3).map(([t, a, p]) => `${share(a)} a share (${(p * 100).toFixed(0)}% of the price) in ${date(t, false)}`); return `Very large payouts, often a part of the company, are no falls. Older prices are lowered by them: ${l.join(', ')}${big.length > 3 ? ` and ${big.length - 3} before` : ''}.` }
+const paidOut = (big: Side['big']) => { const l = big.slice(-3).map(([t, a, p]) => `${share(a)} a share (${(p * 100).toFixed(0)}% of the price) in ${date(t, false)}`); return `Very large payments, such as a part of the company or money from a sale or a merger, are no falls. Older prices are lowered by them: ${l.join(', ')}${big.length > 3 ? ` and ${big.length - 3} before` : ''}.` }
 function Returns({ d, name, other }: { d: Data; name: string; other: string }) {
   const { me, market } = d, last = me.bars[me.bars.length - 1].t, plain = useMemo(() => ta.from(me.bars, b => b.c), [me]), pays = me.ev.div.length > 0 && !d.plain
   const rows = R.SPANS.map(s => ({ s, a: R.gain(me.bars, plain, s.from(last), s.yearly), b: R.gain(me.bars, me.v, s.from(last), s.yearly), m: market ? R.gain(market.bars, market.v, s.from(last), s.yearly) : null })).filter(r => r.b !== null), c = (v: number | null) => <td className={cx('r', v !== null && tone(v))}>{v === null ? 'n/a' : pct(v, 1)}</td>
@@ -189,14 +189,14 @@ function Similar({ d, symbol }: { d: Data; symbol: string }) {
 }
 
 function Dividends({ d }: { d: Data }) {
-  // Part of the company handed out to its holders is no dividend.
+  // A part of the company, or what its holders got for it in a merger, is no dividend.
   const { ev, bars, big } = d.me, c = bars[bars.length - 1].c, apart = big.filter(x => x[2] > 0.22), p = useMemo(() => payer(ev.div.filter(x => !apart.some(a => a[0] === x[0] && a[1] === x[1])), Date.now()), [d]), y = new Date().getUTCFullYear()
   if (!p) return <section className="card" id="rep-dividends"><h3>Dividends</h3><p className="note">{d.plain === 'index' ? 'An index itself pays nothing. Funds that hold its companies do, such as SPY for the S&P 500.' : d.plain || !d.known ? 'The dividends are not known here right now.' : `No dividend is known here since ${date(bars[0].t, false)}.`}</p></section>
   const often = { 12: 'Every month', 4: 'Every quarter', 2: 'Twice a year', 1: 'Once a year' }[p.often], rows = p.years.slice(-25)
   return <section className="card" id="rep-dividends"><h3>Dividends</h3>
     <dl className="facts two-c">{p.over ? <><dt>Last payment known here</dt><dd>{share(p.last[1])} on {date(p.last[0])}</dd></> : <><dt>Last year</dt><dd>{share(p.year)} a share, {((p.year / c) * 100).toFixed(2)}% of the price</dd><dt>Paid</dt><dd>{often}</dd><dt>Last one</dt><dd>{share(p.last[1])} for holders before {date(p.last[0])}</dd>{p.grew !== null && <><dt>Growth over five years</dt><dd className={tone(p.grew)}>{pct(p.grew, 1)} a year</dd></>}</>}</dl>
     {rows.length > 1 && <Columns title="Paid in each year, for one of today’s shares" rows={rows.map(([k, v]) => ({ k: String(k), v, strong: k < y, tip: `${k}: ${share(v)}${k === y ? ' so far' : ''}` }))} y={v => String(+v.toPrecision(3))} />}
-    <p className="note">Before taxes. {lately(p, Date.now()) ? 'Nothing is known since then. It may have stopped, it may pay only now and then, or the source may have a gap, which happens with foreign companies. ' : ''}{apart.length ? `Not counted: ${apart.map(([t, a]) => `${share(a)} in ${date(t, false)}`).join(', ')}, most likely a part of the company that its holders got. ` : ''}{p.extra > 0 ? `${share(p.extra)} of the last year were special payments, on top of the usual ones.` : 'Special payments are included.'} A year can have one payment more or less, because the dates move.</p>
+    <p className="note">Before taxes. {lately(p, Date.now()) ? 'Nothing is known since then. It may have stopped, it may pay only now and then, or the source may have a gap, which happens with foreign companies. ' : ''}{apart.length ? `Not counted: ${apart.map(([t, a]) => `${share(a)} in ${date(t, false)}`).join(', ')}, a part of the company or a large payment that comes only once. ` : ''}{p.extra > 0 ? `${share(p.extra)} of the last year were special payments, on top of the usual ones.` : 'Special payments are included.'} A year can have one payment more or less, because the dates move.</p>
   </section>
 }
 

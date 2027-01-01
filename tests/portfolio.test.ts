@@ -33,8 +33,7 @@ describe('a holding', () => {
     expect(apart('STOCK:HON', on('2018-10-01', 1.011)).ev.split).toEqual([]); expect(apart('STOCK:KO', on('2018-10-01', 1.011)).ev.split).toHaveLength(1)
     // A number that the source has changed is no longer the event that is known here.
     expect(apart('STOCK:HON', on('2026-06-29', 0.5)).ev.split).toEqual([[t, 0.5]])
-    // Upside down in the source: 78.25 was really 68.52, of which 12% was handed out.
-    const v = apart('STOCK:VTR', on('2015-08-18', 0.8757)); expect(v.ev.split).toEqual([]); expect(v.bars[0].c).toBeCloseTo(87.57); expect(v.given![0].pay[1]).toBeCloseTo(87.57 * (1 - 1 / 1.142))
+    const v = apart('STOCK:VTR', on('2015-08-18', 1.142)); expect(v.ev.split).toEqual([]); expect(v.bars[0].c).toBeCloseTo(114.2); expect(v.given![0].pay[1]).toBeCloseTo(14.2)
   })
   it('names a sale of too much, but not the last piece of a share', () => {
     const o = (sold: number) => holding('A', [deal(0, 10, 100), deal(1, -sold, 90)], { ev: none }, D0 + 2 * DAY); expect([o(10.02).over, o(10.02).qty, o(10.2).over]).toEqual([false, 0, true])
@@ -138,4 +137,55 @@ describe('a list of purchases', () => {
 })
 it('is kept, and a damaged entry is dropped', () => {
   const d = { id: 'a', symbol: 'SIM:MESA', qty: 2, price: 10, t: D0 }; expect(restore(JSON.stringify({ deals: [d, { ...d, qty: 0 }, { ...d, symbol: 'OLD:X' }, { ...d, price: 'x' }, null, 5] })).deals).toEqual([d]); expect(restore('{}').deals).toEqual([])
+})
+
+describe('files of brokers', () => {
+  it('reads a whole statement once', () => {
+    const on = (d: string) => Date.parse(d), short = (r: ReturnType<typeof readDeals>) => r.deals.map(d => [d.ticker, d.qty, d.price, d.t])
+    // Sums, the parts of an order, the holdings at the end, and other parts of the statement.
+    const ib = `Statement,Header,Field Name,Field Value
+Statement,Data,BrokerName,Some Broker
+Trades,Header,DataDiscriminator,Asset Category,Currency,Symbol,Date/Time,Quantity,T. Price
+Trades,Data,Order,Stocks,USD,KO,"2024-01-03, 11:00:00","1,200",59.98
+Trades,Data,Trade,Stocks,USD,KO,"2024-01-03, 11:00:00","1,200",59.98
+Trades,Data,ClosedLot,Stocks,USD,KO,"2024-01-03",5,59
+Trades,SubTotal,,Stocks,USD,KO,,"1,200",
+Trades,Total,,Stocks,USD,,,,
+Dividends,Header,Currency,Date,Description,Amount
+Dividends,Data,USD,2024-02-01,KO cash dividend,5
+Open Positions,Header,DataDiscriminator,Asset Category,Currency,Symbol,Quantity,Cost Price
+Open Positions,Data,Summary,Stocks,USD,KO,"1,200",59.98`, a = readDeals(ib)
+    expect(short(a)).toEqual([['KO', 1200, 59.98, on('2024-01-03')]]); expect(a).toMatchObject({ bad: [], held: 1, lacks: [] }); expect(a.heading).toMatch(/^Trades/)
+    const v = readDeals('Account Number,Investment Name,Symbol,Shares,Share Price,Total Value\n1,COCA COLA,KO,10,70,700\n\nAccount Number,Trade Date,Transaction Type,Symbol,Shares,Share Price\n1,2024-01-03,Buy,KO,10,59.98')
+    expect(short(v)).toEqual([['KO', 10, 59.98, on('2024-01-03')]]); expect(v.held).toBe(1)
+    // Only holdings: then they count, with what they cost and not with the price of today.
+    const h = readDeals('"Symbol","Qty (Quantity)","Price","Day Chng $ (Day Change $)","Cost Basis"\n"AAPL","10","337.33","-$26.00","$1,685.00"\n"Cash & Cash Investments","--","--","$0.00","--"\n"Account Total","--","--","-$26.00","$1,685.00"')
+    expect(short(h)).toEqual([['AAPL', 10, 168.5, null]]); expect(h).toMatchObject({ bad: [], lacks: ['day'] })
+  })
+  it('never takes what it does not know for a purchase', () => {
+    const rh = readDeals('"Activity Date","Instrument","Description","Trans Code","Quantity","Price"\n"6/14/2024","AAPL","Apple\nCUSIP: 037833100","Sell","5","$212.49"\n"6/7/2024","AAPL","AAPL 6/21/2024 Call $200.00","BTO","1","$3.15"\n"5/24/2024","TSLA","Option Expiration","OEXP","1S",""')
+    expect(rh.deals.map(d => [d.ticker, d.qty])).toEqual([['AAPL', -5]]); expect(rh.bad).toHaveLength(2)
+    const de = readDeals('Date;Type;Symbol;Shares;Price\n22.04.2024;Kauf;AAPL;10;169,00\n14.06.2024;Verkauf;AAPL;5;212,40'); expect(de.deals).toEqual([]); expect(de.bad).toHaveLength(2)
+    expect(readDeals('Date,Type,Symbol,Shares,Price\n2024-04-22,Cash,AAPL,10,169').deals).toHaveLength(1)
+    const et = readDeals('TransactionDate,TransactionType,SecurityType,Symbol,Quantity,Amount,Price\n06/10/24,Stock Split,EQ,NVDA,90,0,0\n02/01/24,Transfer,EQ,MSFT,10,0,0\n01/03/24,Bought,EQ,KO,5,-300,60'); expect(et.deals.map(d => d.ticker)).toEqual(['KO']); expect(et).toMatchObject({ aside: 1 }); expect(et.bad).toHaveLength(1)
+    expect(readDeals('Symbol,Shares,Price\nKO,1,0').bad).toHaveLength(1); expect(readDeals('Date,Type,Symbol,Shares,Price\n2023-05-01,Buy,KO,1,0').deals).toHaveLength(1)
+    // What was done can stand in the description, and the name of a company can hold “buy”.
+    expect(readDeals('DATE,DESCRIPTION,QUANTITY,SYMBOL,PRICE\n06/14/2022,Sold 5 AAPL @ 132.76,5,AAPL,132.76\n06/15/2022,ORDINARY DIVIDEND (AAPL),,AAPL,').deals.map(d => d.qty)).toEqual([-5])
+    const bb = readDeals('Run Date,Action,Symbol,Quantity,Price\n04/01/2024,TRANSFERRED FROM BEST BUY CO INC (BBY),BBY,20,\n04/02/2024,YOU SOLD BEST BUY CO INC (BBY),BBY,-5,80'); expect(bb.deals.map(d => d.qty)).toEqual([-5]); expect(bb.bad).toHaveLength(1)
+    expect(readDeals('Date,Action,Symbol,Quantity,Average Price\n2024-04-22,BUY_TO_OPEN,AAPL,10,-169').deals[0]).toMatchObject({ qty: 10, price: 169 })
+  })
+  it('finds the day and the price under other names, and says what is not there', () => {
+    const one = (s: string) => { const r = readDeals(s), d = r.deals[0]; return [d?.qty, d?.price, d?.t === null ? null : new Date(d.t).toISOString().slice(0, 10)] }
+    expect(one('Symbol,Side,Filled,Price,Avg Price,Placed Time,Filled Time\nKO,Buy,1200,@60,59.98,12/20/2023 10:00:00 EST,01/03/2024 11:00:00 EST')).toEqual([1200, 59.98, '2024-01-03'])
+    expect(one('Ticker\tPrice\tShares\tBuy price\tBuy date\nAAPL\t337.33\t10\t168.50\t5/1/2023')).toEqual([10, 168.5, '2023-05-01']); expect(one('Stock\tQty\tBought at\tBought on\nAAPL\t10\t168.50\t5/1/2023')).toEqual([10, 168.5, '2023-05-01'])
+    expect(one('AAPL, 10, 168.50, 20230501')).toEqual([10, 168.5, '2023-05-01']); expect(one('"Symbol","DateTime","Quantity","TradePrice","Buy/Sell"\n"AAPL","20240614;100005","5","212.4","SELL"')).toEqual([-5, 212.4, '2024-06-14']); expect(one('Date,Ticker,Type,Quantity,Price per share\n2024-04-22T13:31:00.123456Z,AAPL,BUY - MARKET,10,USD 169')).toEqual([10, 169, '2024-04-22'])
+    expect(readDeals('Ticker,Shares,Cost,Date\nAAPL,10,1685,5/1/2023')).toMatchObject({ lacks: ['price'], cost: 'Cost', deals: [{ price: null }] }); expect(readDeals('Ticker,Shares,Price\nAAPL,10,168.5')).toMatchObject({ lacks: ['day'], deals: [{ price: 168.5 }] })
+    expect(one('Date,Type,Symbol,Shares,Price\n22.04.2024,Buy,VTI,"12,345","255,12"')).toEqual([12.345, 255.12, '2024-04-22']); expect(one('Date;Type;Symbol;Shares;Price\n22.04.2024;Buy;VTI;12,345;255,125')).toEqual([12.345, 255.125, '2024-04-22'])
+  })
+  it('reads the rows that are left as it read the whole file', () => {
+    const r = readDeals('Symbol,Quantity,Price,Date\nAAPL,10,172.07,15/05/2023\nBRKB,3,312.40,03/04/2023'); expect(r.deals.map(d => d.t)).toEqual([Date.UTC(2023, 4, 15), Date.UTC(2023, 3, 3)])
+    const left = 'Symbol,Quantity,Price,Date\nBRK-B,3,312.40,03/04/2023'; expect(readDeals(left).deals[0].t).toBe(Date.UTC(2023, 2, 4)); expect(readDeals(left, r.way).deals[0].t).toBe(Date.UTC(2023, 3, 3))
+    const f = readDeals('Date,Type,Symbol,Quantity,Price\n01/03/2024,Buy,NVDA,10,481.7\n06/10/2024,Distribution,NVDA,90,'); expect(f.bad).toHaveLength(1); expect(readDeals(`${f.heading}\n${f.bad[0]}`, f.way)).toMatchObject({ deals: [], bad: f.bad })
+    const long = `2024-05-02,Funds received,${'x'.repeat(200)},1,1`; expect(readDeals(`Date,Action,Symbol,Quantity,Price\n${long}`).bad).toEqual([long])
+  })
 })

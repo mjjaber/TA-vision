@@ -1,5 +1,6 @@
 import { bucketStart, iv, type Interval } from '../engine/intervals'
 import { converted } from '../engine/dividends'
+import { mendBars, mendEvents } from '../engine/mend'
 import type { Bar, Events } from '../engine/types'
 import { collected } from './files'
 import { learn } from './names'
@@ -110,7 +111,7 @@ const live: Omit<Provider, 'id' | 'name'> = {
       catch (e) { if (/doesn.t exist for startDate/i.test((e as Error).message)) return []; throw e }
     }
     const got = await part(want)
-    return got.length || want <= floor ? got : part(floor)
+    return mendBars(sym, got.length || want <= floor ? got : await part(floor))
   },
   stream(sym, i, from, cb, st, keep) {
     // The history has just arrived, so the first question can wait.
@@ -149,7 +150,7 @@ const now = () => (hourly() ? collected : live)
 export const yahooProvider: Provider = {
   id: 'STOCK', name: 'Yahoo Finance', session: true,
   get note() { return now().note }, get intervals() { return now().intervals }, get every() { return now().every },
-  history: (...a) => now().history(...a), stream: (...a) => now().stream(...a), quotes: (...a) => now().quotes(...a), search: (...a) => now().search(...a), events: s => now().events!(s), written: async s => (await now().written?.(s)) ?? 0, asOf: s => now().asOf!(s), whole: (s, t) => now().whole?.(s, t) ?? true, over: (...a) => now().over?.(...a) ?? false,
+  history: (...a) => now().history(...a), stream: (...a) => now().stream(...a), quotes: (...a) => now().quotes(...a), search: (...a) => now().search(...a), events: async s => mendEvents(s, await now().events!(s)), written: async s => (await now().written?.(s)) ?? 0, asOf: s => now().asOf!(s), whole: (s, t) => now().whole?.(s, t) ?? true, over: (...a) => now().over?.(...a) ?? false,
 }
 
 /* ------------------------------------------------------------ market lists */

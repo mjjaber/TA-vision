@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { available, label, lastQuote, searchSymbols } from '../data/feed'
-import { fits, nameOf } from '../data/names'
+import { exact, fits, nameOf } from '../data/names'
 import { hourly, markets, SECTORS } from '../data/stocks'
 import { ask, tell, tellAlso, tellStudy, type Ask, type Study } from '../engine/ask'
 import { bounds, sizeFor, tellPeriod, tellRank, type Period } from '../engine/lexicon'
@@ -49,13 +49,13 @@ function showing(p: Period | undefined, change: () => void) {
 const size = (k: string) => `On ${{ '1D': 'daily', '1W': 'weekly', '1M': 'monthly', '1h': 'hourly' }[k] ?? iv(k).label.replace(/^(\d+) (\w+?)s?$/, '$1-$2')} bars`
 
 /** The symbol a name stands for, and whether that is only a guess. */
-async function find(said: string, src: string): Promise<{ said: string; id?: string; guess?: string; why?: string }[]> {
+async function find(said: string, src: string): Promise<{ said: string; id?: string; guess?: string; /** it is the whole name or the ticker */ sure?: boolean; why?: string }[]> {
   let why = ''
   const look = async (q: string) => { const r = await searchSymbols(q, src); if (!r.results.length && r.failed[0]) why = r.failed[0].error.message; return r.results }
   let all = await look(said)
   if (!all.length && /['’]s$/.test(said)) all = await look(said.slice(0, -2))
   const r = all[0]
-  if (r) return [{ said, id: r.id, ...(fits(said, r, all) ? {} : { guess: r.name || label(r.id) }) }]
+  if (r) return [{ said, id: r.id, sure: exact(said, r), ...(fits(said, r, all) ? {} : { guess: r.name || label(r.id) }) }]
   // "AAPL MSFT NVDA"
   return /^[A-Z.]+(?: [A-Z.]+)+$/.test(said) && !why ? (await Promise.all(said.split(' ').map(w => find(w, src)))).flat() : [{ said, why }]
 }
@@ -99,6 +99,7 @@ async function prepare(a: Ask, src: string): Promise<Ready> {
       // A chart of the wrong company is seen at once. A wrong purchase is not, so a ticker that is not here stays one.
       const odd = found.find(f => f.guess && /^[A-Z][A-Z.]{0,5}$/.test(f.said))
       if (odd) return { title: `${odd.said} is not on this site`, lines: [`Only stocks with prices here can be in the portfolio. If you meant ${odd.guess!.replace(/\.$/, '')}, say so by its ticker, ${label(sym)}.`], note: '' }
+      if (a.kind && found[0]?.id && !found[0].sure) return { title: `“${found[0].said}” can be many companies`, lines: [`If you meant ${(nameOf(sym) || label(sym)).replace(/\.$/, '')}, say so by its ticker, ${label(sym)}.`], note: '' }
       if (!a.names.length || sym.split(':')[0] !== SRC) notes.push('A portfolio needs a stock with daily prices.')
       return done(`Add to your portfolio: ${a.qty < 0 ? 'sold' : 'bought'} ${Math.abs(a.qty).toLocaleString('en-US')} ${who(sym)}`, [`${a.price === undefined ? 'At the closing price' : `At ${+a.price.toPrecision(8)} a share`}, ${a.t === undefined ? 'today. Say “on May 3, 2023” for another day' : `on ${new Date(a.t).toLocaleDateString(undefined, { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' })}`}`], sym.split(':')[0] !== SRC ? undefined : () => { S.set({ view: 'portfolio' }); void enter(sym, a.qty, a.price, a.t).then(e => { if (e) S.toast(e, 'error') }) })
     }

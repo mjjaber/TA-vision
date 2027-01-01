@@ -18,7 +18,7 @@ export type Part = 'dividends' | 'months' | 'falls' | 'like'
 export type Ask = { /** words that were not understood */ unread: string[]; interval?: string; /** days, weeks or intervals were named that do not fit one bar size */ mixed?: true; /** a word such as "not" or "or" was left out, so the rest may mean the opposite */ turned?: true; /** no bar can ever pass all of it */ never?: true; /** the time it is about */ period?: Period; /** to be read before it is run */ notes?: string[]; /** how a word was counted */ info?: string[] } & (
   | { k: 'screen'; /** sector or ready-made list */ src?: string; conds: Cond[]; also: Also[]; rank?: Rank }
   | { k: 'go'; names: string[]; view: 'market' | 'heatmap' | 'report' | 'portfolio'; /** the part of the report that was asked for */ part?: Part }
-  | { k: 'own'; names: string[]; /** shares, negative for a sale */ qty: number; /** for one share, if it was said */ price?: number; /** the day, if it was said */ t?: number }
+  | { k: 'own'; names: string[]; /** shares, negative for a sale */ qty: number; /** for one share, if it was said */ price?: number; /** the day, if it was said */ t?: number; /** “3 steel stocks” and “3 brokers” can be about a kind of company, so the name has to be exact */ kind?: true }
   | { k: 'alert'; names: string[]; conds: Cond[]; /** judged on closed bars only */ close: boolean; /** two symbols have a condition each, which one alert cannot hold */ apart?: true; /** again and again */ every?: true }
   | { k: 'chart'; names: string[]; inds: Study[]; adj?: true; look?: Look }
   | { k: 'compare'; names: string[]; /** with dividends put into the prices */ adj?: true }
@@ -194,7 +194,7 @@ class Reader {
     const at = () => this.want === 'alert' && /^at \$? ?\d[\d.,]*(?! ?(?:%|percent|[ap]m\b)|[\d:])/.test(this.s) && !!this.eat(/at/)
     if (at()) return 'x'
     const q = this.eat(/(?:is|are|was|has|have|stays?|trades?|trading|sits?|currently|now|be|to be|it|its|price|a|an|the|of|at(?! (?:least|most|or)))(?: (?:now|currently|trading))?(?: (well|just|way|far))?/)
-    this.far = this.eat(/(well|just|way|far)(?= (?:above|below|over|under)\b)/)?.[1] ?? q?.[1] ?? ''
+    this.far = this.eat(/(?:(?:falls?|drops?|dips?|sinks?|slides?|slips?|rises?|climbs?|jumps?|goes|moves?|gets?)(?: back)? )?(well|just|way|far)(?= (?:above|below|over|under)\b)/)?.[1] ?? q?.[1] ?? ''
     if (at()) return 'x'
     if (this.eat(/between/)) return 'btw'
     const verb = 'cross(?:es|ed|ing)?|breaks?|broke|breaking|goes|go|going|moves?|moving|gets?|comes?|turns?', up = 'rises?|rising|risen|rose|climbs?|jumps?|recovers?', dn = 'falls?|falling|fell|drops?|dropped|dips?|sinks?|slips?|slides?|slid'
@@ -267,7 +267,7 @@ class Reader {
         for (const a of all) { if (far === 'just') this.put(l, op, a); this.put(distance(a), up === (far === 'just') ? '<' : '>', num(up ? by(a) : -by(a))) }
         return true
       }
-      if (far && far !== 'just') this.unread.push(far)
+      if (far) this.unread.push(far)
       const b = line2.k === 'ind' && !line2.plot ? { ...line2, plot: op === '<' || op === 'xdn' ? 'dn' : 'up' } : line2
       this.chain = { at: this.s.length, o: b, ...(ma(line2) && (op === '>' || op === '<') ? { op } : {}) }
       const ok = this.put(l, op, b)
@@ -275,7 +275,7 @@ class Reader {
       return ok
     }
     const n = /^\d+ ?(?:days?|weeks?|months?|years?|bars?)\b/.test(this.s) ? null : this.number()
-    if (n && far && far !== 'just') this.unread.push(far)
+    if (n && far) this.unread.push(far)
     if (!n) {
       const w = this.was
       if (w?.k === 'cmp' && op !== 'btw' && !['rise', 'fall'].includes(w.op) && (!left || (left.k === 'price' && w.a.k === 'price') || (left.k === 'ind' && w.a.k === 'ind' && left.id === w.a.id)) && this.sign(/^(?:(?:it|that|this|them|there|the (?:line|average|level))\b ?)?(?:again ?)?(?=$|[,;.]|and\b)/)) return w.a.k === 'ind' && w.a.id === 'madist' ? this.put(price(), op, ind(String(w.a.p.type ?? 'sma').toLowerCase(), 'v', { len: w.a.p.len })) : this.put(w.a, op, w.b)
@@ -497,7 +497,7 @@ class Reader {
       if ((m = this.eat(new RegExp(`(?:within|(?:no|not) more than|less than|at most|under) (\\d+(?:\\.\\d+)?) ?(?:%|percent) (?:of|from|below|off|under) ${high}`)))) return !!this.also.push({ k: 'hi', op: '>', v: -m[1] })
       if ((m = this.eat(new RegExp(`(?:more than |at least |over )?(\\d+(?:\\.\\d+)?) ?(?:%|percent) (?:below|under|off|from) ${high}`)))) return !!this.also.push({ k: 'hi', op: '<', v: -m[1] })
       if (this.eat(/(?:at )(?:a |an |their |its )?(?:52 week|1 year|one year|yearly) highs?/)) return !!this.also.push({ k: 'hi', op: '>', v: -1 })
-      if (this.eat(new RegExp(`(?:near|close to) ${high}`))) return !!this.also.push({ k: 'hi', op: '>', v: -2 })
+      if (this.eat(new RegExp(`(?:near|close to|(?:(?:is|are|trading) )?just (?:below|under|off|from)) ${high}`))) return !!this.also.push({ k: 'hi', op: '>', v: -2 })
       if ((m = this.eat(new RegExp(`(?:(?:is|are|trading) )?(far|well|way) (?:below|under|off|from) ${high}`)))) { this.info.push(`“${m[1][0].toUpperCase()}${m[1].slice(1)} below the high” is counted as more than 20%`); return !!this.also.push({ k: 'hi', op: '<', v: -20 }) }
       if (this.eat(/(?:the )?strong(?:est)?(?=(?: [a-z]+){0,3} (?:stocks|companies|shares))/)) return !!this.also.push({ k: 'strength', op: '>', v: 89 })
       if (this.eat(/(?:the )?weak(?:est)?(?=(?: [a-z]+){0,3} (?:stocks|companies|shares))/)) return !!this.also.push({ k: 'strength', op: '<', v: 11 })
@@ -883,8 +883,8 @@ const SAYS = new RegExp(`\\b(?:${WORDS}|sector)\\b`, 'i')
 /** "How is the market doing", "strongest sectors": there are pages for these. */
 const PORTFOLIO = /^(?:(?:show|open|see|view|go to|check|analy[sz]e|how(?:'s| is| are| did| much is| risky is)?|what(?:'s| is| are)?)(?: me)? )?(?:the (?:value|performance|risk|returns?|dividends) of )?my (?:portfolio|holdings?|investments?|own stocks|stocks (?=doing|worth))(?: ?(?:doing|do|worth|page|performance|returns?|risk|value|up|down|today|now|right now|overall|so far|this year))*[?.! ]*$|^what do i own[?.! ]*$|^(?:open |show )?portfolio[?.! ]*$/i
 /** Words that are said of many stocks and name none. */
-const COMMON = /^(?:stocks?|shares?|companies|funds?|etfs?|dividends?|growth|value|tech|blue|chips?|small|mid|large|mega|caps?|index|different|other|good|bad|new|old|us|american|foreign|in|of|the|my)$/i
-const OWN = /^(?:please )?(?:(?:i|we)(?:'ve| have)?(?: just| also)? (bought|sold|purchased|own|hold|have|got)|(?:just )?(bought|sold|purchased)|(add)(?=.* to (?:my |the )?(?:portfolio|holdings)[.! ]*$))(?: another)? (\d[\d,]*(?:\.\d+)?) (?:more )?(?:(?:shares?|stocks?|units?) )?(?:of |in )?(.+)$/i
+const COMMON = /^(?:s&p|stocks?|shares?|companies|funds?|etfs?|dividends?|growth|value|tech|blue|chips?|small|mid|large|mega|caps?|index|different|other|good|bad|new|old|us|american|foreign|in|of|the|my)$/i
+const OWN = /^(?:please )?(?:(?:i|we)(?:'ve| have)?(?: just| also)? (bought|sold|purchased|own|hold|have|got)|(?:just )?(bought|sold|purchased)|(add)(?=.* to (?:my |the )?(?:portfolio|holdings)[.! ]*$))(?: another)? (\d[\d,]*(?:\.\d+)?) (?:more )?(?:(?:shares?|stocks?|units?) (?:in )?)?(?:of )?(?!in\b)(.+)$/i
 /** “I bought 10 Apple at 150 on May 3, 2023”. Only the past: “buy” is about a rule or an order. */
 function own(text: string, now = Date.now()): Ask | null {
   const m = OWN.exec(text)
@@ -898,7 +898,7 @@ function own(text: string, now = Date.now()): Ask | null {
   else { const x = / (?:on |back on |from )?(?:the )?(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/.]\d{1,2}[/.]\d{2,4}|[a-z]{3,9} \d{1,2}(?:st|nd|rd|th)?,? \d{4}|\d{1,2}(?:st|nd|rd|th)?(?: of)? [a-z]{3,9},? \d{4})(?= )/i.exec(s), d = x && dayOf(x[1].replace(/ of /i, ' ').replace(/,/g, '')); if (x && d) { t = d; s = `${s.slice(0, x.index)} ${s.slice(x.index + x[0].length)}` } }
   const p = cut(/ (?:bought |sold )?(?:at|for|@|priced at) ?(?:about |around |an average of |an average price of )?[$€£]?(\d[\d,]*(?:\.\d+)?)[$€£]?( ?(?:in total|total|altogether|in all))?(?: ?(?:dollars?|usd|bucks|each|apiece|a share|per share|a piece|on average))*(?= )/i)
   if (p) price = +p[1].replace(/,/g, '') / (p[2] ? qty : 1)
-  const name = s.replace(/ +/g, ' ').trim().replace(/ (?:shares?|stocks?)$/i, '')
+  const whole = s.replace(/ +/g, ' ').trim(), name = whole.replace(/ (?:shares?|stocks?)$/i, '')
   // Anything else in there was not understood, so a name has to look like one.
   if (!(qty > 0) || !name || !/[a-z]/i.test(name) || name.split(' ').length > 5 || /\b(?:when|if|at(?!&)|(?<!\$)on|for|above|below|percent|and(?! co(?:mpany|\.)?(?: |$))|or|after|before|days?|weeks?|months?|years?|last|reasons?|questions?|problems?)\b|[%\d]{3}/i.test(name)) return null
   // “5 energy stocks”, “100 shares”: nobody is named.
@@ -906,7 +906,7 @@ function own(text: string, now = Date.now()): Ask | null {
   const all = new Reader(`${name} stocks`, 'screen')
   if (all.src && !all.said.length) return null
   const sold = /sold/i.test(m[1] ?? m[2] ?? '')
-  return { k: 'own', names: [name.replace(/^\$(?=[A-Z])/, '')], qty: sold ? -qty : qty, ...(price !== undefined ? { price } : {}), ...(t !== undefined ? { t } : {}), unread: [] }
+  return { k: 'own', names: [name.replace(/^\$(?=[A-Z])/, '')], qty: sold ? -qty : qty, ...(price !== undefined ? { price } : {}), ...(t !== undefined ? { t } : {}), ...(name === name.toLowerCase() && (/ stocks$/i.test(whole) || /^[a-z]+s$/.test(name)) ? { kind: true } : {}), unread: [] }
 }
 const MARKET = /^(?:(?:show|open|see|view|give|go to|what(?:'s| is| are)?|how(?:'s| is| are| did| was)?|which(?: are)?)(?: me)?(?: the)? )?(?:(?:stock )?markets? (?:overview|summary|today|doing(?: today)?|breadth|brief(?:ing)?|page|report|health|do today|going|mood)|stock market|(?:strongest|weakest|best|worst|top|leading|lagging|hottest)(?: performing)? sectors?(?: (?:today|this (?:week|month|year)|right now|now|are (?:leading|strongest|weakest)))?|sectors? (?:performance|strength|rotation|rankings?|are (?:strongest|weakest|leading|lagging)|is (?:strongest|weakest|leading|lagging)))[?.! ]*$/i
 const HEAT = /^(?:(?:show|open|see|view|go to)(?: me)?(?: the| a)? )?(?:(?:stock )?(?:market )?heat ?map|(?:market|sector) map)(?: of (?:the )?(?:market|stocks|sectors|s&p ?500))?[?.! ]*$/i
@@ -953,7 +953,7 @@ export interface Look { type?: ChartType; name?: string; log?: true }
 const DRAWN = '(?: (?:charts?|graphs?|bars|candles(?:ticks)?|bricks|boxes|style|view))*', LOOKS: [RegExp, Look][] = ([
   [`heiki?n[- ]?ashi${DRAWN}`, { type: 'heikin', name: 'Heikin Ashi' }], [`renko${DRAWN}`, { type: 'renko', name: 'Renko' }], [`kagi${DRAWN}`, { type: 'kagi', name: 'Kagi' }], [`(?:point (?:and|&) figure|p&f|pnf)${DRAWN}`, { type: 'pnf', name: 'Point and figure' }],
   [`(?:(?:three|3)[- ])?line[- ]?break${DRAWN}`, { type: 'linebreak', name: 'Line break' }], ['range (?:bars|charts?)', { type: 'range', name: 'Range bars' }], [`(?:volume )?footprint${DRAWN}`, { type: 'footprint', name: 'Volume footprint' }], [`hollow candle(?:stick)?s?${DRAWN}`, { type: 'hollow', name: 'Hollow candles' }], [`volume candle(?:stick)?s?${DRAWN}`, { type: 'volcandles', name: 'Volume candles' }],
-  ['(?:step(?:ped)?[- ]?line|step) (?:chart|graph)s?', { type: 'step', name: 'Step line' }], ['line (?:chart|graph)s?', { type: 'line', name: 'Line' }], ['(?:area|mountain) (?:chart|graph)s?', { type: 'area', name: 'Area' }], ['(?:ohlc |hlc )?bar (?:chart|graph)s?', { type: 'bars', name: 'Bars' }], ['baseline (?:chart|graph)s?', { type: 'baseline', name: 'Baseline' }], ['column (?:chart|graph)s?', { type: 'columns', name: 'Columns' }], ['candle(?:stick)?s? (?:chart|graph|view)s?', { type: 'candles', name: 'Candles' }],
+  ['(?:step(?:ped)?[- ]?line|step) (?:chart|graph)s?', { type: 'step', name: 'Step line' }], ['(?<!freight )line (?:chart|graph)s?', { type: 'line', name: 'Line' }], ['(?:area|(?<!iron )mountain) (?:chart|graph)s?', { type: 'area', name: 'Area' }], ['(?:ohlc |hlc )?bar (?:chart|graph)s?', { type: 'bars', name: 'Bars' }], ['baseline (?:chart|graph)s?', { type: 'baseline', name: 'Baseline' }], ['column (?:chart|graph)s?', { type: 'columns', name: 'Columns' }], ['candle(?:stick)?s? (?:chart|graph|view)s?', { type: 'candles', name: 'Candles' }],
   ['(?:log(?:arithmic)?|semi[- ]?log)(?: (?:scale|axis|charts?|graphs?|view))+', { log: true }],
 ] as [string, Look][]).map(([s, l]) => [new RegExp(`(?:,? (?:as|in|on|with|using|to|into|and))?(?: (?:an?|the))? (?:${s})(?=[ ,.?!])`, 'i'), l])
 function drawn(t: string): Ask | null {

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { allDays, eventsOf, label, searchSymbols, type FeedError } from '../data/feed'
 import { nameOf } from '../data/names'
 import type { SymbolInfo } from '../data/provider'
-import { amount, apart, holding, mix, past, readDeals, splitsSince, type Asset, type Deal, type Holding } from '../engine/portfolio'
+import { amount, apart, holding, mix, past, readDeals, splitsSince, type Asset, type Deal, type Holding, type Read, type Way } from '../engine/portfolio'
 import { download } from '../state/share'
 import { DEMO, NOSAVE, uid, useStore } from '../state/store'
 import { useAge, useQuotes } from './hooks'
@@ -97,8 +97,11 @@ function Entry({ draft, done }: { draft: Draft; done: () => void }) {
 const known = (ticker: string) => ticker.replace(/[./ ](?=[A-Z]$)/, '-')
 /** The simulated market makes up prices for every name, so there the list of companies decides. */
 const real = async (ticker: string) => !DEMO || (await searchSymbols(ticker, SRC)).results.some(r => r.id === `${SRC}:${ticker}`)
+/** What the heading of a list does not have, and what counts in its place. */
+const lacking = (r: Read) => `${r.lacks.includes('day') ? ' There is no column for the day of a purchase, so they count from today.' : ''}${r.lacks.includes('price') ? ` There is no column for the price of a share, so the close of the day counts.${r.cost ? ` “${r.cost}” is not used, because it can be the price of one share or of all.` : ''}` : ''}`
+
 function Paste({ done }: { done: () => void }) {
-  const [text, setText] = useState(''), [busy, setBusy] = useState(false), [lost, setLost] = useState<string[]>([]), r = useMemo(() => readDeals(text), [text]), S = useStore.getState(), file = useRef<HTMLInputElement>(null)
+  const [text, setText] = useState(''), [busy, setBusy] = useState(false), [lost, setLost] = useState<string[]>([]), [way, setWay] = useState<Way>(), r = useMemo(() => readDeals(text, way), [text, way]), S = useStore.getState(), file = useRef<HTMLInputElement>(null)
   const add = async () => {
     setBusy(true)
     const out: Deal[] = [], no: string[] = [], left: string[] = [], ok = new Map<string, Asset | null>()
@@ -110,13 +113,13 @@ function Paste({ done }: { done: () => void }) {
     }
     setBusy(false)
     if (out.length) { S.set({ deals: [...useStore.getState().deals, ...out] }); S.toast(`${out.length} ${out.length === 1 ? 'entry' : 'entries'} added.`) }
-    // Only what is missing stays in the box, so that nothing is added twice.
-    if (no.length || r.bad.length) { setText([...(r.heading ? [r.heading] : []), ...left, ...r.bad].join('\n')); setLost([...new Set(no)]) } else done()
+    // Only what is missing stays in the box, so that nothing is added twice. It is still read the way the whole file was.
+    if (no.length || r.bad.length) { setWay(r.way); setText([...(r.heading ? [r.heading] : []), ...left, ...r.bad].join('\n')); setLost([...new Set(no)]) } else done()
   }
-  return <section className="card entry"><Field label="One purchase or sale on each line: ticker, shares, price, day"><textarea className="in" rows={6} value={text} autoFocus spellCheck={false} placeholder={DEMO ? 'QUARTZ, 10, 210.50, 2023-05-01\nsold 4 QUARTZ at 320 on 2025-02-10' : 'AAPL, 10, 168.50, 2023-05-01\nsold 4 AAPL at 228 on 2025-02-10'} onChange={e => { setText(e.target.value); setLost([]) }} /></Field>
-    <p className="note" role="status">{text.trim() ? `${r.deals.length} read.${r.aside ? ` ${r.aside === 1 ? 'One row' : `${r.aside} rows`} about dividends, splits or cash ${r.aside === 1 ? 'is' : 'are'} left out, because the page knows dividends and splits itself.` : ''}` : 'A file from your broker works too if it has the columns Symbol, Quantity, Price and Date. Without a price, the close of that day counts. Without a day, it counts from today.'}{r.bad.length ? ` Not understood: ${r.bad.slice(0, 3).map(b => `“${b}”`).join(', ')}${r.bad.length > 3 ? ` and ${r.bad.length - 3} more` : ''}.` : ''}</p>
+  return <section className="card entry"><Field label="One purchase or sale on each line: ticker, shares, price, day"><textarea className="in" rows={6} value={text} autoFocus spellCheck={false} placeholder={DEMO ? 'QUARTZ, 10, 210.50, 2023-05-01\nsold 4 QUARTZ at 320 on 2025-02-10' : 'AAPL, 10, 168.50, 2023-05-01\nsold 4 AAPL at 228 on 2025-02-10'} onPaste={e => { const b = e.currentTarget; if (b.selectionStart === 0 && b.selectionEnd === b.value.length) setWay(undefined) }} onChange={e => { setText(e.target.value); setLost([]); if (!e.target.value.trim()) setWay(undefined) }} /></Field>
+    <p className="note" role="status">{text.trim() ? `${r.deals.length} read.${r.aside ? ` ${r.aside === 1 ? 'One row that is' : `${r.aside} rows that are`} no purchase and no sale ${r.aside === 1 ? 'is' : 'are'} left out. The page knows dividends and splits itself.` : ''}${r.held ? ` ${r.held === 1 ? 'One row' : `${r.held} rows`} of holdings ${r.held === 1 ? 'is' : 'are'} left out, because the file has the purchases too. If it does not go back to the first one, add the older ones yourself.` : ''}${r.deals.length ? lacking(r) : ''}` : 'A file from your broker works too if it has the columns Symbol, Quantity, Price and Date. Without a price, the close of that day counts. Without a day, it counts from today.'}{r.bad.length ? ` Not understood: ${r.bad.slice(0, 3).map(b => `“${b.length > 90 ? `${b.slice(0, 90)}…` : b}”`).join(', ')}${r.bad.length > 3 ? ` and ${r.bad.length - 3} more` : ''}.` : ''}</p>
     {lost.length > 0 && <p className="note warn" role="alert">Left out: {lost.slice(0, 8).join('; ')}.</p>}
-    <div className="row wrap"><button type="button" className="btn primary" disabled={!r.deals.length || busy} onClick={() => void add()}>{busy ? 'Looking them up' : 'Add'}</button><button type="button" className="btn" onClick={() => file.current?.click()}>Open a file</button><button type="button" className="btn ghost" onClick={done}>Close</button><input ref={file} type="file" accept=".csv,.txt,.tsv,text/plain,text/csv" hidden onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f && f.size < 2e6) void f.text().then(setText) }} /></div>
+    <div className="row wrap"><button type="button" className="btn primary" disabled={!r.deals.length || busy} onClick={() => void add()}>{busy ? 'Looking them up' : 'Add'}</button><button type="button" className="btn" onClick={() => file.current?.click()}>Open a file</button><button type="button" className="btn ghost" onClick={done}>Close</button><input ref={file} type="file" accept=".csv,.txt,.tsv,text/plain,text/csv" hidden onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f && f.size < 2e6) void f.text().then(x => { setWay(undefined); setLost([]); setText(x) }) }} /></div>
   </section>
 }
 

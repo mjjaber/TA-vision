@@ -3,6 +3,7 @@
  * Finance (see tools/collect.ts). This side reads them. Both use the same format, defined here.
  */
 import { deflateSync, inflateSync, strFromU8, strToU8 } from 'fflate'
+import { mendBars } from '../engine/mend'
 import type { Market } from '../engine/study'
 import type { Bar, Events } from '../engine/types'
 import { plain, starts, core } from './names'
@@ -111,9 +112,9 @@ export const collected: Omit<Provider, 'id' | 'name'> & { list(id: string, n: nu
   note: 'The largest companies in the US, and the main funds and indices. Prices are collected about once an hour while the US market is open',
   intervals: ['5m', '1h', '1D'], session: true, every: REFRESH,
   async history(sym, i, { end = Infinity, limit }) {
-    const q = await row(sym), now = (await bars(q, i.key as Part)).filter(b => b.t < end)
-    if (i.key !== '1D' || now.length >= limit) return now.slice(-limit)
-    return [...(await bars(q, 'old')).filter(b => b.t < Math.min(end, now[0]?.t ?? end)), ...now].slice(-limit)
+    const q = await row(sym), now = await bars(q, i.key as Part), last = (b: Bar[]) => mendBars(sym, b).filter(x => x.t < end).slice(-limit)
+    if (i.key !== '1D' || now.filter(b => b.t < end).length >= limit) return last(now)
+    return last([...(await bars(q, 'old')).filter(b => b.t < (now[0]?.t ?? Infinity)), ...now])
   },
   stream(sym, i, from, cb, st, keep, redo) {
     st(true)

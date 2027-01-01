@@ -315,6 +315,13 @@ describe('requests in words', () => {
     expect(look('line chart of Apple since 2015 on a log scale')).toEqual(['Apple', 'line', true, undefined]); expect(look('nvda candles weekly log scale')).toEqual(['nvda', undefined, true, '1W']); expect(look('switch to heikin ashi')).toEqual(['', 'heikin', undefined, undefined]); expect(look('Apple and Microsoft as line charts')).toEqual(['Apple,Microsoft', 'line', undefined, undefined])
     expect(look('candlestick patterns on Apple')).toEqual(['Apple', undefined, undefined, undefined]); for (const q of ['Bar Harbor', 'buy when heikin ashi turns green', 'Target']) expect(look(q)).toBeNull(); expect(look('stocks with a bullish candlestick')).toBe('screen')
   })
+  it('reads names that hold a word for a chart, and purchases that are none', () => {
+    const names = (t: string) => { const a = ask(t); return a && 'names' in a ? [a.names.join(), a.k === 'chart' ? a.look?.type : undefined] : a?.k ?? null }
+    expect(names('Iron Mountain chart')).toEqual(['Iron Mountain', undefined]); expect(names('Old Dominion Freight Line chart')).toEqual(['Old Dominion Freight Line', undefined]); expect(names('mountain chart of Apple')).toEqual(['Apple', 'area']); expect(names('Iron Mountain mountain chart')).toEqual(['Iron Mountain', 'area'])
+    for (const t of ['I have 5000 in SPY', 'I have 1000 in Apple', 'I own 5 S&P stocks']) expect(ask(t)?.k).not.toBe('own')
+    const own = (t: string) => { const a = ask(t); return a?.k === 'own' ? [a.qty, a.names[0], !!a.kind] : null }
+    expect(own('I own 3 steel stocks')).toEqual([3, 'steel', true]); expect(own('I have 3 brokers')).toEqual([3, 'brokers', true]); expect(own('I own 3 Apple stocks')).toEqual([3, 'Apple', false]); expect(own('i own 3 tesla shares')).toEqual([3, 'tesla', false]); expect(own('I bought 10 shares in Apple')).toEqual([10, 'Apple', false])
+  })
   it('gives "far", "well" and "just" a number, and says which', () => {
     const c = (t: string) => { const a = ask(t) as Extract<Ask, { k: 'screen' }>; return [a.conds.map(tell), a.also, a.unread, a.info?.length ?? 0] }
     expect(c('stocks far below the 200-day average')).toEqual([['Close is more than 15% below SMA 200'], [], [], 1])
@@ -322,6 +329,10 @@ describe('requests in words', () => {
     expect(c('stocks well above their 50 and 200-day averages')[0]).toEqual(['Close is more than 8% above SMA 50', 'Close is more than 15% above SMA 200'])
     expect(c('stocks far below their 52-week high')).toEqual([[], [{ k: 'hi', op: '<', v: -20 }], [], 1]); expect(c('stocks above the 200-day average')[3]).toBe(0)
     // What has no number of its own is named as not understood.
+    expect(c('stocks just below their 52-week high')).toEqual([[], [{ k: 'hi', op: '>', v: -2 }], [], 0]); expect(c('stocks just above their 52-week low')[2]).toEqual(['just'])
+    const al = (t: string) => { const a = ask(t) as Extract<Ask, { k: 'alert' }>; return [a.conds.map(tell), a.unread] }
+    expect(al('alert me when Tesla trades just below 300')).toEqual([['Close is below 300'], ['just']]); for (const v of ['falls', 'drops', 'goes', 'slips back']) expect(al(`alert me when Apple ${v} well below the 50-day average`)).toEqual([['Close is more than 8% below SMA 50'], []])
+    expect(al('alert me when Apple falls below the 50-day average')).toEqual([['Close crosses below SMA 50'], []])
     expect(c('stocks far above vwap')[2]).toEqual(['far']); expect(c('stocks with RSI well below 30')[2]).toEqual(['well'])
   })
   it('knows companies with a word such as energy in their names', () => {
