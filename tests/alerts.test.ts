@@ -33,9 +33,11 @@ describe('alerts over a day', () => {
       const daily = ms >= 864e5
       for (let t = day; t < day + (CLOSE - OPEN); t += ms) {
         if (t > to) break
+        // Nobody asked for it, so its prices are not worked out either.
+        if (t + ms <= from) { if (daily) break; continue }
         const end = Math.min(t + ms, day + (CLOSE - OPEN), to + 1000), ps: number[] = []
         for (let q = t; q < end; q += grain) ps.push(price(q))
-        if (t + ms > from) out.push(bar(daily ? Math.floor(t / 864e5) * 864e5 : t, ps[0], Math.max(...ps), Math.min(...ps), ps.at(-1)!))
+        out.push(bar(daily ? Math.floor(t / 864e5) * 864e5 : t, ps[0], Math.max(...ps), Math.min(...ps), ps.at(-1)!))
         if (daily) break
       }
     }
@@ -50,7 +52,8 @@ describe('alerts over a day', () => {
   /** Everything of the old page is gone. Only storage stays. */
   async function shut() { mods.s.save(); vi.clearAllTimers() }
   const run = (to: number) => vi.advanceTimersByTimeAsync(Math.max(0, to - Date.now()))
-  const at = (h: number, m = 0, s = 0) => Date.UTC(2026, 11, 30, h, m, s)
+  // Called for every simulated price, so nothing slow here.
+  const midnight = Date.UTC(2026, 11, 30), at = (h: number, m = 0, s = 0) => midnight + h * H + m * MIN + s * 1000
   const add = (p: object) => mods.s.useStore.setState(s => ({ alerts: [...s.alerts, { id: 'a1', name: 'A', symbols: ['STOCK:AAPL'], interval: '1D', conds: [{ k: 'cmp', a: { k: 'price', f: 'close' }, op: 'x', b: { k: 'num', v: 102 } }], freq: 'once', active: true, created: Date.now(), expires: null, note: '', webhook: '', sound: false, checked: {}, fired: 0, lastFired: null, ...p } as any] }))
   const log = () => mods.s.useStore.getState().log.map(e => `${new Date(e.t).toISOString().slice(8, 16)}${e.missed ? ' missed' : ''}`)
   const above = { conds: [{ k: 'cmp', a: { k: 'price', f: 'close' }, op: '>', b: { k: 'num', v: 102 } }] }

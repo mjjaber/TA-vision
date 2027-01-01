@@ -14,5 +14,6 @@ export default defineConfig(({ mode }) => ({
   build: { outDir: mode === 'single' ? 'dist-single' : 'dist', target: 'es2022', chunkSizeWarningLimit: 1200, license: mode === 'single' ? false : { fileName: 'licenses.md' } },
   // In development the stock proxy runs beside Vite: node server/index.mjs --port 8787
   server: { proxy: { '/api': 'http://localhost:8787' } },
-  test: { environment: 'node', include: ['tests/**/*.test.ts'] },
+  // The hourly price job runs the tests as well, sometimes on a slow machine. Some of them play through whole trading days.
+  test: { environment: 'node', include: ['tests/**/*.test.ts'], testTimeout: 30_000 },
 }))
