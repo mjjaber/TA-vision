@@ -91,6 +91,12 @@ describe('alerts over a day', () => {
     price = () => 103; await open(); add({ ...above, freq: 'bar' }); await run(at(15, 5)); await shut(); await open(); await run(at(15, 20)); expect(log()).toHaveLength(1)
     await shut(); vi.setSystemTime(at(15) + 864e5); await open(); await run(at(15, 5) + 864e5); expect(log()).toHaveLength(2)
   })
+  it('fires once for each of several symbols', async () => {
+    price = t => (t > at(16) ? 103 : 100); await open(); add({ symbols: ['STOCK:AAPL', 'STOCK:MSFT'] }); await run(at(17)); expect(log()).toHaveLength(2)
+    expect(mods.s.useStore.getState().alerts[0]).toMatchObject({ active: false, fired: 2 }); expect([...mods.s.useStore.getState().alerts[0].off!].sort()).toEqual(['STOCK:AAPL', 'STOCK:MSFT'])
+    // One is through already: only the other is still watched, also after a reload.
+    await shut(); store.clear(); price = t => (t > at(18) ? 103 : 100); await open(); add({ symbols: ['STOCK:AAPL', 'STOCK:MSFT'], off: ['STOCK:AAPL'] }); await run(at(19)); expect(mods.s.useStore.getState().log.map(e => e.symbol)).toEqual(['STOCK:MSFT'])
+  })
   it('judges hourly bars when they really end', async () => {
     // Above the level only in the middle of a bar that runs from 14:30 to 15:30.
     price = t => (t > at(14, 50) && t < at(15, 20) ? 103 : 100); await open(); add({ ...above, freq: 'close', interval: '1h', created: at(14, 40) }); await run(at(15, 5)); await shut(); await open(); await run(at(15, 45)); expect(log()).toEqual([])

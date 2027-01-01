@@ -9,8 +9,8 @@ function read(text: string): string {
   const a: Ask | null = ask(text)
   if (!a) return 'search'
   const c = (x: Cond[]) => x.map(tell).join(' & ')
-  const body = a.k === 'screen' ? [a.src, c(a.conds), a.also.map(tellAlso).join(' & ')] : a.k === 'alert' ? [a.names.join('|'), c(a.conds), a.close && 'on close'] : a.k === 'chart' ? [a.names.join('|'), a.inds.map(tellStudy).join(' & ')] : a.k === 'compare' ? [a.names.join('|')] : [a.names.join('|'), a.short && 'short', c(a.buy), 'then', c(a.sell), a.stop && `stop ${a.stop}`, a.target && `target ${a.target}`, a.trail && `trail ${a.trail}`]
-  return [a.k, a.interval, ...body, a.unread.length && `?${a.unread.join('/')}`, a.turned && 'TURNED', a.mixed && 'MIXED', a.k === 'alert' && a.apart && 'APART'].filter(Boolean).join(' · ')
+  const body = a.k === 'screen' ? [a.src, c(a.conds), a.also.map(tellAlso).join(' & ')] : a.k === 'alert' ? [a.names.join('|'), c(a.conds), a.close && 'on close', a.every && 'every time'] : a.k === 'chart' ? [a.names.join('|'), a.inds.map(tellStudy).join(' & ')] : a.k === 'compare' ? [a.names.join('|')] : [a.names.join('|'), a.short && 'short', c(a.buy), 'then', c(a.sell), a.stop && `stop ${a.stop}`, a.target && `target ${a.target}`, a.trail && `trail ${a.trail}`]
+  return [a.k, a.interval, ...body, a.unread.length && `?${a.unread.join('/')}`, a.turned && 'TURNED', a.mixed && 'MIXED', a.k === 'alert' && a.apart && 'APART', a.never && 'NEVER', a.notes?.length && `NOTE ${a.notes.join(' ')}`, a.info?.length && `INFO ${a.info.join(' | ')}`].filter(Boolean).join(' · ')
 }
 const all = (t: [string, string][]) => { for (const [text, want] of t) expect([text, read(text)]).toEqual([text, want]) }
 
@@ -20,7 +20,7 @@ describe('requests in words', () => {
     ['tech stocks above the 200-day average with RSI below 40', 'screen · 1D · Technology · Close is above SMA 200 & RSI 14 is below 40'],
     ['which stocks are oversold', 'screen · RSI 14 is below 30'],
     ['energy stocks up more than 3% today', 'screen · Energy · Change today above 3%'],
-    ['stocks up 20% this year and within 5% of the high', 'screen · 1D · Change over 250 bars is above 20% · Within 5% of the 250-bar high'],
+    ['stocks up 20% this year and within 5% of the high', 'screen · 1D · Change over 250 bars is above 20% · Within 5% of the 250-bar high · INFO “This year” is counted as the last 250 trading days'],
     ['real estate stocks down 10% in a month', 'screen · 1D · Real estate · Change over 21 bars is below -10%'],
     ['healthcare companies with market cap over 100 billion in an uptrend', 'screen · Healthcare · Close is above SMA 50 & SMA 50 is above SMA 200 · Market value above 100 billion'],
     ['stocks with RSI between 30 and 50 and above the 50 day average', 'screen · 1D · RSI 14 is above 30 & RSI 14 is below 50 & Close is above SMA 50'],
@@ -78,7 +78,7 @@ describe('requests in words', () => {
   ]))
   it('knows the highs and lows of the days before', () => all([
     ['buy when price breaks above the 20 day high, sell when it breaks below the 10 day low', 'test · 1D · Close crosses above the highest price of the 20 bars before · then · Close crosses below the lowest price of the 10 bars before'],
-    ['stocks at a new 50-day high', 'screen · 1D · Close is above the highest price of the 50 bars before'], ['stocks above the highest high of the last 30 days', 'screen · 1D · Close is above the highest price of the 30 bars before'], ['stocks making new 52 week highs', 'screen · New 1-year high'],
+    ['stocks at a new 50-day high', 'screen · 1D · Close is above the highest price of the 50 bars before'], ['stocks above the highest high of the last 30 days', 'screen · 1D · Close is above the highest price of the 30 bars before'], ['stocks making new 52 week highs', 'screen · 1D · Close is above the highest price of the 250 bars before'],
     ["alert me when aapl falls below yesterday's low", 'alert · 1D · aapl · Close crosses below the lowest price of the bar before'], ['alert me when aapl breaks its 3 month high', 'alert · 1D · aapl · Close is above the highest price of the 63 bars before'],
     ['stocks above the donchian channel', 'screen · Close is above the highest price of the 20 bars before'], ['stocks near their 52-week low', 'screen · ?near their 52 week low'], ['stocks within 3% of the 20 day high', 'screen · ?within 3% of the 20 day high'],
   ]))
@@ -98,12 +98,73 @@ describe('requests in words', () => {
     for (const t of ['above the pivots', 'above the volume profile', 'above support and resistance', 'above the cloud', 'below the bollinger bands', 'above the keltner channel']) { const a = ask(`stocks ${t}`); if (a?.k === 'screen') for (const c of a.conds) if (c.k === 'cmp' && c.b.k === 'ind') { const { id, plot } = c.b; expect([t, indicatorById.get(id)!.plots.some(p => p.k === plot)]).toEqual([t, true]) } }
   })
   it('stops where leaving out a word would turn the meaning round', () => all([
-    ['stocks not in an uptrend', 'screen · Close is above SMA 50 & SMA 50 is above SMA 200 · ?not · TURNED'], ['stocks above 200 or below 50', 'screen · Close is above 200 & Close is below 50 · ?or · TURNED'], ["stocks that aren't oversold", "screen · RSI 14 is below 30 · ?aren't · TURNED"],
+    ['stocks not in an uptrend', 'screen · Close is above SMA 50 & SMA 50 is above SMA 200 · ?not · TURNED'], ['stocks above 200 or below 50', 'screen · Close is above 200 & Close is below 50 · ?or · TURNED · NEVER'], ["stocks that aren't oversold", "screen · RSI 14 is below 30 · ?aren't · TURNED"],
     ['stocks not above 200 day average', 'screen · 1D · Close is below SMA 200'], ['stocks no more than 5% below the high', 'screen · Within 5% of the 250-bar high'],
     ['stocks above their 200 day average with weekly rsi below 40', 'screen · 1W · Close is above SMA 200 & RSI 14 is below 40 · MIXED'], ['apple hits 300 and microsoft hits 500', 'alert · apple|microsoft · Close crosses 300 & Close crosses 500 · APART'],
   ]))
   it('names what it does not understand', () => all([
     ['find cheap stocks', 'screen · ?cheap'], ['best tech stocks', 'screen · Technology · ?best'], ['does the golden cross work', 'screen · Golden cross · ?work'], ['stocks with low rsi', 'screen · ?low/RSI'],
+  ]))
+  it('keeps each number with its own subject', () => all([
+    ['stocks under $20, rsi below 30', 'screen · Close is below 20 & RSI 14 is below 30'],
+    ['stocks above 100, adx above 25', 'screen · Close is above 100 & ADX 14 is above 25'],
+    ['alert me when apple is above 350, rsi above 70', 'alert · apple · Close is above 350 & RSI 14 is above 70'],
+    ['buy apple when rsi is below 30 and sell above 350', 'test · apple · RSI 14 is below 30 · then · Close is above 350'],
+    ['market cap between 50 and 100 billion', 'screen · Market value above 50 billion & Market value below 100 billion'],
+    ['stocks with volume between 5 and 10 million', 'screen · Volume is above 5 million & Volume is below 10 million'],
+    ['stocks with market cap over 1,000 billion', 'screen · Market value above 1 trillion'],
+    ['stocks with SMA 50 above 200', 'screen · SMA 50 is above SMA 200'],
+    ['stocks above the 200-week average', 'screen · 1W · Close is above SMA 200'],
+  ]))
+  it('does not put the limits of two stocks on both', () => all([
+    ['alert me when AAPL is above 350 and MSFT is above 500', 'alert · AAPL|MSFT · Close is above 350 & Close is above 500 · APART'],
+    ['alert me when nasdaq falls below 20000 and dow falls below 40000', 'alert · NASDAQ|DOW · Close crosses below 20000 & Close crosses below 40000 · APART'],
+    ['when AAPL is above 350 and MSFT is above 500 alert me', 'alert · AAPL|MSFT · Close is above 350 & Close is above 500 · APART'],
+    ['alert me when AAPL and MSFT fall below their 200 day average', 'alert · 1D · AAPL|MSFT · Close crosses below SMA 200'],
+  ]))
+  it('says how it counts, and what it cannot do', () => all([
+    ['stocks at an all time high', 'screen · 1D · Close is above the highest price of all bars before'],
+    ['alert me when apple hits an all time high', 'alert · apple · ?all time high · NOTE All-time highs are only known in the screener. Say “52-week high” instead.'],
+    ['stocks up $5 today', 'screen · ?up $5 · NOTE Moves are counted in percent here, not in dollars or points.'],
+    ['biotech stocks above the 200 day average', 'screen · 1D · Healthcare · Close is above SMA 200 · NOTE “biotech” is taken for the whole sector, Healthcare.'],
+    ['stocks up 10% this year', 'screen · 1D · Change over 250 bars is above 10% · INFO “This year” is counted as the last 250 trading days'],
+    ['stocks with RSI above 120', 'screen · RSI 14 is above 120 · NOTE RSI only goes from 0 to 100.'],
+    ['buy when rsi is below 30 and above 70', 'test · RSI 14 is below 30 & RSI 14 is above 70 · then · NEVER'],
+    ['stocks with rsi below 30 and above 70', 'screen · RSI 14 is below 30 & RSI 14 is above 70 · NEVER'],
+    ['stocks up 5 days in a row', 'screen · 1D · Close rises 5 bars in a row'],
+  ]))
+  it('uses the usual rules when a test names none', () => all([
+    ['test rsi on apple', 'test · apple · RSI 14 is below 30 · then · RSI 14 is above 70 · INFO You gave no rules, so these are the usual ones'],
+    ['backtest macd on TSLA', 'test · TSLA · MACD: MACD crosses above signal · then · MACD: MACD crosses below signal · INFO You gave no rules, so these are the usual ones'],
+    ['test bollinger bands on SPY', 'test · SPY · Close is below BB 20 Lower · then · Close is above BB 20 Basis · INFO You gave no rules, so these are the usual ones'],
+    ['test supertrend on NVDA', 'test · NVDA · Supertrend: Flips to uptrend · then · Supertrend: Flips to downtrend · INFO You gave no rules, so these are the usual ones'],
+    ['RSI 30/70 on QQQ', 'test · QQQ · RSI 14 is below 30 · then · RSI 14 is above 70'],
+    ['test RSI 30/70 on QQQ with a 5% stop', 'test · QQQ · RSI 14 is below 30 · then · RSI 14 is above 70 · stop 5'],
+    ['AAPL rsi 30/70', 'test · AAPL · RSI 14 is below 30 · then · RSI 14 is above 70'],
+    ['golden cross strategy on SPY', 'test · SPY · Golden cross · then · Death cross · INFO You did not say when to sell, so it is when the opposite happens'],
+    ['macd strategy on AAPL', 'test · AAPL · MACD: MACD crosses above signal · then · MACD: MACD crosses below signal · INFO You gave no rules, so these are the usual ones'],
+    ['buy on a 20 day high and sell on a 10 day low', 'test · 1D · Close is above the highest price of the 20 bars before · then · Close is below the lowest price of the 10 bars before'],
+    ['what if i bought spy when rsi was below 30 and sold when it was above 70', 'test · spy · RSI 14 is below 30 · then · RSI 14 is above 70'],
+  ]))
+  it('measures the distance from an average', () => all([
+    ['stocks more than 10% above their 200 day average', 'screen · 1D · Close is more than 10% above SMA 200'],
+    ['stocks within 5% of the 200 day average', 'screen · 1D · Close is less than 5% below SMA 200 & Close is less than 5% above SMA 200'],
+    ['stocks near their 50 day average', 'screen · 1D · Close is less than 2% below SMA 50 & Close is less than 2% above SMA 50 · INFO “Near” is counted as within 2%'],
+    ['stocks less than 5% above their 200 day average', 'screen · 1D · Close is above SMA 200 & Close is less than 5% above SMA 200'],
+    ['stocks above their 50 day average by more than 10%', 'screen · 1D · Close is more than 10% above SMA 50'],
+    ['alert me when apple is 10% below ema 50', 'alert · apple · Close is more than 10% below EMA 50'],
+    ['stocks touching their 200 day average', 'screen · 1D · Low is below SMA 200 & High is above SMA 200'],
+    ['stocks touching the lower bollinger band', 'screen · Low is below BB 20 Lower'],
+    ['buy when the price is 5% below the 20 day average and sell when it is above the 20 day average', 'test · 1D · Close is more than 5% below SMA 20 · then · Close is above SMA 20'],
+  ]))
+  it('reads short alerts and everyday verbs', () => all([
+    ['alert AAPL 350', 'alert · AAPL · Close crosses 350'],
+    ['alert me when tesla is at 400', 'alert · tesla · Close crosses 400'],
+    ['alert me every time apple crosses above its 50 day average', 'alert · 1D · apple · Close crosses above SMA 50 · every time'],
+    ['alert me when NVDA loses the 50 day average', 'alert · 1D · NVDA · Close crosses below SMA 50'],
+    ['alert me when NVDA reclaims the 200 day average', 'alert · 1D · NVDA · Close crosses above SMA 200'],
+    ['stocks above their 20, 50 and 200 day averages', 'screen · 1D · Close is above SMA 20 & Close is above SMA 50 & Close is above SMA 200'],
+    ['stocks with the 20 day average above the 50 day average above the 200 day average', 'screen · 1D · SMA 20 is above SMA 50 & SMA 50 is above SMA 200'],
   ]))
   it('never fails, whatever is typed', () => {
     const w = 'rsi above below 50 200 day average the crosses with stocks buy sell when alert me and or , % $ macd signal between up down today this week - ( ) & within of high NOW 15m weekly compare vs .5 1e9 -3 “x” é 日本 <= > =='.split(' ')

@@ -35,8 +35,10 @@ let last: Study | null = null
 export async function loadStudy(sim: boolean): Promise<Study> {
   if (sim) return simulated()
   if (!hourly()) throw new FeedError('The market study needs the collected prices of the published site.', 'setup')
-  const [m, t] = await Promise.all([collected.market(), collected.everything()])
+  const [m, all] = await Promise.all([collected.market(), collected.everything()])
   if (last?.m === m) return last
-  learn(t)
+  learn(all)
+  // The list of prices may be from before or after this study. What is told about a day needs the prices of that day.
+  const by = new Map(m.marks.map(x => [idOf(x.s), x])), t = all.map(x => { const k = by.get(x.symbol); return k?.p === undefined ? x : { ...x, price: k.p, chg: k.g!, t: k.t ?? x.t } })
   return (last = pack(m, t, false, 'STOCK:^GSPC', ['^IXIC', '^DJI', '^RUT', '^VIX', '^TNX'].map(idOf)))
 }

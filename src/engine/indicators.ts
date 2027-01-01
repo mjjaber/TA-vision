@@ -181,8 +181,12 @@ add({
   },
 })
 add({
-  id: 'prior', name: 'Previous High & Low', short: 'Previous', group: 'Trend', overlay: true, desc: 'Highest high and lowest low of the N bars before this one, so a close can be above or below them.', params: [int('len', 'Length', 20)], plots: [{ k: 'up', label: 'High', color: C.green, width: 1 }, { k: 'dn', label: 'Low', color: C.red, width: 1 }],
-  calc(x, p) { const l = N(p, 'len'); return { plots: [{ k: 'up', v: ta.shift(ta.highest(x.h, l), 1) }, { k: 'dn', v: ta.shift(ta.lowest(x.l, l), 1) }] } },
+  id: 'prior', name: 'Previous High & Low', short: 'Previous', group: 'Trend', overlay: true, desc: 'Highest high and lowest low of the N bars before this one, so a close can be above or below them.', params: [int('len', 'Length (0 for all)', 20, 0, 2600)], plots: [{ k: 'up', label: 'High', color: C.green, width: 1 }, { k: 'dn', label: 'Low', color: C.red, width: 1 }],
+  calc(x, p) {
+    const l = N(p, 'len')
+    if (!l) { let hi = -Infinity, lo = Infinity; const run = (a: Arr, f: (v: number) => number) => ta.map(a, f); return { plots: [{ k: 'up', v: ta.shift(run(x.h, v => (hi = Math.max(hi, v))), 1) }, { k: 'dn', v: ta.shift(run(x.l, v => (lo = Math.min(lo, v))), 1) }] } }
+    return { plots: [{ k: 'up', v: ta.shift(ta.highest(x.h, l), 1) }, { k: 'dn', v: ta.shift(ta.lowest(x.l, l), 1) }] }
+  },
 })
 add({
   id: 'zigzag', name: 'ZigZag', short: 'ZigZag', group: 'Trend', overlay: true, desc: 'Swing legs filtered by ATR, with move size and bar count.', params: [flt('mult', 'Reversal (ATR)', 4, 0.5, 30, 0.5), bool('labels', 'Show labels')], plots: [{ k: 'v', label: 'ZigZag', color: C.blue, type: 'none' }], heavy: true,
@@ -297,6 +301,7 @@ const osc = (id: string, name: string, short: string, desc: string, params: Para
 osc('cci', 'Commodity Channel Index', 'CCI', 'Distance from the average in mean deviations.', [int('len', 'Length', 20), src('hlc3')], C.blue, (x, p) => ta.cci(X(x, p), N(p, 'len')), zone(100, -100, C.blue))
 osc('willr', 'Williams %R', '%R', 'Inverted fast stochastic.', [int('len', 'Length', 14)], C.pink, (x, p) => ta.map(ta.stoch(x.c, x.h, x.l, N(p, 'len')), v => v - 100), { ...zone(-20, -80, C.pink), range: [-100, 0], level: -50 })
 osc('roc', 'Rate of Change', 'ROC', 'Percent change over N bars.', [int('len', 'Length', 9), src()], C.blue, (x, p) => ta.roc(X(x, p), N(p, 'len')))
+osc('madist', 'Distance from Average', 'Distance', 'How far the price is above or below its moving average, in percent.', [int('len', 'Length', 50), sel('type', 'Type', 'SMA', MA_TYPES), src()], C.blue, (x, p) => ta.zip(X(x, p), ta.ma(S(p, 'type'), X(x, p), N(p, 'len'), x.v), (a, b) => (b > 0 ? 100 * (a / b - 1) : NaN)))
 osc('mom', 'Momentum', 'Mom', 'Price change over N bars.', [int('len', 'Length', 10), src()], C.blue, (x, p) => ta.change(X(x, p), N(p, 'len')))
 osc('ao', 'Awesome Oscillator', 'AO', '5 versus 34 bar average of the midpoint.', [], C.aqua, x => ta.sub(ta.sma(x.hl2, 5), ta.sma(x.hl2, 34)), { columns: true })
 osc('ac', 'Accelerator Oscillator', 'AC', 'Momentum of the Awesome Oscillator.', [], C.aqua, x => { const a = ta.sub(ta.sma(x.hl2, 5), ta.sma(x.hl2, 34)); return ta.sub(a, ta.sma(a, 5)) }, { columns: true })
@@ -728,7 +733,7 @@ add({
   desc: 'Where the price is likely to be over the next bars, judged by how much it usually moves. In about 8 of 10 past cases it ended inside the wide area, in 5 of 10 inside the narrow one. It says nothing about the direction.',
   params: [int('steps', 'Bars ahead', 20, 1, 120), int('back', 'Start this many bars ago', 0, 0, 5000)], plots: [],
   calc(x, p) {
-    const i = x.n - 1 - N(p, 'back'), w = pace(x.bars, x.ms, x.c)
+    const i = x.n - 1 - N(p, 'back'), w = pace(x.bars, x.ms, x.c, x.done)
     if (i < 0 || !(w.over(i, 1) > 0)) return { plots: [] }
     const r = Array.from({ length: N(p, 'steps') }, (_, k) => ahead(w, x.c[i], i, k + 1)), g = (k: number) => r.map(q => q[k])
     return { plots: [], cones: [{ i, p: x.c[i], color: C.blue, layers: [{ lo: g(0), hi: g(3), fill: alpha(C.blue, 0.13) }, { lo: g(1), hi: g(2), fill: alpha(C.blue, 0.2) }] }] }
@@ -756,7 +761,7 @@ export const indicatorById = new Map(list.map(d => [d.id, d]))
 
 export const SOURCES = ['close', 'open', 'high', 'low', 'hl2', 'hlc3', 'ohlc4', 'volume']
 
-export function makeCtx(bars: Bar[], opt: { ms: number; up?: string; down?: string; view?: [number, number]; extra?: Map<string, Arr> }): CalcCtx {
+export function makeCtx(bars: Bar[], opt: { ms: number; done?: boolean; up?: string; down?: string; view?: [number, number]; extra?: Map<string, Arr> }): CalcCtx {
   const n = bars.length
   const t = new Float64Array(n), o = new Float64Array(n), h = new Float64Array(n), l = new Float64Array(n), c = new Float64Array(n), v = new Float64Array(n), hl2 = new Float64Array(n), hlc3 = new Float64Array(n), ohlc4 = new Float64Array(n)
   for (let i = 0; i < n; i++) {
@@ -765,7 +770,7 @@ export function makeCtx(bars: Bar[], opt: { ms: number; up?: string; down?: stri
     hl2[i] = (b.h + b.l) / 2; hlc3[i] = (b.h + b.l + b.c) / 3; ohlc4[i] = (b.o + b.h + b.l + b.c) / 4
   }
   const map: Record<string, Arr> = { close: c, open: o, high: h, low: l, hl2, hlc3, ohlc4, volume: v }
-  return { bars, n, t, o, h, l, c, v, hl2, hlc3, ohlc4, ms: opt.ms, up: opt.up ?? '#26a69a', down: opt.down ?? '#ef5350', view: opt.view, src: name => map[name] ?? opt.extra?.get(name) ?? c }
+  return { bars, done: !!opt.done, n, t, o, h, l, c, v, hl2, hlc3, ohlc4, ms: opt.ms, up: opt.up ?? '#26a69a', down: opt.down ?? '#ef5350', view: opt.view, src: name => map[name] ?? opt.extra?.get(name) ?? c }
 }
 
 export function defaults(def: { params: ParamDef[] }): Params {

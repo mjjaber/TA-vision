@@ -1,6 +1,6 @@
 /** Everything live behind one chart: its data, derived bars, indicator results and overlays. */
 import { decimals, type Chart, type IndView } from '../chart/Chart'
-import { fetchBars, getSeries, providerOf, release, type Series } from '../data/feed'
+import { fetchBars, getSeries, over, providerOf, release, type Series } from '../data/feed'
 import { C, defaults, indicatorById, makeCtx, projectHTF } from '../engine/indicators'
 import { baseInterval, bucketEnd, iv, type Interval } from '../engine/intervals'
 import { footprint, niceStep } from '../engine/profile'
@@ -153,15 +153,18 @@ export class CellRuntime {
 
   /* ------------------------------------------------------------ indicators */
 
+  /** Is the trading day of the newest bar over? */
+  get done() { const b = this.raw[this.raw.length - 1]; return !!b && !this.env.replay.on && over(this.cell.symbol, b.t, b.t + this.iv.ms) }
+
   /** `all` also reruns the heavy analyses, which otherwise wait for a bar to close. */
   compute(all: boolean) {
     const bars = this.bars
     if (!bars.length) { this.push(); return }
-    const t0 = performance.now(), hk = `${bars.length}|${bars[bars.length - 1].t}`
+    const t0 = performance.now(), done = this.done, hk = `${bars.length}|${bars[bars.length - 1].t}|${done}`
     const heavy = all || hk !== this.heavyKey
     this.heavyKey = hk
     const s = this.env.settings, extra = new Map<string, Arr>()
-    const ctx = makeCtx(bars, { ms: this.iv.ms, up: s.up, down: s.down, view: this.view, extra })
+    const ctx = makeCtx(bars, { ms: this.iv.ms, done, up: s.up, down: s.down, view: this.view, extra })
     // Averaged candles sit on the same bars as the real ones. Bricks do not.
     let real: CalcCtx | null = null
     const shaped = bars !== this.raw, aligned = bars.length === this.raw.length && this.cell.type === 'heikin'
@@ -187,7 +190,7 @@ export class CellRuntime {
             if (this.env.replay.on) hb = cut(hb, iv(i.tf!), this.env.replay.now)
             r.out = hb.length ? projectHTF(def.calc(makeCtx(hb, { ms: iv(i.tf!).ms, up: s.up, down: s.down }), p), hb, bars, i.wait ?? true) : null
             if (ext.s.status === 'error') r.error = ext.s.error?.message
-          } else r.out = def.calc(def.real && shaped ? (real ??= makeCtx(this.raw, { ms: this.iv.ms, up: s.up, down: s.down, view: this.view, extra })) : ctx, p)
+          } else r.out = def.calc(def.real && shaped ? (real ??= makeCtx(this.raw, { ms: this.iv.ms, done, up: s.up, down: s.down, view: this.view, extra })) : ctx, p)
         } catch (e) { const q = errorOf(e); r.out = null; r.error = q.line ? `Line ${q.line}: ${q.msg}` : q.msg }
       }
       r.out?.plots.forEach(p => extra.set(`ind:${i.uid}:${p.k}`, p.v))
@@ -202,6 +205,7 @@ export class CellRuntime {
     const c = this.chart
     if (!c) return
     c.live = !!this.series?.live && !this.env.replay.on
+    c.done = this.done
     const v: IndView[] = []
     for (const r of this.results.values()) if (r.def && r.out && !r.inst.hidden) v.push({ id: r.inst.uid, pane: r.pane, underlay: r.def.underlay && r.pane === 'main', overlay: r.def.overlay, plots: r.def.plots, out: r.out, style: r.inst.style })
     // Keep an empty pane for a hidden indicator, so that hiding does not rearrange the chart.

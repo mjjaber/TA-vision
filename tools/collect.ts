@@ -18,7 +18,7 @@ const SETTLED = 20 * 6e4
 /** Raise this when prices are read in another way. Everything is then collected anew. 2: fine old prices. */
 const EDITION = 2
 /** A company missing from the list of its sector stays this long, because Yahoo's lists have gaps. */
-const PATIENCE = 3 * DAY
+const PATIENCE = 4 * DAY
 /** Shares with a fixed dividend, such as WFC-PC. They hardly move and are not the company. */
 const preferred = (s: string) => /-P[A-Z]?$/.test(s)
 /** How far back Yahoo goes, how much is asked for again on a normal run, and how many bars are kept. */
@@ -74,7 +74,7 @@ export async function collect(o: Options): Promise<Result> {
     for (const x of listed) big.set(x.symbol, { c: s.label, m: x.marketCap })
     // An empty or very short list is a fault, not news about the companies.
     const fault = listed.length < mine.length / 2
-    for (const x of mine) { const u = fault ? now : x.u ?? old!.at; if (!big.has(x.s) && now - u < PATIENCE) big.set(x.s, { c: x.c!, m: x.m!, u }) }
+    for (const x of mine) { const u = fault ? now : x.u ?? now; if (!big.has(x.s) && now - u < PATIENCE) big.set(x.s, { c: x.c!, m: x.m!, u }) }
   })
   // A stock near the limit would come and go, so one that is already here may stay a little longer.
   const ranked = [...big].sort((a, b) => b[1].m - a[1].m).map(x => x[0]), want = [...new Set([...ranked.filter((s, k) => k < o.largest || (k < o.largest * 1.2 && had.has(s))), ...o.also.map(s => s.toUpperCase())])]
@@ -120,7 +120,7 @@ export async function collect(o: Options): Promise<Result> {
     // After the close everything is read once more, because the closing auction comes a little later.
     if (!q || (was && !anew && was.t === q.t && (was.z || !q.z))) { if (was) rows.set(s, { ...was, u: undefined, ...big.get(s) }); if (!was || !q) failed.push(s); return }
     const full = !was || anew || now - was.f > 7 * DAY, d = await bars(s, '1D', full, anew), h = d && (await bars(s, '1h', full, anew)), m = h && (await bars(s, '5m', full, anew))
-    if (!d?.length || !h || !m || !reaches(q, d, m, kept(s, '5m'))) { failed.push(s); if (was) rows.set(s, was); return }
+    if (!d?.length || !h || !m || !reaches(q, d, m, kept(s, '5m'))) { failed.push(s); if (was) rows.set(s, { ...was, u: undefined, ...big.get(s) }); return }
     write(fileOf(s, '1D'), pack(d.slice(-RECENT), now))
     write(fileOf(s, 'old'), pack(d.slice(0, -RECENT), now))
     write(fileOf(s, '1h'), pack(h, now)); write(fileOf(s, '5m'), pack(m, now))

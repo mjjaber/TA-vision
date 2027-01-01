@@ -6,6 +6,7 @@
  * `h` bars after the signal. From that result the average result of all stocks over the same days is taken away. What is
  * left is what the signal added. Signals of one month share the same news, so they count as one group when judging luck.
  */
+import { american, early, OPEN, SHORT } from './calendar'
 import { findRules, ruleById, RULES, type Hits } from './rules'
 import * as ta from './ta'
 import type { Arr, Bar } from './types'
@@ -179,25 +180,26 @@ export interface Pace { daily: boolean; /** size of a usual move over the h bars
 /**
  * Within a day, the time matters: the step over night is many times larger than one of five minutes, and the first and
  * last half hour move more than noon. So every place in the day has its own usual size, learned from the days before,
- * and the recent bars say how wild it is at the moment.
+ * and the recent bars say how wild it is at the moment. `done` tells that the newest bar was the last one of its day.
  */
-export function pace(bars: Bar[], ms: number, c: Arr = ta.from(bars, b => b.c)): Pace {
+export function pace(bars: Bar[], ms: number, c: Arr = ta.from(bars, b => b.c), done = false): Pace {
   const n = bars.length, plain = (daily: boolean): Pace => { const m = usual(c); return { daily, over: (i, h) => m[i] * Math.sqrt(h) } }
   if (ms >= DAY) return plain(true)
   const gap = Math.max(3.5 * 36e5, 1.5 * ms), start: number[] = [0]
   for (let i = 1; i < n; i++) if (bars[i].t - bars[i - 1].t > gap) start.push(i)
   // A market without a closing bell.
   if (start.length < 2 && n > 400) return plain(false)
-  const day = new Int32Array(n), sq = new Float64Array(n).fill(NaN), rel = new Float64Array(n).fill(NaN), v: number[] = [], seen: number[] = [], len: number[] = []
-  /** For every day what was known when it began: bars per day, the usual squared step over night, and running sums of the others. */
-  const known: ({ size: number; night: number; sum: Float64Array } | null)[] = []
+  const day = new Int32Array(n), sq = new Float64Array(n).fill(NaN), rel = new Float64Array(n).fill(NaN), v: number[] = [], seen: number[] = [], len: number[] = [], span: number[] = []
+  const often = (a: number[]) => [...a].sort((x, y) => a.filter(q => q === y).length - a.filter(q => q === x).length || y - x)[0] ?? 0
+  /** For every day what was known when it began: bars per day, the time from the first to the last, the usual squared step over night, and running sums of the others. */
+  const known: ({ size: number; span: number; night: number; sum: Float64Array } | null)[] = []
   for (let k = 0; k < start.length; k++) {
-    const a = start[k], z = start[k + 1] ?? n, full = len.slice(-10), size = full.length ? [...full].sort((x, y) => full.filter(q => q === y).length - full.filter(q => q === x).length || y - x)[0] : 0
+    const a = start[k], z = start[k + 1] ?? n, size = often(len.slice(-10))
     if (k >= 5 && size) {
       // Neighbouring places are averaged, because one place has few days to learn from.
       const sum = new Float64Array(size), R = size > 20 ? 3 : size > 8 ? 1 : 0
       for (let s = 1; s < size; s++) { let t = 0, w = 0; for (let j = Math.max(1, s - R); j <= s + R; j++) if (v[j] > 0) { t += v[j]; w++ } sum[s] = sum[s - 1] + (w ? t / w : 0) }
-      known.push(v[0] > 0 && (size < 2 || sum[size - 1] > 0) ? { size, night: v[0], sum } : null)
+      known.push(v[0] > 0 && (size < 2 || sum[size - 1] > 0) ? { size, span: often(span.slice(-10)), night: v[0], sum } : null)
     } else known.push(null)
     const e = known[k]
     for (let i = a; i < z; i++) {
@@ -207,16 +209,18 @@ export function pace(bars: Bar[], ms: number, c: Arr = ta.from(bars, b => b.c)):
       if (e && !Number.isNaN(sq[i])) { const u = s ? (s < e.size ? e.sum[s] - e.sum[s - 1] : 0) : e.night; if (u > 0) rel[i] = Math.min(25, sq[i] / u) }
     }
     for (let i = a; i < z; i++) { const s = i - a; if (Number.isNaN(sq[i])) continue; seen[s] = (seen[s] ?? 0) + 1; v[s] = (v[s] ?? 0) + (sq[i] - (v[s] ?? 0)) / Math.min(30, seen[s]) }
-    if (k < start.length - 1 && k) len.push(z - a)
+    if (k < start.length - 1 && k) { len.push(z - a); span.push(bars[z - 1].t - bars[a].t) }
   }
-  const level = mix(rel)
+  const level = mix(rel), whole = Math.ceil(OPEN / ms), short = start.map(a => n > 0 && american(bars[a].t) && early(bars[a].t))
   return {
     daily: false,
     over(i, h) {
       const e = known[day[i]]
       if (!e || !(level[i] > 0)) return NaN
-      let s = Math.min(i - start[day[i]], e.size - 1), left = h, t = 0
-      while (left > 0) { const k = Math.min(left, e.size - 1 - s); t += e.sum[s + k] - e.sum[s]; left -= k; if (left > 0) { t += e.night; left--; s = 0 } }
+      // On a short day the night comes sooner. Bars can be missing, so the time tells whether a day is over.
+      const a = start[day[i]], brief = short[day[i]], over = (done && i === n - 1) || bars[i].t - bars[a].t >= (brief ? Math.min(e.span, SHORT - ms) : e.span)
+      let size = brief ? Math.min(e.size, Math.ceil(SHORT / ms) + Math.max(0, e.size - whole)) : e.size, s = over ? size - 1 : Math.min(i - a, size - 1), left = h, t = 0
+      while (left > 0) { const k = Math.min(left, size - 1 - s); t += e.sum[s + k] - e.sum[s]; left -= k; if (left > 0) { t += e.night; left--; s = 0; size = e.size } }
       return Math.sqrt(t * level[i])
     },
   }
@@ -238,10 +242,14 @@ export const TYPICAL = 0.55
 /** One stock of data/market.json. */
 export interface Mark {
   s: string
+  /** price, percent since the previous close, and the time of both */
+  p?: number
+  g?: number
+  t?: number
   /** a company that counts in everything about "stocks". Funds, indices and second share classes do not. */
   c?: 1
   /** its newest price is from another day than the rest */
-  late?: 1
+  late?: 1 | 2
   /** 1 to 99: percent of the other companies that rose less over the last year, recent months counting more */
   k?: number
   /** percent over 5, 21, 63 and 252 bars */
@@ -264,7 +272,7 @@ export interface Mark {
 export interface Breadth { t: number[]; a50: number[]; a200: number[]; hi: number[]; lo: number[] }
 export interface Sector { name: string; n: number; /** percent over 1, 5, 21, 63 and 252 bars, by market value */ r: (number | null)[]; a50: number }
 export interface Market { v: 2; at: number; /** the newest daily bar is still forming */ open: boolean; /** the day all this is about */ day: number; trial: Trial; ranks: Ranks; /** percent of moves since 2015 inside the expected range, after 1, 5, 20 and 60 days */ held: number[]; marks: Mark[]; breadth: Breadth; sectors: Sector[] }
-export interface Stock { s: string; bars: Bar[]; sector?: string; cap?: number; /** a company, which counts in everything about "stocks" */ company: boolean; /** percent since the previous close */ chg: number; /** the newest bar is finished */ done: boolean; name?: string; /** value of the shares traded on a usual day, to choose between two classes of one company */ traded?: number }
+export interface Stock { s: string; bars: Bar[]; sector?: string; cap?: number; /** a company, which counts in everything about "stocks" */ company: boolean; /** percent since the previous close */ chg: number; /** the newest price and its time */ price?: number; time?: number; /** the newest bar is finished */ done: boolean; name?: string; /** value of the shares traded on a usual day, to choose between two classes of one company */ traded?: number }
 
 const r2 = (x: number, d = 2) => +x.toFixed(d)
 /** Signals this many bars old are still shown. */
@@ -306,7 +314,7 @@ export function market(stocks: Stock[], spy: string, at: number, o: { least?: nu
       if (xs.length > 100) { const mx = xs.reduce((s, x) => s + x, 0) / xs.length, my = ys.reduce((s, x) => s + x, 0) / ys.length; let a = 0, v = 0; xs.forEach((x, k) => { a += (x - mx) * (ys[k] - my); v += (x - mx) ** 2 }); if (v) beta = r2(a / v) }
     }
     marks.push({
-      s: q.s, ...(counts(q) ? { c: 1 as const } : {}), ...(newest(q) === day ? {} : { late: 1 as const }), r: [5, 21, 63, 252].map(k => { const x = ret(k); return x === null ? null : r2(x) }),
+      s: q.s, ...(q.price !== undefined ? { p: q.price, g: q.chg, t: q.time } : {}), ...(counts(q) ? { c: 1 as const } : {}), ...(newest(q) === day ? {} : { late: newest(q) > day ? 2 as const : 1 as const }), r: [5, 21, 63, 252].map(k => { const x = ret(k); return x === null ? null : r2(x) }),
       u: mv[i] > 0 ? r2(mv[i] * 100, 3) : null, z: mv[i - 1] > 0 ? r2(Math.log(1 + q.chg / 100) / (mv[i - 1] * TYPICAL), 1) : null, rv: d > 0 && vol[d - 1] > 0 ? r2(b[d].v / vol[d - 1], 1) : null, b: beta,
       hi: r2((c[i] / b.slice(-252).reduce((m, x) => Math.max(m, x.h), 0) - 1) * 100, 1), a: [side(s50), side(s200)],
       sig: Object.entries(hits).flatMap(([id, a]) => { const k = a.at(-1); return k !== undefined && i - k < FRESH ? [[id, i - k] as [string, number]] : [] }).sort((x, y) => x[1] - y[1]),

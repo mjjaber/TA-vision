@@ -31,6 +31,8 @@ export interface Alert {
   seen?: Record<string, number>
   /** Time of the newest bar that has fired, per symbol, so that a reload does not report it again. */
   done?: Record<string, number>
+  /** Symbols for which a one-time alert is over. Each of several symbols fires once. */
+  off?: string[]
   fired: number; lastFired: number | null
   /** Price of a plain level alert, so that it can be drawn and dragged on the chart. */
   level?: number
@@ -148,7 +150,7 @@ export function cleanAlert(x: any): Alert | null {
   return {
     id: clean.text(x.id, 40) || uid(), name: clean.text(x.name, 120, 'Alert'), symbols, interval: clean.interval(x.interval, '1D'), conds, freq: oneOf(x.freq, ['once', 'bar', 'close'] as const, 'once'),
     active: !!x.active, created: clean.num(x.created, 0, 4e12, Date.now()), expires: x.expires == null ? null : clean.num(x.expires, 0, 4e12, 0), note: clean.text(x.note, 500), webhook: typeof x.webhook === 'string' && /^https?:\/\//.test(x.webhook) ? clean.text(x.webhook, 500) : '', sound: x.sound !== false,
-    checked: times(x.checked), seen: times(x.seen), done: times(x.done), fired: clean.num(x.fired, 0, 1e9, 0), lastFired: x.lastFired == null ? null : clean.num(x.lastFired, 0, 4e12, 0), ...(Number.isFinite(x.level) ? { level: x.level } : {}),
+    checked: times(x.checked), seen: times(x.seen), done: times(x.done), off: strings(x.off, 500).filter(s => symbols.includes(s)), fired: clean.num(x.fired, 0, 1e9, 0), lastFired: x.lastFired == null ? null : clean.num(x.lastFired, 0, 4e12, 0), ...(Number.isFinite(x.level) ? { level: x.level } : {}),
   }
 }
 function cleanAccount(x: any, or: Account): Account {

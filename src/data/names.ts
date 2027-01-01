@@ -11,6 +11,10 @@ export function learn(rows: { symbol?: string; id?: string; name?: string }[]) {
 
 /** A name in a form that can be compared: no accents, marks or "The", and "and" is the same as "&". */
 export const plain = (s: string) => s.normalize('NFD').replace(/\.com\b/gi, ' com').replace(/[\u0300-\u036f'’.]/g, '').toUpperCase().replace(/[^A-Z0-9&]+/g, ' ').replace(/ AND (?=.)/g, ' & ').trim().replace(/^THE (?=.)/, '')
+/** "Visa Inc." is called Visa. */
+export const core = (name: string) => plain(name).replace(/(?: (?:INC|INCORPORATED|CORP|CORPORATION|COMPANY|CO|PLC|LTD|LIMITED|HOLDINGS?|GROUP|NV|SA|AG|SE))+$/, '')
+/** Words that many names begin with, so that one alone says little. */
+const COMMON = /^(?:AMERICAN|UNITED|GENERAL|NATIONAL|INTERNATIONAL|ROYAL|FIRST|GLOBAL|BANK|DOLLAR|US|CAPITAL|PUBLIC|UNION|CONSOLIDATED|APPLIED|ADVANCED|DIGITAL|TEXAS|CANADIAN|ENERGY|FINANCIAL|HEALTH|TECHNOLOGY|SERVICE|WEST|WESTERN|NORTH|NORTHERN|EAST|SOUTH|NEW)$/
 /** How many words at the start of a name spell what was said. "JP Morgan" spells the first word of "JPMorgan Chase". */
 export function starts(name: string, said: string): number {
   const want = said.replace(/[ &]/g, ''), ws = name.split(' ')
@@ -18,8 +22,13 @@ export function starts(name: string, said: string): number {
   for (let k = 0; k < ws.length && t.length < want.length; k++) { t += ws[k].replace(/&/g, ''); if (t === want) return k + 1 }
   return 0
 }
-/** Whether a symbol found is surely the one that was named, and not just one that has the word somewhere. */
-export function fits(said: string, r: { id: string; name: string; alias?: boolean }): boolean {
-  const t = r.id.replace(/^\w+:\^?/, '').toUpperCase()
-  return !!r.alias || [said.trim(), said.trim().replace(/['’]s$/, '')].some(q => t === q.toUpperCase().replace('.', '-') || starts(plain(r.name), plain(q)) > 0)
+interface Named { id: string; name: string; kind?: string; alias?: boolean }
+/** Whether a symbol found is surely the one that was named, and not just one that has the word somewhere. `all` is what else was found: "United" begins the names of several companies. */
+export function fits(said: string, r: Named, all: Named[] = []): boolean {
+  const t = r.id.replace(/^\w+:\^?/, '').toUpperCase(), name = core(r.name)
+  return !!r.alias || [said.trim(), said.trim().replace(/['’]s$/, '')].some(q => {
+    const w = plain(q)
+    if (t === q.toUpperCase().replace(/[. ](?=[A-Z]$)/, '-') || name === w || plain(r.name) === w) return true
+    return starts(plain(r.name), w) > 0 && !COMMON.test(w) && !all.some(o => o.kind === r.kind && core(o.name) !== name && starts(plain(o.name), w) > 0)
+  })
 }

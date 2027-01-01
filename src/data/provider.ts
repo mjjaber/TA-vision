@@ -28,6 +28,8 @@ export interface Provider {
   asOf?(sym: string): number | undefined
   /** Is everything that happened before `t` known? Without this, prices count as up to date. */
   whole?(sym: string, t: number): boolean
+  /** Is the trading day over that the bar between these two times belongs to? */
+  over?(sym: string, from: number, to: number): boolean
 }
 
 export class FeedError extends Error {

@@ -6,7 +6,7 @@ import { simMarket } from '../data/sim'
 import { hourly, marketList, marketMap, markets, SECTORS } from '../data/stocks'
 import { ratingLabel } from '../engine/auto'
 import { tell, tellAlso } from '../engine/ask'
-import type { Cond } from '../engine/conditions'
+import { endless, reach, type Cond } from '../engine/conditions'
 import { ALL_INTERVALS, iv } from '../engine/intervals'
 import { grouped, heat, scan, treemap, type ScanRow } from '../state/scan'
 import { DEMO, useStore, type Screen } from '../state/store'
@@ -71,17 +71,18 @@ export function Screener() {
     try {
       list = await universe(src, n)
       // Strength comes from the study of all collected prices. Without it the other columns still work.
-      const marks = hourly() && src !== 'SIM' ? (await loadStudy(false).catch(() => null))?.marks : undefined
+      const study = hourly() && src !== 'SIM' ? await loadStudy(false).catch(() => null) : undefined, marks = study?.marks
       if (marks) list = list.map(x => ({ ...x, strength: marks.get(x.symbol)?.k }))
-      const key = `${cfg}|${Math.max(...list.map(x => (x as Ticker).t ?? NaN))}`, same = key === newest.current && !key.endsWith('NaN')
+      // The own list can have changed, and the study may have failed to load the last time.
+      const key = `${cfg}|${list.map(x => x.symbol).join()}|${study ? study.m.at : study}|${Math.max(...list.map(x => (x as Ticker).t ?? NaN))}`, same = key === newest.current && !key.endsWith('NaN')
       if (quiet && same) return
       newest.current = key
     } catch (e) { if (id === run.current) { setSt({ done: 0, total: 0, fail: 0, err: e as FeedError }); setRows([]) } return }
-    const out: ScanRow[] = [], jobs = [...list]
+    const out: ScanRow[] = [], jobs = [...list], far = endless(conds) ? 2e4 : Math.max(300, Math.ceil(reach(conds) * 1.1) + 20)
     let done = 0, fail = 0, why = ''
     const work = async () => {
       for (let j = jobs.shift(); j !== undefined && id === run.current; j = jobs.shift()) {
-        try { const r = scan(j.symbol, await fetchBars(j.symbol, i, 300), iv(i).ms, conds, j.chg === undefined ? undefined : { chg: j.chg, vol: j.vol, cap: j.cap, name: j.name, strength: j.strength }); if (r) out.push(r); else fail++ } catch (e) { fail++; why ||= (e as Error).message }
+        try { const r = scan(j.symbol, await fetchBars(j.symbol, i, far), iv(i).ms, conds, j.chg === undefined ? undefined : { chg: j.chg, vol: j.vol, cap: j.cap, name: j.name, strength: j.strength }); if (r) out.push(r); else fail++ } catch (e) { fail++; why ||= (e as Error).message }
         done++
         if (id === run.current && (done % 6 === 0 || done === list.length)) { setRows([...out]); setSt({ done, total: list.length, fail, why, at: done === list.length ? Date.now() : undefined }) }
       }

@@ -120,6 +120,15 @@ describe('expected range', () => {
     const b = walk(3, 900).map((x, i) => ({ ...x, t: T0 + i * 3e5 })); expect(pace(b, 3e5).over(899, 4)).toBeCloseTo(2 * usual(ta.from(b, x => x.c))[899], 12)
     expect(pace(days(1, 3), 3e5).over(200, 1)).toBeNaN(); expect(pace([], 3e5).over(0, 1)).toBeNaN(); expect(pace(walk(3, 300).map(x => ({ ...x, c: x.c - 1e4 })), DAY).over(299, 1)).toBeNaN()
   })
+  it('knows that a short day ends early', () => {
+    // 80 days before Thanksgiving, then the Friday after it with 42 bars instead of 78.
+    const d = Date.UTC(2026, 10, 27), r = dice(3), b: Bar[] = []; let p = 100
+    for (let k = 80; k >= 0; k--) { const t = d - k * DAY; if ([0, 6].includes(new Date(t).getUTCDay()) || k === 1) continue; for (let j = 0; j < (k ? 78 : 42); j++) { const o = j ? p : p * Math.exp(0.02 * normal(r)); p = o * Math.exp(0.001 * normal(r)); b.push({ t: t + 14.5 * 36e5 + j * 3e5, o, h: Math.max(o, p), l: Math.min(o, p), c: p, v: 1 }) } }
+    const w = pace(b, 3e5), i = b.length - 1; expect(w.over(i, 1)).toBeGreaterThan(8 * w.over(i - 1, 1)); expect(w.over(i - 2, 3)).toBeGreaterThan(8 * w.over(i - 2, 2))
+    // Even if some bars are missing, and on any other day only if the source says that it is over.
+    const gone = b.filter((_, k) => k < i - 9 || k > i - 6), g = pace(gone, 3e5); expect(g.over(gone.length - 1, 1)).toBeGreaterThan(8 * g.over(gone.length - 2, 1))
+    const cut = b.slice(0, -42 - 20), c = ta.from(cut, x => x.c), n = cut.length - 1; expect(pace(cut, 3e5, c, true).over(n, 1)).toBeGreaterThan(8 * pace(cut, 3e5, c).over(n, 1))
+  })
   it('grows with time and with the size of moves', () => {
     const a = range(100, 0.01, 1, true), b = range(100, 0.01, 20, true), c = range(100, 0.03, 20, true)
     expect(a[0]).toBeGreaterThan(b[0]); expect(b[3]).toBeGreaterThan(a[3]); expect(c[0]).toBeLessThan(b[0]); for (const x of [a, b, c]) expect([...x].sort((p, q) => p - q)).toEqual(x)
@@ -139,6 +148,10 @@ describe('the whole market', () => {
   it('ranks companies from 1 to 99 and leaves the index out', () => {
     const k = m.marks.filter(x => x.k !== undefined).map(x => x.k!); expect(k).toHaveLength(40); expect(Math.min(...k)).toBe(1); expect(Math.max(...k)).toBe(99); expect(by.get('INDEX')!.k).toBeUndefined()
     const top = m.marks.filter(x => x.k! >= 90), low = m.marks.filter(x => x.k! <= 10), avg = (x: typeof top) => x.reduce((s, q) => s + q.r[3]!, 0) / x.length; expect(avg(top)).toBeGreaterThan(avg(low))
+  })
+  it('carries the prices it was made from', () => {
+    const a = list(true).map(x => (x.s === 'S3' ? { ...x, price: 12.34, time: 777 } : x)), t = market(a, 'INDEX', T0 + 700 * DAY, { least: 20 })
+    expect(t.marks.find(x => x.s === 'S3')).toMatchObject({ p: 12.34, g: a.find(x => x.s === 'S3')!.chg, t: 777 }); expect(t.marks.find(x => x.s === 'S4')!.p).toBeUndefined()
   })
   it('sums up sectors by company value', () => {
     const even = m.sectors.find(s => s.name === 'Even')!, xs = list(true).filter(q => q.sector === 'Even'); let now = 0, was = 0; for (const q of xs) { now += q.cap!; was += q.cap! / (1 + q.chg / 100) }
@@ -172,7 +185,9 @@ describe('the whole market', () => {
     const at = (n: number, index: boolean) => { const a = list(true).map((x, k) => ((x.s === 'INDEX' ? index : k < n) ? { ...x, chg: -2, done: false } : { ...x, bars: x.bars.slice(0, -1), chg: 3 })), q = new Map(a.map(x => [x.s, { price: 50, chg: x.chg }])), m = market(a, 'INDEX', T0 + 700 * DAY, { least: 10 }); return { m, b: brief(m, s => q.get(s), 'INDEX', String) } }
     // Only 15 of 40 companies have the new day: all of it stays about the day before.
     const few = at(15, false); expect(few.m.day).toBe(T0 + 698 * DAY); expect(few.m.open).toBe(false); expect(few.m.marks.filter(x => x.late)).toHaveLength(15); expect(few.m.sectors.every(s => s.r[0]! > 0)).toBe(true); expect(few.m.breadth.t.at(-1)).toBe(few.m.day)
-    expect(few.b.title).toBe('Stocks rose, and most took part'); expect(few.b.lines[0]).toMatch(/^On .+, the INDEX rose 3\.00% to 50.+ 100% of the 25 companies rose\.$/); expect(few.b.lines[1]).toMatch(/^Only 25 of 40 companies/)
+    expect(few.b.title).toBe('Stocks rose, and most took part'); expect(few.b.lines[0]).toMatch(/^On .+, the INDEX rose 3\.00% to 50.+ 100% of the 25 companies rose\.$/); expect(few.b.lines[1]).toMatch(/^Newer prices are still coming in, so far for 15 of 40 companies\./); expect(few.b.lines.join(' ')).not.toMatch(/no newer price|^Only/)
+    // The index is collected first. It is ahead then, and not late.
+    const lead = at(0, true).b.lines; expect(lead[0]).not.toMatch(/INDEX/); expect(lead.join(' ')).toMatch(/Newer prices are still coming in\. They/)
     // Most have it, but the index does not. Then nothing is said about the index.
     const most = at(30, false), all = most.b.lines.join(' '); expect(most.m.day).toBe(T0 + 699 * DAY); expect(most.m.open).toBe(true); expect(most.m.sectors.every(s => s.r[0]! < 0)).toBe(true)
     expect(most.b.title).toBe('Most stocks are falling'); expect(most.b.lines[0]).toMatch(/^So far on .+, 0% of the 30 companies are up\. There is no newer price for the INDEX yet\.$/); expect(all).not.toMatch(/INDEX (rose|fell|is up)|The index is|trading days/)

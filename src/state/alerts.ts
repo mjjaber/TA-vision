@@ -89,10 +89,11 @@ export const canNotify = () => typeof Notification !== 'undefined' && !/Android/
 /** `bar` is the bar it happened on, which is stored so that the same event is never reported twice. */
 function fire(a: Alert, symbol: string, price: number, t: number, late: boolean, bar: number) {
   const s = useStore.getState()
+  const off = a.freq === 'once' ? [...new Set([...(s.alerts.find(x => x.id === a.id)?.off ?? []), symbol])] : []
   const text = a.note.trim() || alertText(a.conds), msg = `${label(symbol)} ${price}: ${text}`
   useStore.setState({
     log: [{ id: uid(), t, name: a.name, symbol, text, missed: late }, ...s.log].slice(0, 300),
-    alerts: s.alerts.map(x => (x.id === a.id ? { ...x, fired: x.fired + 1, lastFired: t, done: { ...x.done, [symbol]: Math.max(bar, x.done?.[symbol] ?? 0) }, active: a.freq === 'once' ? false : x.active } : x)),
+    alerts: s.alerts.map(x => (x.id === a.id ? { ...x, fired: x.fired + 1, lastFired: t, done: { ...x.done, [symbol]: Math.max(bar, x.done?.[symbol] ?? 0) }, off, active: a.freq === 'once' && x.symbols.every(y => off.includes(y)) ? false : x.active } : x)),
   })
   s.toast(late ? `Missed while closed: ${msg}` : msg, 'alert')
   if (late) return
@@ -157,7 +158,7 @@ function check(id: string, sym: string, w: Watch) {
 const keyOf = (a: Alert, sym: string) => `${a.id}|${sym}|${a.interval}|${JSON.stringify(a.conds)}|${a.freq}`
 function sync(alerts: Alert[]) {
   const want = new Map<string, { a: Alert; sym: string }>()
-  for (const a of alerts) if (a.active) for (const sym of a.symbols) want.set(keyOf(a, sym), { a, sym })
+  for (const a of alerts) if (a.active) for (const sym of a.symbols) if (a.freq !== 'once' || !a.off?.includes(sym)) want.set(keyOf(a, sym), { a, sym })
   for (const [k, w] of watches) if (!want.has(k)) { w.off(); if (w.timer) clearTimeout(w.timer); release(w.s); watches.delete(k) }
   for (const [k, { a, sym }] of want) {
     if (watches.has(k)) continue

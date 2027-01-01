@@ -138,7 +138,7 @@ const now = () => (hourly() ? collected : live)
 export const yahooProvider: Provider = {
   id: 'STOCK', name: 'Yahoo Finance', session: true,
   get note() { return now().note }, get intervals() { return now().intervals }, get every() { return now().every },
-  history: (...a) => now().history(...a), stream: (...a) => now().stream(...a), quotes: (...a) => now().quotes(...a), search: (...a) => now().search(...a), asOf: s => now().asOf!(s), whole: (s, t) => now().whole?.(s, t) ?? true,
+  history: (...a) => now().history(...a), stream: (...a) => now().stream(...a), quotes: (...a) => now().quotes(...a), search: (...a) => now().search(...a), asOf: s => now().asOf!(s), whole: (s, t) => now().whole?.(s, t) ?? true, over: (...a) => now().over?.(...a) ?? false,
 }
 
 /* ------------------------------------------------------------ market lists */

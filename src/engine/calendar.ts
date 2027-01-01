@@ -25,15 +25,38 @@ function holidays(y: number): Set<number> {
 }
 export const closed = (day: number) => { const d = new Date(day), w = d.getUTCDay(); return w === 0 || w === 6 || holidays(d.getUTCFullYear()).has(Math.floor(day / DAY) * DAY) }
 
+/** Days on which the US stock exchanges close at one o'clock: before Independence Day, after Thanksgiving, and on Christmas Eve. */
+export const early = (day: number) => {
+  const t = Math.floor(day / DAY) * DAY, d = new Date(t), m = d.getUTCMonth(), n = d.getUTCDate(), w = d.getUTCDay()
+  return !closed(t) && ((m === 6 && n === 3 && w < 5) || (m === 10 && t - DAY === nth(d.getUTCFullYear(), 10, 4, 4)) || (m === 11 && n === 24))
+}
+const H = 36e5
+/** Does a session that starts at this time belong to the US exchanges? */
+export const american = (t: number) => { const o = t % DAY; return o === 13.5 * H || o === 14.5 * H }
+/** How long the US exchanges are open on a whole day, and on a short one. */
+export const OPEN = 6.5 * H, SHORT = 3.5 * H
+
+/** First and last day of summer time in New York, in Europe and in Sydney, where it lasts over New Year. */
+const SUMMER: Record<string, (y: number) => [number, number]> = {
+  us: y => [nth(y, 2, 0, 2), nth(y, 10, 0, 1)], eu: y => [nth(y, 3, 0, 1) - 7 * DAY, nth(y, 10, 0, 1) - 7 * DAY], au: y => [nth(y, 9, 0, 1), nth(y, 3, 0, 1)],
+}
+const summer = (zone: string | null, day: number) => { if (!zone) return 0; const [a, b] = SUMMER[zone](new Date(day).getUTCFullYear()); return +(a < b ? day >= a && day < b : day >= a || day < b) }
+/** Where an exchange is, as far as its opening time tells. Only places that change their clocks matter. */
+const zoneOf = (day: number, open: number) => { const at = (z: string) => open / H + summer(z, day); return at('us') >= 13 && at('us') <= 15.5 ? 'us' : at('eu') >= 6.5 && at('eu') <= 9.5 ? 'eu' : open === 23 * H && summer('au', day) ? 'au' : null }
+
+/** Exchanges elsewhere have holidays of their own. Only New Year, Good Friday and Christmas are kept nearly everywhere. */
+const abroad = (day: number) => { const d = new Date(day), w = d.getUTCDay(), m = d.getUTCMonth(), n = d.getUTCDate(); return w === 0 || w === 6 || (m === 0 && n === 1) || (m === 11 && n === 25) || Math.floor(day / DAY) * DAY === goodFriday(d.getUTCFullYear()) }
+
 const MAX = 3000
 /** Maps places right of the newest bar to times and back. Place 0 is the newest bar itself. */
 export interface Future { time(k: number): number; place(t: number): number }
-export function future(bars: Bar[], i: Interval): Future {
+/** `done` tells that the newest bar was the last one of its day, however early that was. */
+export function future(bars: Bar[], i: Interval, done = false): Future {
   const n = bars.length, t0 = bars[n - 1]?.t ?? 0, flat: Future = { time: k => t0 + k * i.ms, place: t => (t - t0) / i.ms }
   if (!n) return flat
   const next = after(bars, i)
   if (!next) return flat
-  const ts = [t0], more = () => { const a = ts[ts.length - 1], b = next(a); if (!(b > a)) return false; ts.push(b); return true }
+  const ts = [t0], more = () => { const a = ts[ts.length - 1], b = next(a, done && ts.length === 1); if (!(b > a)) return false; ts.push(b); return true }
   const far = () => { while (ts.length < MAX && more()) { /* fill up */ } const k = ts.length - 1; return { k, step: k ? (ts[k] - t0) / k : i.ms } }
   return {
     time(k) {
@@ -54,12 +77,14 @@ export function future(bars: Bar[], i: Interval): Future {
   }
 }
 /** The step from one bar to the next, or null if these bars keep no regular time, as with Renko bricks. */
-function after(bars: Bar[], i: Interval): ((t: number) => number) | null {
+function after(bars: Bar[], i: Interval): ((t: number, done: boolean) => number) | null {
   const n = bars.length, tail = bars.slice(-60), gaps = tail.slice(1).map((b, k) => b.t - tail[k].t)
   if (gaps.length < 5 || gaps.some(g => g <= 0)) return null
   if (i.unit === 'D' && i.n === 1) {
     if (tail.some(b => [0, 6].includes(new Date(b.t).getUTCDay())) || gaps.filter(g => g === DAY).length < gaps.length / 2) return null
-    return t => { let x = t + DAY; while (closed(x)) x += DAY; return x }
+    // Bars on US holidays belong to an exchange elsewhere.
+    const off = bars.slice(-300).some(b => closed(b.t)) ? abroad : closed
+    return t => { let x = t + DAY; while (off(x)) x += DAY; return x }
   }
   if (i.ms >= DAY) return t => bucketEnd(t, i)
   // The bar times of a whole session, from the days before. The length seen most often is a whole one.
@@ -69,13 +94,23 @@ function after(bars: Bar[], i: Interval): ((t: number) => number) | null {
   const whole = days.slice(1, -1).slice(-10), size = (k: number) => whole.filter(d => d.length === k).length, most = whole.reduce((a, d) => (size(d.length) > size(a.length) || (size(d.length) === size(a.length) && d.length >= a.length) ? d : a), whole[0])
   const from = Math.floor(most[0] / DAY) * DAY, at = most.map(t => t - from)
   if (at.slice(1).some((x, k) => x - at[k] < i.ms * 0.9) || at[at.length - 1] >= DAY * 1.5) return null
-  const weekend = bars.slice(-4000).some(b => [0, 6].includes(new Date(b.t).getUTCDay()))
-  return t => {
+  // In Sydney Monday begins on Sunday evening in London, so the middle of a session tells its day.
+  const mid = (at[0] + at[at.length - 1]) / 2, dayOf = (d: number) => Math.floor((d + mid) / DAY) * DAY, weekend = days.some(d => [0, 6].includes(new Date((d[0] + d[d.length - 1]) / 2).getUTCDay()))
+  const zone = zoneOf(from, at[0]), us = zone === 'us' && american(most[0]), shut = (d: number) => !weekend && (zone === 'us' ? closed : abroad)(dayOf(d)), past = at[at.length - 1] - at[0] >= OPEN
+  let known = NaN, list: number[] = []
+  /** The bar times of a day: an hour earlier or later after the clocks change, and fewer before some holidays. */
+  const on = (d: number) => {
+    if (d === known) return list
+    const move = (summer(zone, from) - summer(zone, d)) * H
+    known = d
+    return (list = (us && early(d) ? at.filter(q => q - at[0] < SHORT || (past && q - at[0] === SHORT)) : at).map(q => q + move))
+  }
+  return (t, done) => {
     const day = Math.floor(t / DAY) * DAY
     // A session in Asia or Australia can run over midnight, so it may belong to the day before.
-    for (const a of [day - DAY, day]) { const x = at.find(q => a + q > t); if (x !== undefined && (a === day || a + at[0] <= t)) return a + x }
+    for (const a of [day - DAY, day]) { const s = on(a), x = s.find(q => a + q > t); if (x !== undefined && (a + s[0] <= t ? !done : a === day && !shut(a))) return a + x }
     let d = day + DAY
-    while (!weekend && closed(d)) d += DAY
-    return d + at[0]
+    while (shut(d)) d += DAY
+    return d + on(d)[0]
   }
 }

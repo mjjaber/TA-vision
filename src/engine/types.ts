@@ -149,6 +149,8 @@ export interface IndicatorOutput {
 
 export interface CalcCtx {
   bars: Bar[]
+  /** the newest bar was the last one of its day */
+  done: boolean
   n: number
   t: Arr
   o: Arr

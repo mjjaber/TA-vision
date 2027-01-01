@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { available, label, searchSymbols } from '../data/feed'
+import { available, label, lastQuote, searchSymbols } from '../data/feed'
 import { fits, nameOf } from '../data/names'
 import { hourly, markets, SECTORS } from '../data/stocks'
 import { ask, tell, tellAlso, tellStudy, type Ask, type Study } from '../engine/ask'
@@ -26,9 +26,11 @@ const size = (k: string) => `On ${{ '1D': 'daily', '1W': 'weekly', '1M': 'monthl
 /** The symbol a name stands for, and whether that is only a guess. */
 async function find(said: string, src: string): Promise<{ said: string; id?: string; guess?: string; why?: string }[]> {
   let why = ''
-  const look = async (q: string) => { const r = await searchSymbols(q, src); if (!r.results.length && r.failed[0]) why = r.failed[0].error.message; return r.results[0] }
-  const r = (await look(said)) ?? (/['’]s$/.test(said) ? await look(said.slice(0, -2)) : undefined)
-  if (r) return [{ said, id: r.id, ...(fits(said, r) ? {} : { guess: r.name || label(r.id) }) }]
+  const look = async (q: string) => { const r = await searchSymbols(q, src); if (!r.results.length && r.failed[0]) why = r.failed[0].error.message; return r.results }
+  let all = await look(said)
+  if (!all.length && /['’]s$/.test(said)) all = await look(said.slice(0, -2))
+  const r = all[0]
+  if (r) return [{ said, id: r.id, ...(fits(said, r, all) ? {} : { guess: r.name || label(r.id) }) }]
   // "AAPL MSFT NVDA"
   return /^[A-Z.]+(?: [A-Z.]+)+$/.test(said) && !why ? (await Promise.all(said.split(' ').map(w => find(w, src)))).flat() : [{ said, why }]
 }
@@ -44,13 +46,18 @@ async function prepare(a: Ask, src: string): Promise<Ready> {
   if (a.k !== 'screen' && a.names.length > said.length) notes.push(`Only the first ${said.length} are used.`)
   if (a.unread.length) notes.push(`Not understood and left out: ${list(a.unread.map(u => `“${u}”`))}.`)
   if (a.turned) notes.push('That changes the meaning, so please say it another way.')
+  if (a.never) notes.push('Nothing can pass all of this at once, so please say it another way.')
+  notes.push(...(a.notes ?? []))
+  // "Oil above 100" is about a barrel, and there is only a fund.
+  const rules = a.k === 'alert' ? a.conds : a.k === 'test' ? [...a.buy, ...a.sell] : []
+  if (rules.some(c => c.k === 'cmp' && c.a.k === 'price' && c.b.k === 'num')) for (const f of found) if (f.id && /^(?:gold|silver|oil)$/i.test(f.said)) { const q = lastQuote(f.id); notes.push(`“${f.said}” is the fund ${label(f.id)} here${q ? `, which is at ${q.price}` : ''}. That is not the price of ${f.said.toLowerCase()} itself.`) }
   const sym = ids[0] ?? cur.symbol, here = a.k !== 'screen' && !a.names.length, blocked = lost.length > 0 && !ids.length
   let bars = a.interval
   if (bars && !available(a.k === 'screen' ? (DEMO ? 'SIM:QUARTZ' : 'STOCK:AAPL') : sym, bars)) { notes.push(`There are no prices for ${iv(bars).label} here.`); bars = undefined }
   const who = (id: string) => (blocked ? list(lost) : nameOf(id) ? `${label(id)}, ${nameOf(id)}` : label(id)), on = bars ? [size(bars)] : [], charts = () => S.set({ view: 'charts' })
   const apart = a.k === 'alert' && a.apart
   if (apart) notes.push('One alert has the same rule for all its symbols, so please ask for them one at a time.')
-  const done = (title: string, lines: string[], go: (() => void) | undefined): Ready => ({ title, lines, note: notes.join(' '), go: blocked || a.turned || apart || two ? undefined : go })
+  const done = (title: string, body: string[], go: (() => void) | undefined): Ready => ({ title, lines: [...body, ...(a.info ?? [])], note: notes.join(' '), go: blocked || a.turned || a.never || apart || two ? undefined : go })
   switch (a.k) {
     case 'screen': {
       const sector = SECTORS.find(s => s.label === a.src), market = markets().find(m => m.id === a.src), named = DEMO ? undefined : sector ?? market
@@ -63,7 +70,7 @@ async function prepare(a: Ask, src: string): Promise<Ready> {
     case 'alert': {
       if (!a.conds.length) notes.push('Say when, such as “closes above 350” or “RSI falls below 30”.')
       const many = ids.length > 1 ? `${ids.length} symbols` : label(sym)
-      return done(`Set an alert on ${ids.length > 1 ? list(ids.map(label)) : who(sym)}`, [...a.conds.map(tell), size(bars ?? (here ? cur.interval : '1D'))], a.conds.length ? () => S.set({ modal: { k: 'alert', preset: { symbols: ids.length ? ids : [sym], ...(bars ? { interval: bars } : here ? {} : { interval: '1D' }), name: `${many}: ${a.conds.map(tell).join(', ')}`.slice(0, 120), conds: a.conds, freq: a.close ? 'close' : 'once' } } }) : undefined)
+      return done(`Set an alert on ${ids.length > 1 ? list(ids.map(label)) : who(sym)}`, [...a.conds.map(tell), size(bars ?? (here ? cur.interval : '1D')), ...(ids.length > 1 ? ['Each of them is watched on its own'] : [])], a.conds.length ? () => S.set({ modal: { k: 'alert', preset: { symbols: ids.length ? ids : [sym], ...(bars ? { interval: bars } : here ? {} : { interval: '1D' }), name: `${many}: ${a.conds.map(tell).join(', ')}`.slice(0, 120), conds: a.conds, freq: a.close ? 'close' : a.every ? 'bar' : 'once' } } }) : undefined)
     }
     case 'chart': {
       const n = Math.max(1, ids.length)
@@ -75,10 +82,11 @@ async function prepare(a: Ask, src: string): Promise<Ready> {
       })
     }
     case 'compare': {
-      const [first, ...rest] = ids.length > 1 ? ids : [cur.symbol, ...ids]
+      const [first, ...rest] = ids.length > 1 || a.names.length > 1 ? ids : [cur.symbol, ...ids]
+      if (ids.length === 1 && a.names.length > 1 && !lost.length) { notes.push(`${list(said.map(n => `“${n}”`))} are the same stock, ${who(ids[0]).replace(/\.$/, '')}.`); return done('Compare symbols', [], undefined) }
       if (!rest.length || rest[0] === first) { notes.push('Name at least two symbols.'); return done('Compare symbols', [], undefined) }
       const colors = ['#ff9800', '#2962ff', '#ab47bc', '#26a69a', '#ec407a']
-      return done(`Compare ${list([first, ...rest].map(label))}`, ['In percent, in one chart', ...on], () => { charts(); S.cell(cur.id, { symbol: first, ...(bars ? { interval: bars } : {}), mode: 'pct', compares: rest.map((symbol, k) => ({ symbol, color: colors[k % colors.length] })) }) })
+      return done(`Compare ${list([first, ...rest].map(label))}`, [list([first, ...rest].map(s => nameOf(s) || label(s))), 'In percent, in one chart', ...on], () => { charts(); S.cell(cur.id, { symbol: first, ...(bars ? { interval: bars } : {}), mode: 'pct', compares: rest.map((symbol, k) => ({ symbol, color: colors[k % colors.length] })) }) })
     }
     case 'test': {
       if (!a.buy.length) notes.push('Say when to enter, such as “buy when RSI crosses above 30”.')

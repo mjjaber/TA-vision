@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { closed, future } from '../src/engine/calendar'
+import { closed, early, future } from '../src/engine/calendar'
 import { aggregate, DAY, iv } from '../src/engine/intervals'
 import type { Bar } from '../src/engine/types'
 
@@ -20,9 +20,34 @@ describe('calendar', () => {
   })
   it('continues an hourly chart with the hours of a whole session', () => {
     const f = future(hourly('2026-12-31'), iv('1h')); expect(iso(f.time(1), 16)).toBe('2027-01-04T14:30'); expect(iso(f.time(7), 16)).toBe('2027-01-04T20:30'); expect(iso(f.time(8), 16)).toBe('2027-01-05T14:30')
-    // In the middle of a session, and after a short day, the next bars still follow the usual hours.
-    const mid = hourly('2026-12-31').slice(0, -4), short = [...hourly('2026-12-23'), ...hourly('2026-12-24', 1, 4)]
-    expect(iso(future(mid, iv('1h')).time(1), 16)).toBe('2026-12-31T17:30'); expect(iso(future(short, iv('1h')).time(4), 16)).toBe('2026-12-28T14:30')
+    const mid = hourly('2026-12-31').slice(0, -4); expect(iso(future(mid, iv('1h')).time(1), 16)).toBe('2026-12-31T17:30')
+  })
+  it('knows the short days of the US exchanges', () => {
+    const y = (n: number) => Array.from({ length: 366 }, (_, k) => Date.UTC(n, 0, 1) + k * DAY).filter(t => new Date(t).getUTCFullYear() === n && early(t)).map(t => iso(t).slice(5))
+    expect(y(2024)).toEqual(['07-03', '11-29', '12-24']); expect(y(2025)).toEqual(['07-03', '11-28', '12-24']); expect(y(2026)).toEqual(['11-27', '12-24']); expect(y(2027)).toEqual(['11-26'])
+    // They end at one o'clock, whether they are over or still ahead.
+    const short = [...hourly('2026-12-23'), ...hourly('2026-12-24', 1, 4)], f = future(short, iv('1h')), g = future(hourly('2026-12-23'), iv('1h'))
+    expect([1, 2].map(k => iso(f.time(k), 16))).toEqual(['2026-12-28T14:30', '2026-12-28T15:30']); expect(iso(future(short.slice(0, -1), iv('1h')).time(1), 16)).toBe('2026-12-24T17:30')
+    expect([1, 4, 5].map(k => iso(g.time(k), 16))).toEqual(['2026-12-24T14:30', '2026-12-24T17:30', '2026-12-28T14:30'])
+  })
+  /** Sessions of `n` hourly bars that begin at an hour, given in UTC. */
+  const at2 = (end: string, hour: number, n: number, len = 30) => { const out: Bar[] = []; for (let t = at(`${end}T00:00`); out.length < len * n; t -= DAY) if (![0, 6].includes(new Date(t).getUTCDay())) out.unshift(...Array.from({ length: n }, (_, k) => bar(t + (hour + k) * 36e5))); return out }
+  it('keeps the opening hour of an exchange when the clocks change', () => {
+    const open = (b: Bar[]) => iso(future(b, iv('1h')).time(1), 16)
+    expect(open(at2('2026-03-06', 14.5, 7))).toBe('2026-03-09T13:30'); expect(open(at2('2026-10-30', 13.5, 7))).toBe('2026-11-02T14:30')
+    expect(open(at2('2026-03-27', 8, 9))).toBe('2026-03-30T07:00'); expect(open(at2('2026-10-23', 7, 9))).toBe('2026-10-26T08:00')
+    // Tokyo never changes them.
+    expect(open(at2('2026-03-06', 0, 7))).toBe('2026-03-09T00:00')
+  })
+  it('knows that Monday in Sydney begins on Sunday evening in London', () => {
+    const b = at2('2026-08-07', 0, 6), s = b.map(x => bar(x.t - DAY + 23 * 36e5)); expect(iso(future(b, iv('1h')).time(1), 16)).toBe('2026-08-10T00:00')
+    expect(iso(future(s, iv('1h')).time(1), 16)).toBe('2026-08-09T23:00'); expect(iso(future(s, iv('1h')).time(7), 16)).toBe('2026-08-10T23:00')
+  })
+  it('does not put US holidays on other exchanges', () => {
+    expect(iso(future(at2('2026-11-25', 8, 9), iv('1h')).time(1), 16)).toBe('2026-11-26T08:00'); expect(iso(future(at2('2026-12-24', 8, 9), iv('1h')).time(1), 16)).toBe('2026-12-28T08:00')
+  })
+  it('goes on with the next day when the source says that a day is over', () => {
+    const b = at2('2026-12-24', 8, 9).slice(0, -4); expect(iso(future(b, iv('1h')).time(1), 16)).toBe('2026-12-24T13:00'); expect(iso(future(b, iv('1h'), true).time(1), 16)).toBe('2026-12-28T08:00'); expect(iso(future(b, iv('1h'), true).time(2), 16)).toBe('2026-12-28T09:00')
   })
   it('continues weeks and months', () => {
     const d = daily('2026-12-31', 900); expect(iso(future(aggregate(d, iv('1W')), iv('1W')).time(2))).toBe('2027-01-11'); expect(iso(future(aggregate(d, iv('1M')), iv('1M')).time(2))).toBe('2027-02-01')

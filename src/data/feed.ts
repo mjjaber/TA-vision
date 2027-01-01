@@ -89,7 +89,10 @@ export function asOf(symbol: string): number | undefined {
 }
 
 /** Is everything that happened before `t` known here? If not, a bar that should be over may still change. */
-export const whole = (symbol: string, t: number): boolean => (isFormula(symbol) ? parseFormula(symbol)?.syms ?? [] : [symbol]).every(s => providerOf(s)?.whole?.(ticker(s), t) ?? true)
+const parts = (symbol: string) => (isFormula(symbol) ? parseFormula(symbol)?.syms ?? [] : [symbol])
+export const whole = (symbol: string, t: number): boolean => parts(symbol).every(s => providerOf(s)?.whole?.(ticker(s), t) ?? true)
+/** Is this bar the last one of a trading day that is over? False if the source cannot tell. */
+export const over = (symbol: string, from: number, to: number): boolean => { const p = parts(symbol); return p.length > 0 && p.every(s => providerOf(s)?.over?.(ticker(s), from, to) ?? false) }
 /** Can this symbol be shown at this interval? */
 export const available = (symbol: string, key: string) => finest(symbol, [key]) !== undefined
 /** The finest of these intervals that the source of a symbol can give. */
@@ -267,13 +270,13 @@ if (typeof addEventListener !== 'undefined') addEventListener('online', () => se
 /** One-off history for the screener and multi-timeframe table. Served from an open series when there is one. */
 export async function fetchBars(symbol: string, interval: string, limit: number): Promise<Bar[]> {
   const i = iv(interval), open = pool.get(`${symbol}|${i.key}`)
-  if (open?.status === 'ready' && open.bars.length >= Math.min(limit, 200)) return open.bars.slice(-limit)
+  if (open?.status === 'ready' && open.bars.length >= (limit > 300 ? limit : Math.min(limit, 200))) return open.bars.slice(-limit)
   const f = isFormula(symbol) ? parseFormula(symbol) : null
   if (f) return combine(await Promise.all(f.syms.map(s => fetchBars(s, interval, limit))), f.f)
   const p = providerOf(symbol)
   const b = p && baseInterval(i, p.intervals)
   if (!p || !b) throw new FeedError(`No data for ${symbol}`, 'symbol')
-  const raw = await p.history(ticker(symbol), b, { limit: Math.min(1000, Math.ceil((limit * i.ms) / b.ms)) })
+  const raw = await p.history(ticker(symbol), b, { limit: Math.min(limit > 1000 ? 1e5 : 8000, Math.ceil((limit * i.ms) / b.ms)) })
   return (b.key === i.key ? raw : aggregate(raw, i, p.session)).slice(-limit)
 }
 

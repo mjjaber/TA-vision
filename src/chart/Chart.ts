@@ -103,6 +103,8 @@ export class Chart {
   ghostCross: number | null = null
   countdown = true
   live = false
+  /** the trading day of the newest bar is over */
+  done = false
   picking = false
   watermark = ''
   tool: string | null = null
@@ -214,8 +216,8 @@ export class Chart {
   private next: { key: string; f: Future } | null = null
   /** Times right of the newest bar. Worked out again when a bar is added. */
   private future(): Future {
-    const b = this.bars, i = this.iv ?? iv('1m'), key = `${i.key}|${b.length}|${b[0].t}|${b[b.length - 1].t}`
-    if (this.next?.key !== key) this.next = { key, f: future(b, i) }
+    const b = this.bars, i = this.iv ?? iv('1m'), key = `${i.key}|${b.length}|${b[0].t}|${b[b.length - 1].t}|${this.done}`
+    if (this.next?.key !== key) this.next = { key, f: future(b, i, this.done) }
     return this.next.f
   }
   timeAt(i: number): number {

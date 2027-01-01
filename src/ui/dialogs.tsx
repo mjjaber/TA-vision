@@ -90,7 +90,7 @@ function Search({ m }: { m: Extract<NonNullable<Modal>, { k: 'search' }> }) {
     {direct && <button type="button" className="sres on" onClick={() => pick(direct)}><Icon n="candles" /><span><b>{label(direct)}</b><small>Open {direct}</small></span></button>}
     {req && <div className="askr"><button type="button" className={cx('sres', hi === 0 && 'on')} disabled={!req.go} onPointerMove={() => { if (hi) setHi(0) }} onClick={act}><Icon n="spark" /><span><b>{req.title}</b>{req.lines.map((l, k) => <small key={k}>{l}</small>)}</span>{req.go && <em>Enter</em>}</button>{req.note && <p className="note warn" role="status">{req.note}</p>}</div>}
     <div className="sl" ref={list} role="listbox" aria-label="Results">{rows.map((r, k) => <button type="button" role="option" aria-selected={k + off === hi} key={r.id} className={cx('sres', k + off === hi && 'on')} onPointerMove={() => { if (hi !== k + off) setHi(k + off) }} onClick={() => pick(r.id)}><span><b>{label(r.id)}</b><small>{r.name}</small></span><em>{r.kind}{r.kind && r.exchange ? ', ' : ''}{r.exchange}</em></button>)}</div>
-    {!busy && made === `${src}|${q}` && !rows.length && !formula && !direct && !off && (q || src === 'SIM') && !failed.length && <Empty title="No match">{failed.length ? null : hourly() && src === 'STOCK' ? 'This site collects the 500 largest US companies and the main funds and indices.' : 'Try fewer letters, or choose another source.'}</Empty>}
+    {!busy && made === `${src}|${q}` && !rows.length && !formula && !direct && !off && (q || src === 'SIM') && !failed.length && <Empty title={q.trim().split(/\s+/).length > 3 && m.for === 'symbol' ? 'This was not understood' : 'No match'}>{failed.length ? null : q.trim().split(/\s+/).length > 3 && m.for === 'symbol' ? 'No company is called that, and it is no request that this site knows. Try one of these: “stocks with RSI below 30”, “alert me when Apple hits 350”, “buy SPY on a golden cross”.' : hourly() && src === 'STOCK' ? 'This site collects the 500 largest US companies and the main funds and indices.' : 'Try fewer letters, or choose another source.'}</Empty>}
     {failed.length > 0 && <p className="note warn">{failed[0]}</p>}
     {!q && m.for === 'symbol' && <div className="exs"><h3>Or say what you want</h3>{EXAMPLES.map(x => <button type="button" key={x} className="sres" onClick={() => { setQ(x); setHi(0); ref.current?.focus() }}><Icon n="spark" size={15} /><span>{x}</span></button>)}</div>}
     {!q && !DEMO && <p className="note">Formulas work too: <code>STOCK:AAPL / STOCK:MSFT</code>. Put spaces around a minus sign.</p>}
@@ -176,7 +176,7 @@ function AlertEdit({ alert, preset }: { alert?: Alert; preset?: Partial<Alert> }
   const scope = a.symbols.length === 1 ? 'one' : lists.find(l => l.symbols.join() === a.symbols.join())?.id ?? 'custom'
   const save = () => {
     // Changed conditions start fresh, so that old bars do not trigger them.
-    const q = { ...a, active: true, created: Date.now(), checked: {}, seen: {}, done: {} }
+    const q = { ...a, active: true, created: Date.now(), checked: {}, seen: {}, done: {}, off: [] }
     S.set({ alerts: alert ? S.alerts.map(x => (x.id === a.id ? q : x)) : [q, ...S.alerts], modal: null, panel: innerWidth > 1000 ? 'alerts' : S.panel })
     S.toast('Alert is on. Keep this site open in a tab so that it can watch.')
   }
@@ -188,7 +188,7 @@ function AlertEdit({ alert, preset }: { alert?: Alert; preset?: Partial<Alert> }
     <h3>When all of these are true</h3>
     <CondList value={a.conds} onChange={conds => set({ conds })} price={price} min={1} />
     <div className="two">
-      <Field label="Trigger"><select className="in" value={a.freq} onChange={e => set({ freq: e.target.value as Alert['freq'] })}><option value="once">Once, then stop</option><option value="bar">Up to once per bar</option><option value="close">When a bar closes</option></select></Field>
+      <Field label="Trigger"><select className="in" value={a.freq} onChange={e => set({ freq: e.target.value as Alert['freq'] })}><option value="once">{a.symbols.length > 1 ? 'Once for each symbol' : 'Once, then stop'}</option><option value="bar">Up to once per bar</option><option value="close">When a bar closes</option></select></Field>
       <Field label="Stop after"><select className="in" value={a.expires ? 'x' : ''} onChange={e => set({ expires: e.target.value ? Date.now() + +e.target.value * 864e5 : null })}><option value="">Never</option>{a.expires && <option value="x">{new Date(a.expires).toLocaleDateString()}</option>}<option value="1">1 day</option><option value="7">7 days</option><option value="30">30 days</option></select></Field>
     </div>
     <Field label="Name"><input className="in" value={a.name} onChange={e => set({ name: e.target.value })} /></Field>

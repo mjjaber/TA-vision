@@ -20,6 +20,12 @@ export const OPS: { v: Op; label: string; unary?: boolean }[] = [
   { v: 'rise', label: 'rises for N bars', unary: true }, { v: 'fall', label: 'falls for N bars', unary: true },
 ]
 
+/** How many bars back these rules look, as far as their settings say. */
+export const reach = (cs: Cond[]) => Math.max(0, ...cs.flatMap(c => (c.k === 'signal' ? [c.p] : [c.a, c.b].map(o => (o.k === 'ind' ? o.p : {})))).flatMap(p => Object.values(p)).filter((v): v is number => typeof v === 'number'))
+
+/** Do they look at everything there is, such as the highest price ever? */
+export const endless = (cs: Cond[]) => cs.some(c => c.k === 'cmp' && [c.a, c.b].some(o => o.k === 'ind' && o.id === 'prior' && o.p.len === 0))
+
 /** One evaluation pass over a set of bars; indicator outputs are cached between conditions. */
 export class CondEval {
   ctx: CalcCtx

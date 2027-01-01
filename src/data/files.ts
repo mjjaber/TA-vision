@@ -5,7 +5,7 @@
 import { deflateSync, inflateSync, strFromU8, strToU8 } from 'fflate'
 import type { Market } from '../engine/study'
 import type { Bar } from '../engine/types'
-import { plain, starts } from './names'
+import { plain, starts, core } from './names'
 import { FeedError, jitter, loop, type Provider, type Quote, type SymbolInfo, type Ticker } from './provider'
 
 /* ------------------------------------------------------------ format */
@@ -98,11 +98,10 @@ const bars = async (q: Row, part: Part) => (await file(q, part)).bars
 /** Has the past changed, as after a share split? Small corrections do not count. */
 const moved = (was: Bar[], now: Bar[]) => { const by = new Map(now.slice(-400).map(b => [b.t, b.c])); return was.slice(-20, -1).some(b => { const c = by.get(b.t); return c !== undefined && Math.abs(c / b.c - 1) > 0.02 }) }
 let study: { u: string; p: Promise<Market> } | null = null
-/** "The Coca-Cola Company" and "coca cola" are the same to someone who searches. */
 /** Names people use that are not the official ones. */
 const ALSO: Record<string, string[]> = {
   '^GSPC': ['S&P', 'S&P 500', 'SPX', 'SP500', 'MARKET', 'STOCK MARKET'], '^IXIC': ['NASDAQ'], '^NDX': ['NASDAQ 100'], '^DJI': ['DOW', 'DOW JONES'], '^RUT': ['RUSSELL', 'RUSSELL 2000'], '^VIX': ['VIX', 'FEAR INDEX'], '^TNX': ['TREASURY YIELD', 'INTEREST RATE'],
-  GOOGL: ['GOOGLE', 'YOUTUBE'], META: ['FACEBOOK', 'INSTAGRAM', 'WHATSAPP'], GLD: ['GOLD'], SLV: ['SILVER'], USO: ['OIL'], TLT: ['BONDS', 'TREASURY BONDS'], QQQ: ['NASDAQ 100 ETF'], KO: ['COKE'], PEP: ['PEPSI'], C: ['CITI', 'CITIBANK'], MCD: ['MCDONALDS'], PRU: ['PRUDENTIAL'],
+  GOOGL: ['GOOGLE', 'YOUTUBE'], META: ['FACEBOOK', 'INSTAGRAM', 'WHATSAPP'], GLD: ['GOLD'], SLV: ['SILVER'], USO: ['OIL'], TLT: ['BONDS', 'TREASURY BONDS'], QQQ: ['NASDAQ 100 ETF'], KO: ['COKE'], PEP: ['PEPSI'], C: ['CITI', 'CITIBANK'], GE: ['GENERAL ELECTRIC'], TSM: ['TSMC'], MSTR: ['MICROSTRATEGY'], PG: ['P&G'], JNJ: ['J&J'], SCHW: ['SCHWAB'], BAC: ['BOFA'], UPS: ['UNITED PARCEL'], 'BRK-B': ['BERKSHIRE'], HON: ['HONEYWELL'], DIS: ['DISNEY'], MCD: ['MCDONALDS'], PRU: ['PRUDENTIAL'],
 }
 const quote = (q: Row): Ticker => ({ symbol: `STOCK:${q.s}`, name: q.n, price: q.p, chg: q.g, vol: q.v, high: q.h, low: q.l, t: q.t, cap: q.m, sector: q.c })
 
@@ -117,14 +116,15 @@ export const collected: Omit<Provider, 'id' | 'name'> & { list(id: string, n: nu
   stream(sym, i, from, cb, st, keep, redo) {
     st(true)
     const part = i.key as Part, first = got?.by.get(sym)
-    let seen = from, t = first ? stamp(first) : 0, was = first && kept.has(`${at(fileOf(sym, part))}?t=${Math.round(t / 1000)}`) ? file(first, part) : null
+    // The chart may have got the file before, so the first round looks again. That costs nothing when it had the right one.
+    let seen = from, t = 0, was = first && kept.has(`${at(fileOf(sym, part))}?t=${Math.round(stamp(first) / 1000)}`) ? file(first, part) : null
     return loop(async () => {
       try {
         const q = await row(sym)
         if (stamp(q) > t) {
           const x = await file(q, part), old = await was?.catch(() => null)
           if (redo && old && moved(old.bars, x.bars)) { redo(); return jitter(REFRESH) }
-          for (const b of x.bars) if (b.t >= seen) { cb(b); seen = b.t }
+          if (x !== old) for (const b of x.bars) if (b.t >= seen) { cb(b); seen = b.t }
           if (!x.late) { t = stamp(q); was = Promise.resolve(x) }
         }
         st(true)
@@ -135,16 +135,17 @@ export const collected: Omit<Provider, 'id' | 'name'> & { list(id: string, n: nu
   async quotes(syms) { const { by } = await index(); return syms.flatMap((s): Quote[] => { const q = by.get(s); return q ? [quote(q)] : [] }) },
   asOf: sym => got?.by.get(sym)?.t,
   whole: (sym, t) => { const q = got?.by.get(sym); return !!q && (q.t >= t || !!q.z) },
+  // The closing auction can come a little after the last bar.
+  over: (sym, from, to) => { const q = got?.by.get(sym); return !!q?.z && q.t >= from && q.t < to + 36e5 },
   async search(text) {
     const q = text.trim().toUpperCase(), w = plain(text), ws = w.split(' '), { index: x } = await index()
     if (!q) return []
     const score = (r: Row) => {
       const s = r.s.replace('^', ''), full = plain(r.n), also = ALSO[r.s]
-      if (r.s === q || s === q || s === q.replace('.', '-')) return 8
+      if (r.s === q || s === q || s === q.replace(/[. ](?=[A-Z]$)/, '-')) return 8
       if (!w) return 0
       if (also?.includes(w)) return 7.5
-      // "Visa Inc." is called Visa.
-      const short = full.replace(/(?: (?:INC|INCORPORATED|CORP|CORPORATION|COMPANY|CO|PLC|LTD|LIMITED|HOLDINGS?|GROUP|NV|SA|AG|SE))+$/, '')
+      const short = core(r.n)
       const k = Math.max(...[full, short, ...(also ?? [])].map(n => { const k = starts(n, w); return k && k === n.split(' ').length ? 7 : k ? 5 : n.startsWith(w) ? 4 : n.includes(` ${w}`) ? 3 : ws.length > 1 && ws.every(y => n.split(' ').some(v => v.startsWith(y))) ? 2 : n.includes(w) ? 1 : 0 }))
       return Math.max(k, s.startsWith(q) ? 6 : 0)
     }

@@ -3,7 +3,7 @@ import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync }
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { asOf } from '../src/data/feed'
+import { asOf, over } from '../src/data/feed'
 import { collected, fileOf, pack, setFiles, unpack, type Index } from '../src/data/files'
 import { hourly, marketList, marketMap, markets, setHourly, setProxy, yahooProvider } from '../src/data/stocks'
 import { iv } from '../src/engine/intervals'
@@ -107,6 +107,10 @@ describe('collecting', () => {
     // It is back in the list, and then it is gone for good.
     y.w.capless.clear(); y.w.now += DAY; await go(y); expect(index().rows[1].u).toBeUndefined(); y.w.capless.add('BBB'); y.w.now += 2 * DAY; await go(y); expect(index().rows).toHaveLength(3); y.w.now += 4 * DAY; await go(y); expect(index().rows.map(r => r.s)).toEqual(['AAA', 'SPY'])
   })
+  it('keeps a company that is missing in the first run after a long weekend', async () => {
+    const y = yahoo(); await go(y); y.w.now += 4.5 * DAY; y.w.capless.add('BBB'); await go(y); expect(index().rows.map(r => r.s)).toContain('BBB')
+    y.w.capless.clear(); y.w.now += H; await go(y); expect(index().rows.find(r => r.s === 'BBB')!.u).toBeUndefined()
+  })
   it('does not take preferred shares for companies', async () => { const y = yahoo(); y.w.more = ['WFC-PC', 'PBR-A']; await go(y, { largest: 9 }); expect(index().rows.map(r => r.s)).toEqual(['AAA', 'BBB', 'PBR-A', 'SPY']) })
   it('does not put a new price above an old chart', async () => {
     const y = yahoo(); await go(y); const was = index().rows[0]; y.w.now += H; y.w.hollow.add('AAA'); expect(await go(y)).toMatchObject({ updated: 2, failed: ['AAA'] }); expect(index().rows[0]).toEqual(was)
@@ -170,6 +174,17 @@ describe('collecting', () => {
     }
     rmSync(was, { recursive: true })
   })
+  it('completes a chart that was opened from the file before', async () => {
+    const y = yahoo(); await go(y); const before = readFileSync(join(out, fileOf('AAA', '5m'))); y.w.now += H; await go(y)
+    setHourly(true); setFiles('http://site.test/'); let old = true; vi.stubGlobal('fetch', vi.fn(async (u: string) => { const p = new URL(u).pathname.slice(1); return new Response(old && p === 'm/AAA.bin' ? before : readFileSync(join(out, p))) })); vi.useFakeTimers({ now: T + H })
+    const h = await collected.history('AAA', iv('5m'), { limit: 1000 }), got: Bar[] = [], stop = collected.stream('AAA', iv('5m'), h.at(-1)!.t, b => got.push(b), () => {}, () => true); old = false
+    await vi.advanceTimersByTimeAsync(12 * 6e4); stop(); expect(got.at(-1)!.t).toBe(file('AAA', '5m').at(-1)!.t); expect(got).toHaveLength(13)
+  })
+  it('knows that a day is over from the final mark of the list', async () => {
+    const y = yahoo(); await go(y); setHourly(true); setFiles('http://site.test/'); vi.stubGlobal('fetch', serve()); const b = (await collected.history('AAA', iv('1h'), { limit: 300 })).at(-1)!, is = (s: string, t = b.t) => over(s, t, t + H)
+    expect(is('STOCK:AAA')).toBe(false); await go(y, { now: y.w.now + 30 * 6e4 }); setFiles('http://site.test/'); await collected.quotes(['AAA'])
+    expect(is('STOCK:AAA')).toBe(true); expect(is('STOCK:AAA / STOCK:SPY')).toBe(true); expect(is('STOCK:AAA', b.t - 3 * H)).toBe(false); expect(is('STOCK:AAA', b.t + DAY)).toBe(false); expect(is('SIM:ORBIT')).toBe(false); expect(is('')).toBe(false)
+  })
   it('asks again when the host still sends the file before', async () => {
     const y = yahoo(); await go(y); const before = readFileSync(join(out, fileOf('AAA', '5m'))), n = unpack(new Uint8Array(before)).length; y.w.now += H; await go(y)
     setHourly(true); setFiles('http://site.test/'); let old = true; const f = vi.fn(async (u: string) => { const p = new URL(u).pathname.slice(1); return new Response(old && p === 'm/AAA.bin' ? before : readFileSync(join(out, p))) }); vi.stubGlobal('fetch', f)
@@ -184,5 +199,7 @@ describe('collecting', () => {
     const r = (id: string, name: string, alias?: boolean) => ({ id: `STOCK:${id}`, name, ...(alias ? { alias } : {}) })
     for (const [said, x] of [['apple', r('AAPL', 'Apple Inc.')], ["apple's", r('AAPL', 'Apple Inc.')], ['aapl', r('AAPL', 'Apple Inc.')], ['amazon', r('AMZN', 'Amazon.com, Inc.')], ['jp morgan', r('JPM', 'JPMorgan Chase & Co.')], ["mcdonald's", r('MCD', "McDonald's Corporation")], ['johnson and johnson', r('JNJ', 'Johnson & Johnson')], ['att', r('T', 'AT&T Inc.')], ['estee lauder', r('EL', 'The Estée Lauder Companies Inc.')], ['brk.b', r('BRK-B', 'Berkshire Hathaway Inc.')], ['google', r('GOOGL', 'Alphabet Inc.', true)]] as const) expect([said, fits(said, x)]).toEqual([said, true])
     for (const [said, x] of [['trade desk', r('ADSK', 'Autodesk, Inc.')], ['american airlines', r('UAL', 'United Airlines Holdings, Inc.')], ['work', r('WDAY', 'Workday, Inc.')], ['hp', r('HPE', 'Hewlett Packard Enterprise Company')], ['sell', r('DB', 'Deutsche Bank Aktiengesellschaft')]] as const) expect([said, fits(said, x)]).toEqual([said, false])
+    // Several names begin with the same word. The whole name is sure all the same.
+    const all = [r('UAL', 'United Airlines Holdings, Inc.'), r('UNH', 'UnitedHealth Group Incorporated'), r('UPS', 'United Parcel Service, Inc.')]; expect(fits('united', all[0], all)).toBe(false); expect(fits('united airlines', all[0], all)).toBe(true); expect(fits('unitedhealth', all[1], all)).toBe(true); expect(fits('brk b', r('BRK-B', 'Berkshire Hathaway Inc.'))).toBe(true)
   })
 })

@@ -101,15 +101,15 @@ function AnalysisPanel() {
     allDays(sym).then(bars => { if (!off) setPast({ sym, bars }) }, () => {})
     return () => { off = true }
   }, [sym, daily])
-  const whole = daily && past?.sym === sym, next = useMemo(() => {
+  const done = !!r?.done, whole = daily && past?.sym === sym, next = useMemo(() => {
     const b = r?.raw ?? []
     if (b.length < 60) return null
-    const c = ta.from(b, x => x.c), i = b.length - 1, w = pace(b, iv(r!.cell.interval).ms, c), old = whole ? past!.bars.filter(x => x.t < b[0].t) : [], all = old.length ? [...old, ...b] : b, hits = findRules(all), n = all.length - 1
+    const c = ta.from(b, x => x.c), i = b.length - 1, w = pace(b, iv(r!.cell.interval).ms, c, done), old = whole ? past!.bars.filter(x => x.t < b[0].t) : [], all = old.length ? [...old, ...b] : b, hits = findRules(all), n = all.length - 1
     return {
       from: all[0].t, known: w.over(i, 20) > 0, steps: [1, 5, 20].map(h => ({ h, g: ahead(w, c[i], i, h), ok: held(c, w, h) })),
       sig: RULES.flatMap(u => { const at = hits[u.id], k = n - (at.at(-1) ?? -Infinity); return k < 5 ? [{ u, k, o: own(all, at), more: at.length > 1 }] : [] }).sort((x, y) => x.k - y.k),
     }
-  }, [key, whole])
+  }, [key, whole, done])
   // Today's figures would show the future during replay.
   const real = hourly() && !replaying && sym.startsWith('STOCK:'), { d: study } = useStudy(real, false), mark = real ? study?.marks.get(sym) : undefined, test = new Map(study?.m.trial.rules.map(x => [x.id, x]))
   const auto = [['auto_sr', 'Support and resistance'], ['auto_tl', 'Trendlines'], ['auto_patterns', 'Chart patterns'], ['auto_candles', 'Candlestick patterns'], ['auto_div', 'Divergences'], ['auto_smc', 'Market structure'], ['auto_fib', 'Fib retracement'], ['auto_range', 'Expected range'], ['auto_rules', 'Tested signals'], ['auto_signal', 'Signals that agree']].filter(([id]) => indicatorById.has(id))
@@ -153,7 +153,7 @@ function Alerts() {
     <div className="scroll">
       {tab === 'on' ? alerts.length ? alerts.map(a => { const st = alertState(a); return <div className={cx('al', !a.active && 'off')} key={a.id}>
         <button type="button" className="alb" onClick={() => S.set({ modal: { k: 'alert', alert: a } })}><b>{a.name}</b><span>{alertText(a.conds)}</span><small>{a.symbols.length > 1 ? `${a.symbols.length} symbols` : label(a.symbols[0])}, {iv(a.interval).label}. {!a.active ? (a.fired ? 'Triggered and stopped' : 'Paused') : st === 'live' ? 'Watching' : st === 'error' ? 'Source not available' : st === 'other' ? 'Watched by another tab' : st === 'paused' ? 'Not watching here. Keep this layout first' : 'Connecting'}{a.fired > 0 && a.active ? `, triggered ${a.fired}×` : ''}</small></button>
-        <IconBtn n={a.active ? 'pause' : 'play'} size={15} label={a.active ? 'Pause' : 'Turn on'} onClick={() => S.set({ alerts: alerts.map(x => (x.id === a.id ? { ...x, active: !x.active, checked: {}, seen: {}, created: Date.now() } : x)) })} />
+        <IconBtn n={a.active ? 'pause' : 'play'} size={15} label={a.active ? 'Pause' : 'Turn on'} onClick={() => S.set({ alerts: alerts.map(x => (x.id === a.id ? { ...x, active: !x.active, checked: {}, seen: {}, off: [], created: Date.now() } : x)) })} />
         <IconBtn n="trash" size={15} label={`Delete ${a.name}`} onClick={() => S.set({ alerts: alerts.filter(x => x.id !== a.id) })} />
       </div> }) : <Empty title="No alerts yet">Right-click a price on the chart, or use the plus button. There is no limit.</Empty>
       : log.length ? <>{log.map(e => <button type="button" className="lg" key={e.id} onClick={() => S.setSymbol(e.symbol)}><b>{label(e.symbol)}</b><span>{e.text}</span><small>{new Date(e.t).toLocaleString()}{e.missed ? ', while this page was closed' : ''}</small></button>)}<button type="button" className="btn small m" onClick={() => S.set({ log: [] })}>Clear history</button></> : <Empty title="Nothing has triggered yet" />}

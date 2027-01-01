@@ -4,7 +4,7 @@ import { FeedError } from '../src/data/provider'
 import { sim, simMarket } from '../src/data/sim'
 import { isOpen, marketList, marketMap, setProxy, yahooBars, yahooProvider } from '../src/data/stocks'
 import { toolById, TOOLS } from '../src/chart/drawings'
-import type { Cond } from '../src/engine/conditions'
+import { endless, reach, type Cond } from '../src/engine/conditions'
 import { iv } from '../src/engine/intervals'
 import type { Bar } from '../src/engine/types'
 import { crossed, levelOf, missed, missedLevel, webhookBody } from '../src/state/alerts'
@@ -271,6 +271,15 @@ describe('screener and heatmap', () => {
     expect(r.rsi).toBeGreaterThan(0); expect(r.rsi).toBeLessThan(100); expect(r.hi).toBeLessThanOrEqual(0); expect(Math.abs(r.rating)).toBeLessThanOrEqual(1); expect(r.hit).toBe(true)
     expect(scan('S', b, H, [{ k: 'cmp', a: { k: 'price', f: 'close' }, op: '<', b: { k: 'num', v: 0 } }])!.hit).toBe(false)
     expect(scan('S', b.slice(0, 20), H, [])).toBeNull()
+  })
+  it('looks back as far as a rule needs, and leaves out what is too new', async () => {
+    const sma = (len: number): Cond[] => [{ k: 'cmp', a: { k: 'price', f: 'close' }, op: '>', b: { k: 'ind', id: 'sma', p: { len }, plot: 'v' } }], top: Cond[] = [{ k: 'cmp', a: { k: 'price', f: 'close' }, op: '>', b: { k: 'ind', id: 'prior', p: { len: 0 }, plot: 'up' } }]
+    expect(reach(sma(400))).toBe(400); expect(reach([])).toBe(0); expect(endless(sma(400))).toBe(false); expect(endless(top)).toBe(true)
+    // It fell for 600 days and has risen for 100 since: above the averages of 50 and below the one of 400 days.
+    const b = Array.from({ length: 700 }, (_, i) => { const c = i < 600 ? 300 - i * 0.4 : 60 + (i - 600) * 0.3; return { t: i * 864e5, o: c, h: c + 1, l: c - 1, c, v: 1000 } })
+    expect(scan('X', b, 864e5, sma(50))!.hit).toBe(true); expect(scan('X', b, 864e5, sma(400))!.hit).toBe(false); expect(scan('X', b.slice(-350), 864e5, sma(400))).toBeNull(); expect(scan('X', b.slice(-350), 864e5, sma(50))!.hit).toBe(true)
+    // The highest price of the last 100 days is no all-time high.
+    expect(scan('X', b, 864e5, top)!.hit).toBe(false); expect(scan('X', b.slice(-99).map((x, i) => ({ ...x, h: x.c, c: x.c + i })), 864e5, top)!.hit).toBe(true)
   })
   it('counts the move and the volume of the latest session only', () => {
     // 40 sessions of 7 hourly bars. The last one has traded for 3 hours and its third bar is still running.
