@@ -3,7 +3,7 @@ import { asOf, fetchBars, finest, getSeries, isFormula, label, release, whole, t
 import { CondEval, describe, type Cond } from '../engine/conditions'
 import { bucketEnd, iv, type Interval } from '../engine/intervals'
 import type { Bar } from '../engine/types'
-import { leader, uid, useStore, type Alert } from './store'
+import { DEMO, leader, uid, useStore, type Alert } from './store'
 
 /** A plain "price crosses a number" alert, which can be judged on every tick. */
 export function levelOf(a: Pick<Alert, 'conds'>): { op: string; v: number } | null {
@@ -83,8 +83,13 @@ export async function sendWebhook(url: string, msg: string): Promise<string | nu
   try { const r = await fetch(url, { method: 'POST', ...webhookBody(url, msg) }); return r.ok ? null : `The webhook answered with an error (${r.status}).` } catch { return 'The webhook could not be reached. It may not accept requests from a browser.' }
 }
 
-/** Android browsers have the notification setting, but only let installed apps use it. */
-export const canNotify = () => typeof Notification !== 'undefined' && !/Android/i.test(navigator.userAgent)
+/** Phones show a notification only through a service worker, which the single-file demo does not have. */
+export const canNotify = () => typeof Notification !== 'undefined' && (!/Android/i.test(navigator.userAgent) || (!DEMO && 'serviceWorker' in navigator))
+async function notify(title: string, body: string, tag: string) {
+  if (!canNotify() || Notification.permission !== 'granted') return
+  try { const n = new Notification(title, { body, tag }); n.onclick = () => { window.focus(); n.close() }; return } catch { /* a phone */ }
+  try { await navigator.serviceWorker.register('./sw.js'); await (await navigator.serviceWorker.ready).showNotification(title, { body, tag, icon: './icon-192.png' }) } catch { /* It is in the alert log and on the page anyway. */ }
+}
 
 /** `bar` is the bar it happened on, which is stored so that the same event is never reported twice. */
 function fire(a: Alert, symbol: string, price: number, t: number, late: boolean, bar: number) {
@@ -98,7 +103,7 @@ function fire(a: Alert, symbol: string, price: number, t: number, late: boolean,
   s.toast(late ? `Missed while closed: ${msg}` : msg, 'alert')
   if (late) return
   if (a.sound) beep()
-  try { if (canNotify() && Notification.permission === 'granted') new Notification(a.name || label(symbol), { body: msg, tag: a.id + symbol }) } catch { /* Some browsers only allow this from a service worker. */ }
+  void notify(a.name || label(symbol), msg, a.id + symbol)
   if (a.webhook) void sendWebhook(a.webhook, msg).then(e => { if (e) useStore.getState().toast(e, 'error') })
 }
 

@@ -36,11 +36,12 @@ Open <http://localhost:8080>. For development, run `npm run dev` and `npm start 
 | Volume tools | Volume profile, market profile and footprint |
 | Market overview | A heatmap by sector, and a screener with market value, ratings, chart patterns, the change over a week to a year, and your own rules, for now, for any of the last days or for each of them |
 | Bar replay | On any interval, with practice trades |
-| Alerts | Unlimited, on price, drawings, indicators or several conditions, with webhooks |
+| Alerts | Unlimited, on price, drawings, indicators or several conditions, with webhooks and notifications, also on phones |
 | Strategy testing | Ready-made, rule-based or scripted strategies, long and short, over any period you choose, with stops, a limit on how long a trade is held, fees, slippage and an optimiser |
 | Scripts | A Pine-style language for your own indicators and strategies |
 | Formulas | Spreads and ratios, such as `AAPL / MSFT` |
 | Export | CSV, pictures and backup files |
+| App | Install it from the menu of your browser, and it opens in its own window or from the home screen of a phone. It is the same site, always the newest version, and it needs the internet |
 
 It also has paper trading, watchlists, more than 40 drawing tools, light and dark themes, and share links that hold the whole layout.
 
@@ -58,7 +59,7 @@ If a source fails, the chart says so. It never swaps in simulated prices.
 ## Limits
 
 - **Stock prices may be delayed.** On GitHub Pages they can be an hour old, or more when GitHub starts a run late. The chart shows from when they are. With the small server they follow the market, some exchanges with a delay of 15 minutes. Real-time exchange feeds cost money. The Yahoo endpoints are unofficial, can change without notice, and have their own terms, so check those before you run a public site.
-- **Alerts need an open tab.** There is no server to watch prices for you. They are as fresh as the prices, but a level that was only touched between two updates counts too. When you come back, price alerts that were hit while you were away are reported as missed.
+- **Alerts need an open tab.** There is no server to watch prices for you, and a phone stops pages and apps like this one soon after you leave them. They are as fresh as the prices, but a level that was only touched between two updates counts too. When you come back, price alerts that were hit while you were away are reported as missed.
 - **The script language is a subset of Pine Script.** Many simple scripts work as they are. Unsupported functions give an error with the line number.
 - **Short intervals go back a limited time.** Yahoo keeps about 7 days of 1-minute bars, 59 days of 5 to 30 minutes and 2 years of hourly bars. Daily bars go back decades.
 - **Buy and sell volume is an estimate.** Free stock data does not say which trades were buys, so footprints and volume delta are worked out from finer bars and their shape.

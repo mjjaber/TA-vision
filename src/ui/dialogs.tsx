@@ -205,7 +205,7 @@ function AlertEdit({ alert, preset }: { alert?: Alert; preset?: Partial<Alert> }
     <Field label="Name"><input className="in" value={a.name} onChange={e => set({ name: e.target.value })} /></Field>
     <Field label="Message"><input className="in" value={a.note} placeholder={alertText(a.conds)} onChange={e => set({ note: e.target.value })} /></Field>
     <Toggle on={a.sound} onChange={sound => { set({ sound }); if (sound) beep() }}>Play a sound</Toggle>
-    {perm === 'default' && <button type="button" className="btn" onClick={() => void Notification.requestPermission().then(setPerm)}><Icon n="bell" size={16} />Allow desktop notifications</button>}
+    {perm === 'default' && <button type="button" className="btn" onClick={() => void Notification.requestPermission().then(setPerm)}><Icon n="bell" size={16} />Allow notifications</button>}
     {perm === 'denied' && <p className="note">Desktop notifications are blocked in this browser’s site settings. Alerts still show and sound on the page.</p>}
     {!DEMO && <Field label="Webhook" hint="Optional. Sends the message to your phone or chat through ntfy.sh, Discord or Slack."><span className="row"><input className="in" value={a.webhook} placeholder="https://ntfy.sh/your-private-topic" onChange={e => { set({ webhook: e.target.value.trim() }); setHook(null) }} /><button type="button" className="btn" disabled={!/^https?:\/\//.test(a.webhook)} onClick={() => void sendWebhook(a.webhook, 'Test message from TA Vision').then(e => setHook(e ?? 'Test sent.'))}>Test</button></span></Field>}
     {hook && <p className="note" role="status">{hook}</p>}
