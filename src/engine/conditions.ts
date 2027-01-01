@@ -27,7 +27,10 @@ export const reach = (cs: Cond[]) => Math.max(0, ...cs.map(c => (c.past ?? 0) + 
 /** Averages that never quite forget their start need several times their length before they are right. */
 const WINDOW = new Set(['sma', 'wma', 'prior', 'fromhl', 'roc', 'vol', 'rvol', 'donchian', 'bb', 'mom'])
 /** How many bars have to be loaded before these rules are right. */
-export const needs = (cs: Cond[]) => Math.max(0, ...cs.map(c => (c.past ?? 0) + (reach([{ ...c, past: 0 }]) * ((c.k === 'cmp' ? [c.a, c.b] : []).every(o => o.k !== 'ind' || WINDOW.has(o.id) || (o.id === 'madist' && (o.p.type ?? 'SMA') === 'SMA')) && c.k === 'cmp' ? 1.1 : 4))))
+export const needs = (cs: Cond[]) => Math.max(0, ...cs.map(c => {
+  const n = reach([{ ...c, past: 0 }]), plain = c.k === 'cmp' && [c.a, c.b].every(o => o.k !== 'ind' || WINDOW.has(o.id) || (o.id === 'madist' && (o.p.type ?? 'SMA') === 'SMA'))
+  return (c.past ?? 0) + (plain ? Math.round(n * 1.1) + 20 : n * 4)
+}))
 /** Do they look at everything there is, such as the highest price ever? */
 export const endless = (cs: Cond[]) => cs.some(c => c.k === 'cmp' && [c.a, c.b].some(o => o.k === 'ind' && (o.id === 'prior' || o.id === 'fromhl') && o.p.len === 0))
 

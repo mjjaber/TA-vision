@@ -117,7 +117,7 @@ describe('broker', () => {
   })
   it('asks for more bars when an average never quite forgets its start', () => {
     const c = (id: string, p: Record<string, number | string>) => [{ k: 'cmp' as const, a: { k: 'price' as const, f: 'close' }, op: '>' as const, b: { k: 'ind' as const, id, plot: 'v', p } }]
-    expect(needs(c('sma', { len: 400 }))).toBeCloseTo(440); expect(needs(c('ema', { len: 400 }))).toBe(1600); expect(needs(c('madist', { len: 200, type: 'EMA' }))).toBe(800); expect(needs(c('madist', { len: 200, type: 'SMA' }))).toBeCloseTo(220); expect(needs([])).toBe(0)
+    expect(needs(c('sma', { len: 400 }))).toBe(460); expect(needs(c('ema', { len: 400 }))).toBe(1600); expect(needs(c('madist', { len: 200, type: 'EMA' }))).toBe(800); expect(needs(c('madist', { len: 200, type: 'SMA' }))).toBe(240); expect(needs([])).toBe(0)
   })
   it('never spends more than equity at 100%', () => {
     const r = go(flat, { sizeMode: 'percent', size: 100, commission: 1 }, (k, i) => { if (i === 0) k.order('L', 1) })

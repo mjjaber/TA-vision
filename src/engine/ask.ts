@@ -887,7 +887,7 @@ function request(t: string): Ask | null {
   // A company may be called like an interval or an indicator, so a lone word stays a search.
   if ((r.interval || r.inds.length) && (r.said.length || r.inds.length + +!!r.interval > 1 || /\b(?:chart|show|open|add|draw|plot|with)\b/i.test(t))) return { k: 'chart', names: r.said, inds: r.inds, ...rest([r]) }
   if (r.said.length > 1 && r.period && !r.unread.length) return { k: 'compare', names: r.said, ...rest([r]) }
-  if (r.said.length === 1 && r.period) return { k: 'chart', names: r.said, inds: [], ...rest([r]) }
+  if (r.said.length < 2 && r.period && (r.said.length || !r.unread.length)) return { k: 'chart', names: r.said, inds: [], ...rest([r]) }
   if (r.said.length && !r.unread.length && /^(?:please )?(?:show|open|chart|plot|draw|display|pull up)\b(?! text)|\bcharts?$/i.test(t)) return { k: 'chart', names: r.said, inds: [], unread: [] }
   return null
 }

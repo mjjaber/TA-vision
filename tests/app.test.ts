@@ -9,7 +9,7 @@ import { iv } from '../src/engine/intervals'
 import type { Bar } from '../src/engine/types'
 import { crossed, levelOf, missed, missedLevel, webhookBody } from '../src/state/alerts'
 import { allowed, buyingPower, equity, fill, newAccount, onPrice } from '../src/state/paper'
-import { cut, lastDays, stretchOf } from '../src/state/runtime'
+import { CellRuntime, cut, lastDays, stretchOf } from '../src/state/runtime'
 import { passes, grouped, heat, scan, treemap } from '../src/state/scan'
 import { compile, registerScripts } from '../src/state/scripts'
 import { csv, csvCell, decodeLayout, encodeLayout } from '../src/state/share'
@@ -202,6 +202,15 @@ describe('paper trading', () => {
 })
 
 describe('replay', () => {
+  it('takes a new scale together with a new symbol, and loads compared symbols as far back as the chart', async () => {
+    vi.stubGlobal('requestAnimationFrame', (f: () => void) => setTimeout(f, 0)); vi.stubGlobal('cancelAnimationFrame', clearTimeout); const S = useStore.getState(), src = { settings: S.settings, replay: S.replay }, pen = new Proxy({} as Record<string, unknown>, { get: (o, k: string) => o[k] ?? (() => {}), set: (o, k: string, v) => { o[k] = v; return true } })
+    const cell = { ...newCell('SIM:QUARTZ', '1D'), inds: [] }, r = new CellRuntime(cell, src), wait = (f: () => boolean) => vi.waitFor(() => expect(f()).toBe(true), 8000)
+    r.attach(pen as never); await wait(() => r.bars.length > 500); expect(pen.mode).toBe('linear')
+    r.update({ ...cell, symbol: 'SIM:ORBIT', mode: 'pct', type: 'line', compares: [{ symbol: 'SIM:QUARTZ', color: '#fff' }] }, src); expect([pen.mode, pen.type]).toEqual(['pct', 'line'])
+    await wait(() => r.bars.length > 500 && !!r.compareState('SIM:QUARTZ')?.bars.length); const n = r.bars.length, first = r.bars[0].t
+    await r.series!.until(first - 1500 * 24 * H); expect(r.bars.length).toBeGreaterThan(n + 1000); await wait(() => r.compareState('SIM:QUARTZ')!.bars[0].t <= r.bars[0].t)
+    r.destroy()
+  })
   it('shows the nearest bars when a stretch of time has none', () => {
     const D = 24 * H, day = Array.from({ length: 100 }, (_, k) => bar(k * D, 1, 1, 1, 1))
     expect(stretchOf(day, 10.5 * D, 20.5 * D, D)).toEqual({ from: 11 * D, to: 20 * D }); expect(stretchOf(day, 90 * D, 900 * D, D)).toEqual({ from: 90 * D, to: 99 * D })

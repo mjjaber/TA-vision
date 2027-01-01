@@ -148,7 +148,7 @@ describe('requests in words', () => {
     ['show me SPY from 2007 to 2010 with the 200 day average', 'chart · 1D · SPY · SMA 200 · «From 2007 to 2010»'], ['alert me when booking is between 2000 and 2020', 'alert · booking · Close is above 2000 & Close is below 2020'],
     ['backtest golden cross on SPY over the last 10 years', 'test · SPY · Golden cross · then · Death cross · «The last 10 years» · INFO You did not say when to sell, so it is when the opposite happens'],
     ['buy AAPL when rsi below 30 and sell after 5 days since 2015', 'test · 1D · AAPL · RSI 14 is below 30 · then · hold 5 · «Since 2015» · INFO “5 days” is counted as 5 trading days'],
-    ['buy tgt two days after a 52 week low', 'test · 1D · tgt · Close is below the lowest price of the 250 bars before · then · ?2 days'], ['walmart vs target from 2008 to 2012', 'compare · walmart|target · «From 2008 to 2012»'], ['compare walmart to target from march 2008 to june 2012', 'compare · walmart|target · «From March 2008 to June 2012»'], ['apple 2008-2012', 'chart · apple · «From 2008 to 2012»'],
+    ['buy tgt two days after a 52 week low', 'test · 1D · tgt · Close is below the lowest price of the 250 bars before · then · ?2 days'], ['walmart vs target from 2008 to 2012', 'compare · walmart|target · «From 2008 to 2012»'], ['compare walmart to target from march 2008 to june 2012', 'compare · walmart|target · «From March 2008 to June 2012»'], ['apple 2008-2012', 'chart · apple · «From 2008 to 2012»'], ['last 5 years', 'chart · «The last 5 years»'], ['show me this year', 'chart · «This year so far»'],
     ['Century 21', 'search'], ['Since Hardware', 'search'], ['mcdonalds and starbucks', 'search'],
   ]))
   it('counts back from now, from the start of the year and between dates', () => {

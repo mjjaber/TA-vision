@@ -211,9 +211,9 @@ export function pace(bars: Bar[], ms: number, c: Arr = ta.from(bars, b => b.c), 
     for (let i = a; i < z; i++) { const s = i - a; if (Number.isNaN(sq[i])) continue; seen[s] = (seen[s] ?? 0) + 1; v[s] = (v[s] ?? 0) + (sq[i] - (v[s] ?? 0)) / Math.min(30, seen[s]) }
     if (k < start.length - 1 && k) { len.push(z - a); span.push(bars[z - 1].t - bars[a].t) }
   }
-  // An exchange that is open on US holidays has no US half days either.
-  const abroad = n > 0 && start.some(a => closed(bars[a].t))
-  const level = mix(rel), whole = Math.ceil(OPEN / ms), short = start.map(a => n > 0 && !abroad && american(bars[a].t) && early(bars[a].t))
+  // An exchange that is open on US holidays is Toronto, with half a day only on Christmas Eve.
+  const toronto = n > 0 && start.some(a => closed(bars[a].t))
+  const level = mix(rel), whole = Math.ceil(OPEN / ms), short = start.map(a => n > 0 && american(bars[a].t) && early(bars[a].t, toronto))
   return {
     daily: false,
     over(i, h) {

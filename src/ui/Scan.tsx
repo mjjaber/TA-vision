@@ -79,19 +79,20 @@ export function Screener() {
       if (quiet && same) return
       newest.current = key
     } catch (e) { if (id === run.current) { setSt({ done: 0, total: 0, fail: 0, err: e as FeedError }); setRows([]) } return }
-    const out: ScanRow[] = [], jobs = [...list], sim = src === 'SIM', far = endless(conds) ? (sim ? 5000 : 2e4) : Math.max(300, Math.ceil(needs(conds)) + 20, over + 20)
+    const out: ScanRow[] = [], jobs = [...list], far = endless(conds) ? 2e4 : Math.max(300, needs(conds), over + 20)
     let done = 0, fail = 0, why = ''
     const work = async () => {
       for (let j = jobs.shift(); j !== undefined && id === run.current; j = jobs.shift()) {
-        try { const r = scan(j.symbol, await fetchBars(j.symbol, i, far), iv(i).ms, conds, j.chg === undefined ? undefined : { chg: j.chg, vol: j.vol, cap: j.cap, name: j.name, strength: j.strength }, undefined, over); if (r) out.push(r); else fail++ } catch (e) { fail++; why ||= (e as Error).message }
+        // Simulated prices are worked out on the spot, so the page needs breaks to answer.
+        const sim = j.symbol.startsWith('SIM:')
+        try { const r = scan(j.symbol, await fetchBars(j.symbol, i, sim ? Math.min(far, 5000) : far), iv(i).ms, conds, j.chg === undefined ? undefined : { chg: j.chg, vol: j.vol, cap: j.cap, name: j.name, strength: j.strength }, undefined, over); if (r) out.push(r); else fail++ } catch (e) { fail++; why ||= (e as Error).message }
         done++
-        // Simulated prices are worked out on the spot, so the page needs a break to answer.
         if (sim) await new Promise(r => setTimeout(r))
         if (id === run.current && (done % 6 === 0 || done === list.length)) { setRows([...out]); setSt({ done, total: list.length, fail, why, at: done === list.length ? Date.now() : undefined }) }
       }
     }
     working.current = true
-    await Promise.all(Array.from({ length: 6 }, work))
+    await Promise.all(Array.from({ length: src === 'SIM' ? 1 : 6 }, work))
     if (id === run.current) { working.current = false; if (list.length) last = { cfg, key: newest.current, rows: [...out], st: { done, total: list.length, fail, why, at: Date.now() } } }
     if (!list.length && id === run.current) { setRows([]); setSt({ done: 0, total: 0, fail: 0, at: Date.now() }) }
   }

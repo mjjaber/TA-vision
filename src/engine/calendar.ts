@@ -25,10 +25,10 @@ function holidays(y: number): Set<number> {
 }
 export const closed = (day: number) => { const d = new Date(day), w = d.getUTCDay(); return w === 0 || w === 6 || holidays(d.getUTCFullYear()).has(Math.floor(day / DAY) * DAY) }
 
-/** Days on which the US stock exchanges close at one o'clock: before Independence Day, after Thanksgiving, and on Christmas Eve. */
-export const early = (day: number) => {
+/** Days on which the US stock exchanges close at one o'clock: before Independence Day, after Thanksgiving, and on Christmas Eve. Toronto only knows the last of them. */
+export const early = (day: number, toronto = false) => {
   const t = Math.floor(day / DAY) * DAY, d = new Date(t), m = d.getUTCMonth(), n = d.getUTCDate(), w = d.getUTCDay()
-  return !closed(t) && ((m === 6 && n === 3 && w < 5) || (m === 10 && t - DAY === nth(d.getUTCFullYear(), 10, 4, 4)) || (m === 11 && n === 24))
+  return !closed(t) && ((!toronto && ((m === 6 && n === 3 && w < 5) || (m === 10 && t - DAY === nth(d.getUTCFullYear(), 10, 4, 4)))) || (m === 11 && n === 24))
 }
 const H = 36e5
 /** Does a session that starts at this time belong to the US exchanges? */
@@ -96,15 +96,15 @@ function after(bars: Bar[], i: Interval): ((t: number, done: boolean) => number)
   if (at.slice(1).some((x, k) => x - at[k] < i.ms * 0.9) || at[at.length - 1] >= DAY * 1.5) return null
   // In Sydney Monday begins on Sunday evening in London, so the middle of a session tells its day.
   const mid = (at[0] + at[at.length - 1]) / 2, dayOf = (d: number) => Math.floor((d + mid) / DAY) * DAY, weekend = days.some(d => [0, 6].includes(new Date((d[0] + d[d.length - 1]) / 2).getUTCDay()))
-  // Toronto opens with New York, but works on Thanksgiving and not for half a day after it.
-  const zone = zoneOf(from, at[0]), us = zone === 'us' && american(most[0]) && (weekend || !days.some(d => closed(d[0]))), shut = (d: number) => !weekend && (zone === 'us' ? closed : abroad)(dayOf(d)), past = at[at.length - 1] - at[0] >= OPEN
+  // Toronto opens with New York, but works on Thanksgiving and the whole day after it.
+  const zone = zoneOf(from, at[0]), us = zone === 'us' && american(most[0]), toronto = us && !weekend && days.some(d => closed(d[0])), shut = (d: number) => !weekend && (zone === 'us' ? closed : abroad)(dayOf(d)), past = at[at.length - 1] - at[0] >= OPEN
   let known = NaN, list: number[] = []
   /** The bar times of a day: an hour earlier or later after the clocks change, and fewer before some holidays. */
   const on = (d: number) => {
     if (d === known) return list
     const move = (summer(zone, from) - summer(zone, d)) * H
     known = d
-    return (list = (us && early(d) ? at.filter(q => q - at[0] < SHORT || (past && q - at[0] === SHORT)) : at).map(q => q + move))
+    return (list = (us && early(d, toronto) ? at.filter(q => q - at[0] < SHORT || (past && q - at[0] === SHORT)) : at).map(q => q + move))
   }
   return (t, done) => {
     const day = Math.floor(t / DAY) * DAY

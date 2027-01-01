@@ -34,6 +34,7 @@ describe('calendar', () => {
     // It opens with New York, but works on Thanksgiving.
     const us = hourly('2026-11-25'), open = [...us, ...us.slice(-7).map(b => bar(b.t + DAY))]
     expect([1, 5, 8].map(k => iso(future(open, iv('1h')).time(k), 16))).toEqual(['2026-11-27T14:30', '2026-11-27T18:30', '2026-11-30T14:30'])
+    expect(early(Date.UTC(2026, 11, 24), true)).toBe(true); expect(early(Date.UTC(2026, 10, 27), true)).toBe(false); expect(early(Date.UTC(2025, 6, 3), true)).toBe(false)
     expect([1, 5].map(k => iso(future(us, iv('1h')).time(k), 16))).toEqual(['2026-11-27T14:30', '2026-11-30T14:30'])
   })
   /** Sessions of `n` hourly bars that begin at an hour, given in UTC. */
