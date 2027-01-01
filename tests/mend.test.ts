@@ -16,12 +16,22 @@ describe('events that the source gets wrong', () => {
   it('adds a spin-off that is missing, in the prices, the dividends and the events', () => {
     const b = mendBars('TRP', bars('2024-10-02', 48.37, 44.03)), e = mendEvents('TRP', ev([], [['2024-09-27', 0.65], ['2024-12-31', 0.573]]))
     expect(b[4].c).toBeCloseTo(48.37 / 1.0989); expect(b[5].c).toBe(44.03); expect(b[4].h).toBeCloseTo((48.37 * 1.01) / 1.0989); expect(b[4].v).toBe(100)
-    expect(e.split.at(-1)).toEqual([day('2024-10-02'), 1.0989]); expect(parted('TRP', e.split.at(-1)!)).toEqual([1, 1.0989]); expect(e.div.map(d => d[1])).toEqual([expect.closeTo(0.65 / 1.0989, 5), 0.573])
+    expect(e.split.at(-1)).toEqual([day('2024-10-02'), 1.0989]); expect(parted('TRP', e.split.at(-1)!)).toEqual([1, 1.0989])
+    // The source had already done so with the older dividends of this one, but not with those of others.
+    expect(e.div.map(d => d[1])).toEqual([0.65, 0.573]); expect(mendEvents('NVS', ev([], [['2023-03-09', 3.469], ['2024-03-07', 3.777]])).div.map(d => d[1])).toEqual([expect.closeTo(3.469 / 1.0556, 5), 3.777])
   })
   it('does nothing once the source has mended it', () => {
     const b = bars('2024-10-02', 44.02, 44.03); expect(mendBars('TRP', b)).toEqual(b)
     const e = ev([['1998-07-10', 1.247], ['2024-10-03', 1.1]], [['2024-09-27', 0.59]]); expect(mendEvents('TRP', e)).toEqual(e)
     const v = bars('2015-08-18', 60, 59.8); expect(mendBars('VTR', v)).toEqual(v); expect(mendEvents('VTR', ev([['2015-08-18', 1.142]], [['2015-06-03', 0.69]])).div[0][1]).toBe(0.69)
+  })
+  it('only makes up the difference where the source divided by too little, and lists what it left out', () => {
+    const b = mendBars('BHP', bars('2015-05-19', 43.15, 41.01)), e = mendEvents('BHP', ev([['2022-06-02', 1.121]], [['2015-03-11', 1.04849], ['2015-09-09', 1.10615]]))
+    expect(b[5].c / b[4].c - 1).toBeCloseTo(-0.0374, 3); expect(e.split).toContainEqual([day('2015-05-19'), 1.0685]); expect(e.div[0][1] * 1.0685 * 1.121).toBeCloseTo(1.24, 4); expect(e.div[1][1]).toBe(1.10615)
+    const m = bars('2016-03-14', 12, 12.72), x = mendEvents('MT', ev([['2017-05-22', 1 / 3]], [['2010-08-20', 0.407467], ['2015-05-07', 0.457317]])); expect(mendBars('MT', m)).toEqual(m)
+    expect(x.split.slice(0, 2)).toEqual([[day('2011-01-26'), 1.055], [day('2016-03-14'), 1.312]]); expect((x.div[0][1] * 1.055 * 1.312) / 3).toBeCloseTo(0.188, 5); expect((x.div[1][1] * 1.312) / 3).toBeCloseTo(0.2, 5)
+    // Warrants are no cash.
+    expect(mendEvents('AIG', ev([], [['2011-01-20', 8.7], ['2013-09-10', 0.1]]))).toEqual(ev([['2011-01-20', 1.2056]], [['2013-09-10', 0.1]]))
   })
   it('takes a part of the company out of the dividends', () => {
     const e = mendEvents('MO', ev([['1997-04-11', 3]], [['2007-03-13', 0.86], ['2007-04-02', 21.909], ['2008-03-17', 0.75], ['2008-03-31', 51.06], ['2008-06-12', 0.29]]))
@@ -50,6 +60,18 @@ describe('the growth of dividends', () => {
     div.push([at(2026, 6, 20), 0.9]); div.sort((a, b) => a[0] - b[0]); const p = payer(div, now)!; expect(p.extra).toBeCloseTo(0.9); expect(p.grew).toBeCloseTo(0, 6)
     // A larger one in its place is a raise.
     const up = div.filter(d => d[1] !== 0.9).map(([t, a]): [number, number] => [t, t >= at(2026, 9) ? 0.9 : a]); expect(payer(up, now)!.extra).toBe(0)
+  })
+  it('finds the usual payment inside a special one', () => {
+    const q = (y0: number, big: [number, number, number][]) => { const d: [number, number][] = []; for (let y = y0; y <= 2026; y++) for (const m of [3, 6, 9, 12]) d.push([at(y, m), big.find(b => b[0] === y && b[1] === m)?.[2] ?? 1 + (y - y0) * 0.1]); return d }
+    // Of 7.5, 1.3 is what it pays in every quarter.
+    const p = payer(q(2023, [[2026, 3, 7.5]]), now)!; expect(p.extra).toBeCloseTo(6.3); expect(p.year - p.extra).toBeCloseTo(5.1)
+    // Five years ago, one of four was far larger. What the others were tells the growth.
+    const is = (big: [number, number, number][]) => payer(q(2019, big), now)!.grew!; expect(is([[2021, 9, 3.5], [2020, 9, 3.4]])).toBeCloseTo(is([]), 1)
+  })
+  it('knows who pays twice a year at uneven distances', () => {
+    const d = ([[2022, 4], [2022, 8], [2023, 4], [2023, 8], [2024, 4], [2024, 8], [2025, 1], [2025, 4], [2026, 4], [2026, 8]] as const).map(([y, m]): [number, number] => [at(y, m), 0.5]); expect(payer(d, now)!.often).toBe(2)
+    // One that has changed to every quarter is not held back by older years.
+    expect(payer([...d.slice(0, 8), ...[2, 5, 8, 11].map((m): [number, number] => [at(2026, m), 0.2])], now)!.often).toBe(4)
   })
   it('compares years of a monthly payer by what was paid in all when there are more payments', () => {
     const div: [number, number][] = []; for (let y = 2020; y <= 2026; y++) { for (let m = 1; m <= 12; m++) div.push([at(y, m), 0.01]); if (y > 2023) for (const m of [3, 6, 9, 12]) div.push([at(y, m, 25), 0.05]) }

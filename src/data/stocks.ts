@@ -1,6 +1,6 @@
-import { bucketStart, iv, type Interval } from '../engine/intervals'
+import { aggregate, bucketStart, iv, type Interval } from '../engine/intervals'
 import { converted } from '../engine/dividends'
-import { mendBars, mendEvents } from '../engine/mend'
+import { mendBars, mendEvents, touched } from '../engine/mend'
 import type { Bar, Events } from '../engine/types'
 import { collected } from './files'
 import { learn } from './names'
@@ -104,14 +104,16 @@ const live: Omit<Provider, 'id' | 'name'> = {
     if (to <= floor) return []
     // Markets trade about a fifth of the time, so ask for a longer window than bars × interval.
     // A long weekend has to fit in as well.
-    const want = span ? Math.max(floor, to - Math.max(6 * 864e5, limit * i.ms * 5)) : Math.max(0, to - limit * i.ms * 1.5)
+    const build = i.ms > 864e5 && touched(sym), start = to - limit * i.ms * 1.5
+    const want = span ? Math.max(floor, to - Math.max(6 * 864e5, limit * i.ms * 5)) : Math.max(0, build ? bucketStart(start, i) : start)
     const part = async (from: number) => {
-      try { return (await yChart(sym, i, Math.ceil(from / MIN) * MIN, to)).bars.filter(b => b.t < to) }
+      try { return (await yChart(sym, build ? iv('1D') : i, Math.ceil(from / MIN) * MIN, to)).bars.filter(b => b.t < to) }
       // This is how Yahoo says that a stock was not listed yet.
       catch (e) { if (/doesn.t exist for startDate/i.test((e as Error).message)) return []; throw e }
     }
     const got = await part(want)
-    return mendBars(sym, got.length || want <= floor ? got : await part(floor))
+    const bars = mendBars(sym, got.length || want <= floor ? got : await part(floor))
+    return build ? aggregate(bars, i, true) : bars
   },
   stream(sym, i, from, cb, st, keep) {
     // The history has just arrived, so the first question can wait.

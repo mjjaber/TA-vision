@@ -978,8 +978,8 @@ function drawn(t: string): Ask | null {
 
 /** What a request asks for, or null if it is no request but, say, the name of a company. */
 export function ask(text: string): Ask | null {
-  // At the end, “charts”, “graph” and “CHART” are the same as “chart”, and no part of a name.
-  const t = tidy(text).replace(/(?<=[^ ] )(?:charts|graphs?|CHARTS?|GRAPHS?|Charts?|Graphs?)(?=[ .?!]*$)/, 'chart')
+  // At the end, before “of” and at the beginning, “charts”, “graph” and “CHART” are the same as “chart”, and no part of a name.
+  const t = tidy(text).replace(/(?<=[^ ] )(?:charts|graphs?|CHARTS?|GRAPHS?|Charts?|Graphs?)(?=[ .?!]*$)/, 'chart').replace(/(?<![\w-])(?:graphs?|GRAPHS?|CHARTS?|Graphs?|Charts?)(?= (?:of|for|OF|FOR) )|^(?:(?:graphs?|GRAPHS?|Graphs?)(?= )|CHARTS?(?= [A-Z^]))/, 'chart').replace(/(?<=\bchart )(?:OF|FOR)(?= )/, w => w.toLowerCase())
   if (t.length < 3 || !/[a-z]/i.test(t)) return null
   // A whole sentence in capitals says nothing about which words are tickers.
   if (!/[a-z]/.test(t) && /\b(?:WHEN|IF|ME|THE|ABOVE|BELOW|STOCKS|WITH|SHOW|BUY|SELL|CROSS|[A-Z]+ ON [A-Z]+)\b/.test(t)) return ask(t.replace(/\b[A-Z']+\b/g, w => w.toLowerCase()))

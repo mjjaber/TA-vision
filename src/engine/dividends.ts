@@ -108,27 +108,34 @@ export function payer(div: Events['div'], now: number): Payer | null {
   const n = div.length
   if (!n) return null
   // A special payment often comes within days of a usual one, so short gaps do not count.
-  const gaps = div.slice(-9).map((d, i, a) => (i ? (d[0] - a[i - 1][0]) / DAY : NaN)).filter(x => x > 20), gap = median(gaps), often = !gaps.length ? 1 : gap < 45 ? 12 : gap < 135 ? 4 : gap < 270 ? 2 : 1
+  const gaps = div.slice(-9).map((d, i, a) => (i ? (d[0] - a[i - 1][0]) / DAY : NaN)).filter(x => x > 20), gap = median(gaps)
   const last = div[n - 1], sum = (a: Events['div']) => a.reduce((s, x) => s + x[1], 0), odd = special(div), usual = div.filter((_, i) => !odd[i])
+  // Once or twice a year at uneven distances can look like every quarter, so two full years with the same number of payments count more.
+  const of = (back: number) => usual.filter(d => new Date(d[0]).getUTCFullYear() === new Date(now).getUTCFullYear() - back).length, few = of(1) > 0 && of(1) < 3 && of(1) === of(2) && usual.filter(d => d[0] > last[0] - 345 * DAY).length <= of(1)
+  const often = few ? of(1) : !gaps.length ? 1 : gap < 45 ? 12 : gap < 135 ? 4 : gap < 270 ? 2 : 1
   // The dates move by some days from year to year, and for who pays once a year by more. The payment of a year before the last one does not count again.
   const from = Math.max(now - (now - last[0] > 379 * DAY ? 400 : 379) * DAY, last[0] - 345 * DAY), year = div.filter(d => d[0] > from), over = !year.length
   // All of a year up to its last payment. Of twelve, one can slip into the next year.
-  const yearTo = (to: number): [number, number, number] => {
+  const yearTo = (to: number): [number, number, Events['div']] => {
     const z = usual.reduce((a, d) => (Math.abs(d[0] - to) < Math.abs(a - to) ? d[0] : a), -Infinity), within = (days: number) => usual.filter(d => d[0] <= z && d[0] > z - days * DAY)
     // Who pays once or twice a year, and now at another time of the year: everything that was paid around then.
-    if (often < 4 && z - to > 90 * DAY) { const a = usual.filter(d => d[0] > to - 320 * DAY && d[0] < to + 45 * DAY); return [to, a.length ? sum(a) : NaN, a.length] }
+    if (often < 4 && z - to > 90 * DAY) { const a = usual.filter(d => d[0] > to - 320 * DAY && d[0] < to + 45 * DAY); return [to, a.length ? sum(a) : NaN, a] }
     // A date that moved by some weeks must not bring in a payment of the year before. Of twelve, the first would be lost.
     const a = within(345).length > 9 ? within(345) : within(320)
-    return [z, Math.abs(z - to) < (180 / often + 60) * DAY && a.length >= often * 0.9 ? sum(a) : NaN, a.length]
+    return [z, Math.abs(z - to) < (180 / often + 60) * DAY && a.length >= often * 0.9 ? sum(a) : NaN, a]
   }
-  const [t1, now1, n1] = yearTo(last[0]), [t0, was1, n0] = yearTo(last[0] - 5 * 365.25 * DAY)
+  // What one of four payments was above the others, if it was far above them: a special one that was paid together with a usual one.
+  const above = (a: Events['div']) => { const v = a.map(x => x[1]).sort((x, y) => x - y); return often === 4 && v.length === 4 && v[3] > 2.5 * v[1] && v[2] < 1.25 * v[0] ? v[3] - v[1] : 0 }
+  const [t1, sum1, a1] = yearTo(last[0]), [t0, sum0, a0] = yearTo(last[0] - 5 * 365.25 * DAY), n1 = a1.length, n0 = a0.length, only = !above(a1) !== !above(a0), now1 = only ? sum1 - above(a1) : sum1, was1 = only ? sum0 - above(a0) : sum0
   // Of twelve payments, one can fall out of a year. With more than that, the amounts are not all alike, so only their sum tells.
   const each = often === 12 && Math.max(n0, n1) < 14 && Math.abs(n1 - n0) < 2, is = each ? now1 / n1 : now1, was = each ? was1 / n0 : was1
   const years = new Map<number, number>()
   for (const [t, a] of div) { const y = new Date(t).getUTCFullYear(); years.set(y, (years.get(y) ?? 0) + a) }
   // Years without a payment belong in the row too.
   for (let y = new Date(div[0][0]).getUTCFullYear(); y < new Date(now).getUTCFullYear(); y++) if (!years.has(y)) years.set(y, 0)
-  return { often, year: sum(year), extra: sum(div.filter((d, i) => odd[i] && d[0] > from)), last, grew: !over && was > 0 && is > 0 && t1 > t0 ? ((is / was) ** ((365.25 * DAY) / (t1 - t0)) - 1) * 100 : null, years: [...years].sort((a, b) => a[0] - b[0]), over }
+  // A usual payment that is missing around a special one is a part of it.
+  const near = (365 / often) * 0.6 * DAY, within = (t: number, a: number) => { const b = usual.filter(d => d[0] <= t).at(-1); return b && t - b[0] > near && !usual.some(d => Math.abs(d[0] - t) <= near) ? Math.min(a, b[1]) : 0 }
+  return { often, year: sum(year), extra: div.reduce((x, [t, a], i) => (odd[i] && t > from ? x + a - within(t, a) : x), 0), last, grew: !over && was > 0 && is > 0 && t1 > t0 ? ((is / was) ** ((365.25 * DAY) / (t1 - t0)) - 1) * 100 : null, years: [...years].sort((a, b) => a[0] - b[0]), over }
 }
 /** Did it pay until not long ago? Then a missing payment may also be a gap in the source. */
 export const lately = (p: Payer, now: number) => p.over && now - p.last[0] < 3 * 365.25 * DAY

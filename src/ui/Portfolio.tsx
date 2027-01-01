@@ -112,12 +112,14 @@ function Paste({ done }: { done: () => void }) {
       if (!a?.bars.length && d.name) { const n = await named(d.name); if (n) { k = n; a = await get(k) } }
       ok.set(d.ticker, { k, a })
     }))
+    let turned = 0
     const fail = new Set<string>(), fine: { raw: string; deal: Deal }[] = []
     for (const d of r.deals) {
       const { k, a } = ok.get(d.ticker)!, t = d.t ?? today(), b = a?.bars.length && t >= a.bars[0].t ? barOf(a, t) : null, p = d.price ?? (b && a ? cents(b.c * splitsSince(a.ev.split, t)) : null)
       if (!a?.bars.length || p === null || t > today() + DAY) { fail.add(d.raw); no.push(`${d.name ?? d.ticker}${a?.bars.length ? (p === null ? ', no price for that day' : ', a day to come') : d.name ? ', no single stock has that name here' : ', not found here'}`) }
       else {
         const x = d.price === null || d.t === null ? { qty: d.qty, price: p } : onDay({ qty: d.qty, price: p }, b, splitsSince(a.ev.split, t))
+        if (x.qty !== d.qty) turned++
         fine.push({ raw: d.raw, deal: { id: uid(), symbol: `${SRC}:${k}`, qty: +x.qty.toPrecision(12), price: +x.price.toPrecision(10), t } })
       }
     }
@@ -125,7 +127,7 @@ function Paste({ done }: { done: () => void }) {
     for (const x of fine) if (!fail.has(x.raw)) out.push(x.deal)
     for (const raw of fail) for (let i = r.deals.filter(d => d.raw === raw).length / (r.deals.some(d => d.raw === raw && d.trip) ? 2 : 1); i > 0; i--) left.push(raw)
     setBusy(false)
-    if (out.length) { S.set({ deals: [...useStore.getState().deals, ...out] }); S.toast(`${out.length} ${out.length === 1 ? 'entry' : 'entries'} added.`) }
+    if (out.length) { S.set({ deals: [...useStore.getState().deals, ...out] }); S.toast(`${out.length} ${out.length === 1 ? 'entry' : 'entries'} added.${turned ? ` ${turned === 1 ? 'One was' : `${turned} were`} in the number of shares after later splits, and ${turned === 1 ? 'is' : 'are'} kept in the shares of that day.` : ''}`) }
     // Only what is missing stays in the box, so that nothing is added twice. It is still read the way the whole file was.
     if (no.length || r.bad.length) { setWay(r.way); setText([...(r.heading ? [r.heading] : []), ...left, ...r.bad].join('\n')); setLost([...new Set(no)]) } else done()
   }

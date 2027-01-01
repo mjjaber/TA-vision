@@ -20,7 +20,7 @@ const EVENTS: Record<string, [string, number, number, number, number?][]> = {
   // Splits that the price shows beyond doubt.
   TRV: [['1986-06-09', 1, 2, 1, 0.479]], MRSH: [['1980-11-12', 1, 2, 1, 0.484]],
   // Listed as a dividend.
-  A: [['2006-11-01', 1, 1, 1.0613, 0.958]], C: [['1995-10-03', 1.00402, 1, 1.00402], ['2002-08-21', 1, 1, 1.0724, 0.96]], CAH: [['2009-09-01', 1, 1, 1.3927, 0.726]], COR: [['2007-08-01', 1, 1, 1.0306, 0.98]], CVS: [['1996-10-16', 1, 1, 1.1549, 0.866]], GLW: [['1997-01-14', 1, 1, 1.1905, 0.852]], HPQ: [['2000-06-05', 1, 1, 1.281, 0.847]], HUM: [['1993-03-08', 1, 1, 3.2653, 0.344]],
+  A: [['2006-11-01', 1, 1, 1.0613, 0.958]], C: [['1995-10-03', 1.00402, 1, 1.00402], ['2002-08-21', 1, 1, 1.0724, 0.96]], CAH: [['2009-09-01', 1, 1, 1.3927, 0.726]], COR: [['2007-08-01', 1, 1, 1.0306, 0.98]], CVS: [['1996-10-16', 1, 1, 1.1549, 0.866]], GLW: [['1997-01-14', 1, 1, 1.1905, 0.852]], HPQ: [['2000-06-05', 1, 1, 1.281, 0.847]], HUM: [['1993-03-08', 1, 1, 3.2653, 0.344]], AIG: [['2011-01-20', 1, 1, 1.2056, 0.846]],
   LHX: [['1999-11-08', 1, 1, 1.1773, 0.926]], MDLZ: [['2012-10-02', 1, 1, 1.5, 0.659]], MMM: [['1996-07-16', 1, 1, 1.039, 0.996]], MO: [['2007-04-02', 1, 1, 1.3325, 0.777], ['2008-03-31', 1, 1, 3.2424, 0.301]], MRK: [['2003-08-20', 1, 1, 1.0566, 0.97]], MS: [['2007-07-02', 1, 1, 1.2047, 0.85]], PEP: [['1997-10-07', 1, 1, 1.0865, 0.964]], PUK: [['2019-11-01', 1, 1, 1.1491, 0.877]],
   QCOM: [['1998-09-24', 1, 1, 1.0224, 0.939]], ROK: [['1997-10-01', 1, 1, 1.1404, 0.88], ['1999-01-04', 1, 1, 1.24, 0.847], ['2001-07-02', 1, 1, 2.6092, 0.386]], SLB: [['1999-12-31', 1, 1, 1.1274, 0.963]], TMO: [['2001-08-09', 1, 1, 1.0407, 0.984], ['2001-11-16', 1, 1, 1.117, 0.921]], VLO: [['1997-08-01', 1, 1, 1.4701, 0.67]],
   // The split is there, and the part that was handed out on the same day is a dividend for an old share.
@@ -28,13 +28,15 @@ const EVENTS: Record<string, [string, number, number, number, number?][]> = {
   // The wrong number, and here the number upside down.
   FWONA: [['2016-04-18', 1.42399, 0.25, 8.21, 0.694], ['2023-07-20', 1.018, 1, 1.018]], FWONK: [['2016-04-18', 1.36594, 0.25, 8.43, 0.648], ['2023-07-20', 1.017, 1, 1.017]], VTR: [['2015-08-18', 0.8757, 1, 1.142, 0.764]],
   // No split at all, and nothing handed out. The second one was paid in cash, which is listed as a dividend as well.
-  BN: [['2012-05-01', 1.12341, 1, 1, 1.138], ['2016-06-20', 1.016, 1, 1.016]], CNQ: [['2022-08-22', 1.021, 1, 1, 1.002]],
+  BN: [['2012-05-01', 1.12341, 1, 1, 1.138], ['2016-06-20', 1.016, 1, 1.016], ['2021-06-28', 1.007, 1, 1.007]], CNQ: [['2016-06-01', 1.013, 1, 1.013], ['2022-08-22', 1.021, 1, 1, 1.002]],
   // The number is right, but does not tell what happened: several shares became one, and a part was handed out on the same day,
   HON: [['2016-10-03', 1.00533, 1, 1.00533], ['2018-10-01', 1.011, 1, 1.011], ['2026-06-29', 0.9535, 0.5, 1.907]], HLT: [['2017-01-04', 0.487329, 1 / 3, 1.462]], MSI: [['2011-01-04', 0.247372, 1 / 7, 1.7316]], VOD: [['2014-02-24', 0.981, 6 / 11, 1.7985]],
   // a part was handed out, by a small number,
   DIS: [['2007-06-13', 1.01368, 1, 1.01368]], VZ: [['2008-04-01', 1.00465, 1, 1.00465]], OXY: [['2016-02-25', 1.0017, 1, 1.0017]],
+  // the older prices and dividends were divided, but the event is not listed (MT 2016: rights to new shares),
+  HWM: [['2020-04-01', 1.304, 1, 1.304]], MT: [['2011-01-26', 1.055, 1, 1.055], ['2016-03-14', 1.312, 1, 1.312]], BX: [['2015-10-01', 1.019, 1, 1.019]],
   // or there were new shares, by an uneven number.
-  ASX: [['2018-04-18', 1, 1.25, 1, 0.811]], ITUB: [['2025-12-29', 1.03, 1.03, 1]], NWG: [['2008-09-10', 1.025, 1.025, 1]], BHP: [['2001-07-13', 2.0651, 2.0651, 1], ['2002-07-15', 1, 1, 1.0533, 0.931], ['2015-05-19', 1, 1, 1.082, 0.95]], DELL: [['2018-12-28', 1.806, 1.806, 1]], LMT: [['1995-03-16', 1.63, 1.63, 1]], FER: [['2014-11-04', 1.024, 1.024, 1]], BAP: [['1996-04-19', 1.175, 1.175, 1]], IRM: [['2014-09-26', 1.082, 1.082, 1]],
+  ASX: [['2018-04-18', 1, 1.25, 1, 0.811]], ITUB: [['2025-12-29', 1.03, 1.03, 1]], NWG: [['2008-09-10', 1.025, 1.025, 1]], BHP: [['2001-07-13', 2.0651, 2.0651, 1], ['2002-07-15', 1, 1, 1.0533, 0.931], ['2015-05-19', 1.055, 1, 1.0685, 0.95]], DELL: [['2018-12-28', 1.806, 1.806, 1]], LMT: [['1995-03-16', 1.63, 1.63, 1]], FER: [['2014-11-04', 1.024, 1.024, 1]], BAP: [['1996-04-19', 1.175, 1.175, 1]], IRM: [['2014-09-26', 1.082, 1.082, 1]],
 }
 /** Payments that are wrong: the day, by what to multiply the amount, and the right day. 0 for what was no dividend of this company. */
 const PAYMENTS: Record<string, [string, number, string?][]> = {
@@ -48,7 +50,9 @@ const PAYMENTS: Record<string, [string, number, string?][]> = {
   TMUS: [['2013-05-01', 2]], ASML: [['2007-10-01', 9 / 8], ['2012-11-29', 1 / 0.77]], NGG: [['2017-05-17', 12 / 11, '2017-05-22']],
 }
 /** The older prices were divided here, but the event is not listed. */
-const UNLISTED = new Set(['ASML 2012-11-29'])
+const UNLISTED = new Set(['ASML 2012-11-29', 'BHP 2015-05-19', 'HWM 2020-04-01', 'MT 2011-01-26', 'MT 2016-03-14', 'BX 2015-10-01', 'CNQ 2016-06-01', 'BN 2021-06-28'])
+/** Here the source forgot the older prices, but not the older dividends. */
+const PAID = new Set(['TRP 2024-10-02'])
 /** Here cash was paid on the day on which a part was handed out. */
 const CASH = new Set(['TJX 1989-06-15'])
 /** What comes before is not the price of this stock, or a mix of two. */
@@ -73,10 +77,13 @@ export function mendEvents(symbol: string, e: Events): Events {
     if (add ? at >= 0 : at < 0 || near(k, 1, 1e-4)) continue
     split = [...split.filter((_, i) => i !== at), ...(near(now, 1, 1e-6) ? [] : [[t, +now.toPrecision(7)] as [number, number]])].sort((a, b) => a[0] - b[0])
     // What is handed out is in the splits now, so it is no dividend any more.
-    div = div.filter(x => x[0] !== t || g === 1 || CASH.has(`${s} ${d}`)).map(x => (x[0] < t && !near(k, 1, 1e-4) ? [x[0], +(x[1] * k).toPrecision(6)] : x))
+    div = div.filter(x => x[0] !== t || g === 1 || CASH.has(`${s} ${d}`)).map(x => (x[0] < t && !near(k, 1, 1e-4) && !PAID.has(`${s} ${d}`) ? [x[0], +(x[1] * k).toPrecision(6)] : x))
   }
   return { div: div.sort((a, b) => a[0] - b[0]), split }
 }
+
+/** Is there something about the older prices of this stock here? Then weeks and months have to be built from its days: the source's own ones mix both sides of an event. */
+export const touched = (symbol: string) => { const s = key(symbol); return !!(EVENTS[s] || PRICES[s] || START[s]) }
 
 /** The prices of the source, corrected: older ones are lowered by what was handed out. */
 export function mendBars(symbol: string, bars: Bar[]): Bar[] {

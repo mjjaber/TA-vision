@@ -346,7 +346,7 @@ describe('requests in words', () => {
     ['alert me when Apple rises just above 300', 'alert · Apple · Close crosses above 300 · ?just'],
     ['alert me when Apple is just below 300', 'alert · Apple · Close is below 300 · ?just'],
     ['stocks that rise just over 5% today', 'screen · ?just over 5%/rise'],
-    ['Iron Mountain charts', 'chart · Iron Mountain'], ['IRON MOUNTAIN CHART', 'chart · IRON MOUNTAIN'], ['tesla graph', 'chart · tesla'], ['compare KO and PEP charts', 'compare · KO|PEP'],
+    ['Iron Mountain charts', 'chart · Iron Mountain'], ['IRON MOUNTAIN CHART', 'chart · IRON MOUNTAIN'], ['tesla graph', 'chart · tesla'], ['weekly graph of Nvidia', 'chart · 1W · Nvidia'], ['CHART AAPL', 'chart · AAPL'], ['GRAPH OF KO', 'chart · KO'], ['graph of KO vs PEP', 'compare · KO|PEP'], ['compare KO and PEP charts', 'compare · KO|PEP'],
   ]))
   it('knows companies with a word such as energy in their names', () => {
     for (const [t, n] of [['report on Duke Energy', 'Duke Energy'], ['does CVS Health pay a dividend', 'CVS Health'], ['stocks like Micron Technology', 'Micron Technology'], ['report on LOW', 'LOW'], ["seasonality of Lowe's Companies", "Lowe's Companies"]]) expect([t, ask(t)]).toMatchObject([t, { k: 'go', view: 'report', names: [n] }])

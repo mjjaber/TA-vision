@@ -218,6 +218,11 @@ Open Positions,Data,Summary,Stocks,USD,KO,"1,200",59.98`, a = readDeals(ib)
     expect(onDay({ qty: 10, price: 481.7 }, bar, 10)).toEqual({ qty: 10, price: 481.7 }); expect(onDay({ qty: 100, price: 48.17 }, bar, 10)).toEqual({ qty: 10, price: 481.7 })
     expect(onDay({ qty: 10, price: 150 }, bar, 10)).toEqual({ qty: 10, price: 150, odd: true }); expect(onDay({ qty: 10, price: 50 }, bar, 1)).toEqual({ qty: 10, price: 50 }); expect(onDay({ qty: 10, price: 5 }, null, 1)).toEqual({ qty: 10, price: 5 })
   })
+  it('takes the price of a sale from what it brought, and lists sorted by kind', () => {
+    const one = readDeals('Symbol,Quantity,Date Acquired,Date Sold,Cost Basis,Proceeds\nAAPL,10,05/01/2023,06/14/2024,1685.00,2124.90'); expect(one.deals.map(d => [d.qty, d.price])).toEqual([[10, 168.5], [-10, 212.49]]); expect(one.bad).toEqual([])
+    expect(readDeals('Ticker,Shares,Avg price,Type\nKO,100,59.98,Dividend\nNVDA,10,48,Growth\nVTI,5,200,ETF').deals.map(d => d.ticker)).toEqual(['KO', 'NVDA', 'VTI']); expect(readDeals('Date,Ticker,Shares,Price,Type\n2024-01-03,KO,100,59.98,Dividend').deals).toEqual([])
+    expect(readDeals('Ticker,Count,Price,Date\nAAPL,10,168.50,2023-05-01').deals[0]).toMatchObject({ qty: 10, price: 168.5 })
+  })
   it('takes the name of a company where there is no ticker, and headings in other languages', () => {
     const short = (s: string) => readDeals(s).deals.map(d => [d.ticker, d.name, d.qty, d.price, new Date(d.t ?? 0).toISOString().slice(0, 10)])
     expect(short('Datum,Tijd,Product,ISIN,Aantal,Koers,,Waarde\n14-06-2024,16:00,APPLE INC,US0378331005,-5,"212,4000",USD,"1062,00"')).toEqual([['APPLE INC', 'APPLE INC', -5, 212.4, '2024-06-14']])

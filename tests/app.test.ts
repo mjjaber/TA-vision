@@ -89,6 +89,15 @@ describe('live feed parsing', () => {
     // Dates follow the exchange: Tokyo weeks start on Sunday in UTC.
     expect(new Date(yahooBars(mk(['2026-12-20T15:00:00Z'], [[1, 1, 1, 1, 1]], { gmtoffset: 32400 }), iv('1W'))[0].t).getUTCDate()).toBe(21)
   })
+  it('builds weeks and months from corrected days where the source is wrong about a day', async () => {
+    setProxy('http://proxy.test'); const asked: string[] = []
+    vi.stubGlobal('fetch', async (u: string) => {
+      const q = new URL(u).searchParams; asked.push(q.get('interval')!); const ts: number[] = []; for (let t = Date.UTC(2008, 1, 1, 14, 30); t < Date.UTC(2008, 4, 1); t += 864e5) if (new Date(t).getUTCDay() % 6) ts.push(t / 1000)
+      const c = ts.map(t => (t * 1000 < Date.UTC(2008, 2, 31) ? 73.8 : 22.2)); return new Response(JSON.stringify({ chart: { result: [{ meta: { gmtoffset: 0 }, timestamp: ts, indicators: { quote: [{ open: c, high: c, low: c, close: c, volume: c.map(() => 10) }] } }] } }))
+    })
+    for (const k of ['1W', '1M']) { const b = await yahooProvider.history('MO', iv(k), { limit: 50, end: Date.UTC(2008, 4, 1) }); expect(b.length).toBeGreaterThan(2); for (const x of b) { expect(x.c).toBeCloseTo(x.t < Date.UTC(2008, 2, 1) ? 22.76 : x.c > 22.5 ? 22.76 : 22.2, 1); expect(x.h).toBeLessThan(23) } }
+    await yahooProvider.history('KO', iv('1W'), { limit: 50, end: Date.UTC(2008, 4, 1) }); expect(asked).toEqual(['1d', '1d', '1wk']); setProxy('')
+  })
   it('reads Yahoo bars, skips empty ones and explains a missing proxy', async () => {
     setProxy('http://proxy.test')
     vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ chart: { result: [{ meta: {}, timestamp: [1767364200, 1767450600, 1767537000], indicators: { quote: [{ open: [1, null, 2], high: [3, null, 4], low: [0.5, null, 1], close: [2, null, 3], volume: [5, null, 6] }] } }] } })))
