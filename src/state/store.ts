@@ -6,6 +6,7 @@ import { DEFAULT_SETTINGS } from '../engine/backtest'
 import type { Cond } from '../engine/conditions'
 import { defaults, indicatorById } from '../engine/indicators'
 import type { Params } from '../engine/types'
+import { retryFailed } from '../data/feed'
 import { setProxy, setTwelveKey } from '../data/stocks'
 import * as clean from './clean'
 import { EXAMPLES } from './examples'
@@ -27,6 +28,8 @@ export interface Alert {
   checked: Record<string, number>
   /** Price at that time, per symbol. */
   seen?: Record<string, number>
+  /** Time of the newest bar that has fired, per symbol, so that a reload does not report it again. */
+  done?: Record<string, number>
   fired: number; lastFired: number | null
   /** Price of a plain level alert, so that it can be drawn and dragged on the chart. */
   level?: number
@@ -129,7 +132,7 @@ export const PERSIST = ['layouts', 'cur', 'active', 'settings', 'lists', 'list',
 
 const obj = (x: unknown): x is Record<string, any> => !!x && typeof x === 'object' && !Array.isArray(x)
 const oneOf = <T>(x: unknown, ok: readonly T[], or: T): T => (ok.includes(x as T) ? (x as T) : or)
-const strings = (x: unknown, n: number) => clean.list(x).filter((v): v is string => typeof v === 'string' && v.length < 200).slice(0, n)
+const strings = (x: unknown, n: number) => clean.list(x).filter((v): v is string => typeof v === 'string' && v.length < 2000).slice(0, n)
 
 export function cleanAlert(x: any): Alert | null {
   const symbols = clean.symbols(x?.symbols), conds = clean.conds(x?.conds)
@@ -137,8 +140,8 @@ export function cleanAlert(x: any): Alert | null {
   const times = (v: unknown) => Object.fromEntries(Object.entries(obj(v) ? v : {}).filter(([k, t]) => symbols.includes(k) && Number.isFinite(t))) as Record<string, number>
   return {
     id: clean.text(x.id, 40) || uid(), name: clean.text(x.name, 120, 'Alert'), symbols, interval: clean.interval(x.interval, '1D'), conds, freq: oneOf(x.freq, ['once', 'bar', 'close'] as const, 'once'),
-    active: !!x.active, created: clean.num(x.created, 0, 4e12, Date.now()), expires: x.expires == null ? null : clean.num(x.expires, 0, 4e12, 0), note: clean.text(x.note, 500), webhook: /^https?:\/\//.test(x.webhook) ? clean.text(x.webhook, 500) : '', sound: x.sound !== false,
-    checked: times(x.checked), seen: times(x.seen), fired: clean.num(x.fired, 0, 1e9, 0), lastFired: x.lastFired == null ? null : clean.num(x.lastFired, 0, 4e12, 0), ...(Number.isFinite(x.level) ? { level: x.level } : {}),
+    active: !!x.active, created: clean.num(x.created, 0, 4e12, Date.now()), expires: x.expires == null ? null : clean.num(x.expires, 0, 4e12, 0), note: clean.text(x.note, 500), webhook: typeof x.webhook === 'string' && /^https?:\/\//.test(x.webhook) ? clean.text(x.webhook, 500) : '', sound: x.sound !== false,
+    checked: times(x.checked), seen: times(x.seen), done: times(x.done), fired: clean.num(x.fired, 0, 1e9, 0), lastFired: x.lastFired == null ? null : clean.num(x.lastFired, 0, 4e12, 0), ...(Number.isFinite(x.level) ? { level: x.level } : {}),
   }
 }
 function cleanAccount(x: any, or: Account): Account {
@@ -167,7 +170,7 @@ function cleanSettings(x: any, or: Settings): Settings {
   for (const k of ['grid', 'countdown', 'watermark', 'magnet', 'stayInTool', 'hideDrawings'] as const) if (typeof x[k] === 'boolean') r[k] = x[k]
   let tz = or.tz
   if (typeof x.tz === 'string') try { if (x.tz !== 'local') new Intl.DateTimeFormat('en', { timeZone: x.tz }); tz = x.tz } catch { /* not a time zone */ }
-  return { ...r, theme: oneOf(x.theme, ['dark', 'light'] as const, or.theme), up: clean.color(x.up, or.up), down: clean.color(x.down, or.down), tz, proxy: /^https?:\/\//.test(x.proxy) ? clean.text(x.proxy, 300) : '', tdKey: clean.text(x.tdKey, 100) }
+  return { ...r, theme: oneOf(x.theme, ['dark', 'light'] as const, or.theme), up: clean.color(x.up, or.up), down: clean.color(x.down, or.down), tz, proxy: typeof x.proxy === 'string' && /^https?:\/\//.test(x.proxy) ? clean.text(x.proxy, 300) : '', tdKey: clean.text(x.tdKey, 100) }
 }
 
 /** Saved state with every part checked. Anything malformed is dropped or replaced instead of stopping the app. */
@@ -177,10 +180,10 @@ export function restore(raw: string | null): Persisted {
   try { s = JSON.parse(raw ?? 'null') } catch { /* start fresh */ }
   if (!obj(s)) return base
   const layouts = clean.list(s.layouts).map(cleanLayout).filter((l): l is Layout => !!l)
-  const lists = clean.list(s.lists).filter(obj).map((l): Watchlist => ({ id: clean.text(l.id, 40) || uid(), name: clean.text(l.name, 60, 'List'), symbols: clean.symbols(l.symbols) }))
+  const lists = clean.list(s.lists).filter(obj).map((l): Watchlist => ({ id: clean.text(l.id, 40) || uid(), name: clean.text(l.name, 60, 'List'), symbols: clean.symbols(l.symbols) })).map((l, k): Watchlist => (l.symbols.length || !clean.list(clean.list(s.lists)[k]?.symbols).length ? l : { ...l, symbols: [...MAIN] }))
   const m: Persisted = {
     layouts: layouts.length ? layouts : base.layouts, cur: clean.text(s.cur, 60), active: clean.num(s.active, 0, 15, 0) | 0, settings: cleanSettings(s.settings, base.settings), lists: lists.length ? lists : base.lists, list: clean.text(s.list, 60),
-    alerts: clean.list(s.alerts).map(cleanAlert).filter((a): a is Alert => !!a), log: clean.list(s.log).filter(obj).slice(0, 300).map(e => ({ id: clean.text(e.id, 40) || uid(), t: clean.num(e.t, 0, 4e12, 0), name: clean.text(e.name, 120), symbol: clean.text(e.symbol, 200), text: clean.text(e.text, 500), ...(e.missed ? { missed: true } : {}) })),
+    alerts: clean.list(s.alerts).map(cleanAlert).filter((a): a is Alert => !!a), log: clean.list(s.log).filter(obj).slice(0, 300).map(e => ({ id: clean.text(e.id, 40) || uid(), t: clean.num(e.t, 0, 4e12, 0), name: clean.text(e.name, 120), symbol: clean.text(e.symbol, 2000), text: clean.text(e.text, 500), ...(e.missed ? { missed: true } : {}) })),
     scripts: Array.isArray(s.scripts) ? s.scripts.filter((e: any) => obj(e) && typeof e.id === 'string' && typeof e.source === 'string').slice(0, 200).map((e: any) => ({ id: e.id.slice(0, 40), name: clean.text(e.name, 120, 'Script'), source: e.source.slice(0, 200000) })) : base.scripts,
     templates: clean.list(s.templates).filter(obj).slice(0, 200).map(t => ({ name: clean.text(t.name, 60, 'Template'), inds: clean.indicators(t.inds, uid) })), favInds: Array.isArray(s.favInds) ? strings(s.favInds, 300) : base.favInds,
     favIvs: Array.isArray(s.favIvs) ? [...new Set(strings(s.favIvs, 40).map(k => clean.interval(k, '')).filter(Boolean))] : base.favIvs, panel: s.panel === null ? null : oneOf(s.panel, ['watch', 'analysis', 'alerts', 'trade', 'objects'] as const, base.panel as 'watch'), dock: oneOf(s.dock, ['tester', 'script', 'data', null] as const, null), dockH: clean.num(s.dockH, 120, 2000, base.dockH),
@@ -195,11 +198,13 @@ export function restore(raw: string | null): Persisted {
 export function cleanLayout(x: any): Layout | null {
   if (!obj(x) || !Array.isArray(x.cells)) return null
   const t = newLayout('', []), ids = new Set<string>()
+  // Charts whose source is gone get different stocks, unless they all showed the same one.
+  const lost = [...new Set(x.cells.filter((c: any) => obj(c) && !clean.symbol(c.symbol)).map((c: any) => String(c.symbol)))]
   const cells: Cell[] = x.cells.filter((c: any) => obj(c) && typeof c.symbol === 'string').slice(0, 16).map((c: any): Cell => {
     let id = clean.text(c.id, 40)
     if (!id || ids.has(id)) id = uid()
     ids.add(id)
-    return { id, symbol: clean.symbol(c.symbol) ?? MAIN[0], interval: clean.interval(c.interval, '1D'), type: clean.chartType(c.type), mode: clean.scaleMode(c.mode), invert: !!c.invert, inds: clean.indicators(c.inds, uid), compares: clean.compares(c.compares), weights: clean.weights(c.weights), box: clean.num(c.box, 0.1, 20, 1) }
+    return { id, symbol: clean.symbol(c.symbol) ?? MAIN[lost.indexOf(c.symbol) % MAIN.length], interval: clean.interval(c.interval, '1D'), type: clean.chartType(c.type), mode: clean.scaleMode(c.mode), invert: !!c.invert, inds: clean.indicators(c.inds, uid), compares: clean.compares(c.compares), weights: clean.weights(c.weights), box: clean.num(c.box, 0.1, 20, 1) }
   })
   if (!cells.length) return null
   const g = GRIDS.find(q => q.id === x.grid) ?? GRIDS[0], s = obj(x.sync) ? x.sync : {}
@@ -209,8 +214,10 @@ export function cleanLayout(x: any): Layout | null {
 
 const load = () => { try { return localStorage.getItem(KEY) } catch { return null } }
 
+/** What was saved, or a fresh start if it cannot be read. The unreadable text is kept under another name. */
+function first(): Persisted { const raw = load(); try { return restore(raw) } catch { try { localStorage.setItem(`${KEY}:unreadable`, raw ?? '') } catch { /* no room */ } return restore(null) } }
 export const useStore = create<State>()((set, get) => ({
-  ...restore(load()),
+  ...first(),
   tool: null, selected: null, modal: null, toasts: [], maxed: false, undo: [], redo: [], guest: false, popped: false,
   replay: { on: false, picking: false, now: 0, playing: false, speed: 2, trades: [], pos: 0, avg: 0, pnl: 0 },
   set: p => set(p),
@@ -264,24 +271,70 @@ export function setGrid(id: string) {
 
 const apply = (s: Settings) => { setProxy(s.proxy); setTwelveKey(s.tdKey) }
 apply(useStore.getState().settings)
+/* ------------------------------------------------------------ saving, with several windows open at once */
+
+const mine = (s: Persisted): Persisted => Object.fromEntries(PERSIST.map(k => [k, s[k]])) as unknown as Persisted
+/** What this window had when it last agreed with storage. Anything that is no longer the same object was changed here. */
+let synced = mine(useStore.getState())
+/** What storage held then. */
+let stored = load()
+const withIds = (x: unknown): x is { id: string }[] => Array.isArray(x) && x.every(e => obj(e) && typeof e.id === 'string')
+/** Bring two sets of changes together. What only one side changed is taken from that side. If both did, this window wins. */
+export function merge<T>(base: T, here: T, there: T, deep = true): T {
+  if (here === base || there === undefined) return there === undefined ? here : there
+  if (withIds(here) && withIds(there)) {
+    const b = new Map((withIds(base) ? base : []).map(x => [x.id, x])), t = new Map(there.map(x => [x.id, x])), h = new Set(here.map(x => x.id))
+    return [...here.filter(x => t.has(x.id) || x !== b.get(x.id)).map(x => (t.has(x.id) ? merge(b.get(x.id), x, t.get(x.id), deep) : x)), ...there.filter(x => !h.has(x.id) && !b.has(x.id))] as T
+  }
+  if (deep && obj(here) && obj(there) && obj(base)) return Object.fromEntries([...new Set([...Object.keys(there), ...Object.keys(here)])].map(k => [k, merge((base as any)[k], (here as any)[k], (there as any)[k], false)])) as T
+  return here
+}
+/** Alerts and settings are merged field by field. A layout or an account only makes sense as a whole. */
+function mergeAll(here: Persisted, there: Partial<Persisted>): Persisted {
+  const r = Object.fromEntries(PERSIST.map(k => [k, merge<any>(synced[k], here[k], there[k], k === 'alerts' || k === 'settings')])) as unknown as Persisted
+  if (r.log !== here.log) r.log = [...r.log].sort((a, b) => b.t - a.t).slice(0, 300)
+  if (!r.layouts.length) r.layouts = here.layouts
+  if (!r.layouts.some(l => l.id === r.cur)) { r.cur = r.layouts[0].id; r.active = 0 }
+  return r
+}
 let timer: ReturnType<typeof setTimeout> | null = null
 let full = false
 /** True while taking over changes saved by another tab, so that they are not saved straight back. */
 let adopting = false
-export function save() {
+/** `all` replaces what is stored, also what other windows have changed. */
+export function save(all = false) {
   const s = useStore.getState()
   if (s.guest) return
-  try { localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(PERSIST.map(k => [k, s[k]])))); full = false } catch { if (!full) { full = true; s.toast('Browser storage is full or blocked, so changes are not being saved. Export your layouts to keep them.', 'error') } }
+  const now = load()
+  let out = mine(s)
+  if (!all && now !== null && now !== stored) try { const t = JSON.parse(now); if (obj(t)) out = mergeAll(out, t) } catch { /* damaged, so it is replaced */ }
+  try { const raw = JSON.stringify(out); localStorage.setItem(KEY, raw); synced = mine(s); full = false; if (all || now === null || now === stored) stored = raw } catch { if (!full) { full = true; s.toast('Browser storage is full or blocked, so changes are not being saved. Export your layouts to keep them.', 'error') } }
+}
+/** Take over what another window saved. One that is on screen keeps its own charts. */
+export function adopt(raw: string, hidden: boolean) {
+  const s = useStore.getState(), n = restore(raw), all = mergeAll(mine(s), n), keys: readonly (keyof Persisted)[] = hidden ? PERSIST : ['alerts', 'log', 'account', 'lists', 'scripts', 'templates', 'settings']
+  adopting = true
+  useStore.setState({ ...Object.fromEntries(keys.map(k => [k, all[k]])), ...(hidden && all.layouts !== s.layouts ? { undo: [], redo: [] } : {}) })
+  adopting = false
+  synced = { ...synced, ...Object.fromEntries(keys.map(k => [k, n[k]])) }
+  if (hidden) stored = raw
 }
 useStore.subscribe((s, p) => {
-  if (s.settings !== p.settings) apply(s.settings)
+  if (s.settings !== p.settings) { apply(s.settings); if (s.settings.proxy !== p.settings.proxy || s.settings.tdKey !== p.settings.tdKey) retryFailed() }
   if (adopting || !PERSIST.some(k => s[k] !== p[k])) return
   if (timer) clearTimeout(timer)
   timer = setTimeout(() => { timer = null; save() }, 400)
 })
+/** Put other data in place of everything that is saved here. A shared layout that is open makes way for it. */
+export function replaceAll(p: Persisted) {
+  useStore.setState({ ...p, guest: false, undo: [], redo: [], modal: null })
+  if (typeof history !== 'undefined') history.replaceState(null, '', location.pathname + location.search)
+  save(true)
+}
 /** Keep a shared layout: add it to what is stored now, which other tabs may have changed since this page opened. */
 export function keepShared() {
   const l = layoutOf(useStore.getState()), now = restore(load())
+  synced = mine(now); stored = load()
   useStore.setState({ ...now, layouts: [...now.layouts.filter(x => x.id !== l.id), l], cur: l.id, active: 0, guest: false })
   // The address carried the layout so that a reload would show it again. Now it is stored instead.
   if (typeof history !== 'undefined') history.replaceState(null, '', location.pathname + location.search)
@@ -293,11 +346,6 @@ if (typeof addEventListener !== 'undefined') {
   addEventListener('pagehide', () => { if (timer) { clearTimeout(timer); timer = null; save() } })
   addEventListener('storage', e => {
     if (e.key !== KEY || !e.newValue || useStore.getState().guest) return
-    const n = restore(e.newValue)
-    adopting = true
-    // A tab in the background follows the one in use. The one in use only takes alert results.
-    if (document.hidden) useStore.setState({ ...n, undo: [], redo: [] })
-    else if (!leader.on) useStore.setState({ alerts: n.alerts, log: n.log })
-    adopting = false
+    adopt(e.newValue, document.hidden)
   })
 }

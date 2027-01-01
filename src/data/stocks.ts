@@ -1,5 +1,6 @@
 import { bucketStart, type Interval } from '../engine/intervals'
 import type { Bar } from '../engine/types'
+import { collected } from './files'
 import { learn } from './names'
 import { FeedError, getJson, jitter, loop, type Provider, type Quote, type Ticker } from './provider'
 
@@ -10,6 +11,13 @@ const BUILT_IN = String(import.meta.env?.VITE_STOCK_PROXY ?? '')
 let own = ''
 const trim = (u: string) => u.trim().replace(/\/+$/, '')
 export const setProxy = (url: string) => { own = trim(url) }
+/** Was this copy of the site built to read prices that are collected on a schedule, instead of asking for them live? */
+let files = import.meta.env?.VITE_PRICES === 'files'
+export const setHourly = (on: boolean) => { files = on }
+/** True while prices come from those files. A live connection, once there is one, takes their place. */
+export const hourly = () => files && !own && !trim(BUILT_IN)
+/** Does this copy of the site come with a live connection? */
+export const builtIn = () => !!trim(BUILT_IN)
 const here = () => (typeof location !== 'undefined' ? location.origin : '')
 const local = () => typeof location !== 'undefined' && /^(localhost|127\.|\[::1\]|192\.168\.|10\.)/.test(location.hostname)
 const notConnected = () => new FeedError(
@@ -23,8 +31,8 @@ async function yahoo(path: string) {
 }
 
 /** This is a stock site: funds and indices count, currencies, futures and coins do not. */
-const KINDS: Record<string, string> = { EQUITY: 'Stock', ETF: 'Fund', MUTUALFUND: 'Fund', INDEX: 'Index' }
-const tidy = (n: unknown) => String(n ?? '').split(/\s{2,}/)[0].trim()
+export const KINDS: Record<string, string> = { EQUITY: 'Stock', ETF: 'Fund', MUTUALFUND: 'Fund', INDEX: 'Index' }
+export const tidy = (n: unknown) => String(n ?? '').split(/\s{2,}/)[0].trim()
 const Y_SPAN: Record<string, number> = { '1m': 7, '5m': 59, '15m': 59, '30m': 59, '1h': 729 }
 const yWire = (k: string) => ({ '1h': '60m', '1D': '1d', '1W': '1wk', '1M': '1mo' })[k] ?? k
 /**
@@ -39,15 +47,19 @@ export function yahooBars(x: any, i: Interval): Bar[] {
   const date = (t: number) => bucketStart((t + (m.gmtoffset ?? 0) + 7200) * 1000, i)
   const hasVol = (q.volume ?? []).some((v: number) => v > 0)
   ts.forEach((s, k) => {
-    if (q.open[k] == null || q.close[k] == null) return
-    const b: Bar = { t: day ? date(s) : s * 1000, o: rd(q.open[k]), h: rd(q.high[k] ?? q.close[k]), l: rd(q.low[k] ?? q.close[k]), c: rd(q.close[k]), v: q.volume?.[k] ?? 0 }
+    // Until a day is settled, some exchanges send it without a close. The latest price is that close.
+    const today = day && q.close[k] == null && q.open[k] > 0 && m.regularMarketPrice > 0 && date(m.regularMarketTime ?? 0) === date(s), close = today ? m.regularMarketPrice : q.close[k]
+    if (q.open[k] == null || close == null) return
+    // Some indices come with zeros where nothing is known.
+    const or = (v: number, x: number) => (v > 0 || !(close > 0) ? v : x), hi = today ? Math.max(q.high[k] ?? 0, m.regularMarketDayHigh ?? 0, close) : q.high[k] ?? close, lo = today ? Math.min(q.low[k] || close, m.regularMarketDayLow || close, close) : q.low[k] ?? close
+    const b: Bar = { t: day ? date(s) : s * 1000, o: rd(or(q.open[k], close)), h: rd(Math.max(or(hi, close), close)), l: rd(Math.min(or(lo, close), close)), c: rd(close), v: q.volume?.[k] ?? 0 }
     const prev = out[out.length - 1]
     if (prev && !day && k === ts.length - 1) {
       const atClose = hasVol && !b.v && b.h === b.l && Math.abs(s - (m.regularMarketTime ?? 0)) <= 60
       b.t = atClose && b.t - prev.t <= i.ms ? prev.t : prev.t + Math.floor((b.t - prev.t) / i.ms) * i.ms
     }
-    // The snapshot's volume is already part of the running bar.
-    if (prev && b.t <= prev.t) { prev.h = Math.max(prev.h, b.h); prev.l = Math.min(prev.l, b.l); prev.c = b.c; prev.v = Math.max(prev.v, b.v) } else out.push(b)
+    // The snapshot's volume is already part of the running bar. A week or month leaves out today until the day is settled.
+    if (prev && b.t <= prev.t) { prev.h = Math.max(prev.h, b.h); prev.l = Math.min(prev.l, b.l); prev.v = i.ms > 864e5 && prev.c !== b.c && k === ts.length - 1 ? prev.v + b.v : Math.max(prev.v, b.v); prev.c = b.c } else out.push(b)
   })
   return out
 }
@@ -59,23 +71,33 @@ async function yChart(sym: string, i: Interval, from: number, to: number): Promi
   if (!x) throw new FeedError(r.chart?.error?.description ?? `No data for ${sym}.`, 'symbol')
   if (x.meta?.instrumentType && !KINDS[x.meta.instrumentType]) throw new FeedError(`${sym} is not a stock, fund or index, so it is not available here.`, 'symbol')
   learn([{ symbol: `STOCK:${sym}`, name: tidy(x.meta?.longName ?? x.meta?.shortName) }])
+  if (x.meta?.regularMarketTime) times.set(sym, x.meta.regularMarketTime * 1000)
   return { bars: yahooBars(x, i), meta: x.meta ?? {} }
 }
 /** Is the exchange trading at this moment? Unknown counts as yes, so that updates never stop by mistake. */
 export const isOpen = (m: any, now: number) => { const p = m?.currentTradingPeriod?.regular; return !p?.start || (now >= p.start * 1000 - 6e4 && now <= p.end * 1000 + 3e5) }
-const quoteOf = (m: any): Quote | null => {
+export const quoteOf = (m: any): Quote | null => {
   const p = m?.regularMarketPrice
   if (!(p > 0) || (m.instrumentType && !KINDS[m.instrumentType])) return null
-  return { symbol: `STOCK:${m.symbol}`, price: p, chg: m.regularMarketChangePercent ?? (m.chartPreviousClose ? (p / m.chartPreviousClose - 1) * 100 : 0), vol: m.regularMarketVolume || undefined, high: m.regularMarketDayHigh, low: m.regularMarketDayLow, t: (m.regularMarketTime ?? Date.now() / 1000) * 1000, name: tidy(m.longName ?? m.shortName) || undefined }
+  return { symbol: `STOCK:${m.symbol}`, price: p, chg: m.regularMarketChangePercent ?? (m.chartPreviousClose ? (p / m.chartPreviousClose - 1) * 100 : 0), vol: m.regularMarketVolume || undefined, high: m.regularMarketDayHigh || undefined, low: m.regularMarketDayLow || undefined, t: (m.regularMarketTime ?? Date.now() / 1000) * 1000, name: tidy(m.longName ?? m.shortName) || undefined }
 }
-export const yahooProvider: Provider = {
-  id: 'STOCK', name: 'Yahoo Finance', note: 'Stocks, funds and indices worldwide. Some exchanges are delayed by 15 minutes or more', intervals: ['1m', '5m', '15m', '30m', '1h', '1D', '1W', '1M'], session: true, every: 30000,
+const times = new Map<string, number>()
+const live: Omit<Provider, 'id' | 'name'> = {
+  note: 'Stocks, funds and indices worldwide. Some exchanges are delayed by 15 minutes or more', intervals: ['1m', '5m', '15m', '30m', '1h', '1D', '1W', '1M'], session: true, every: 30000,
+  asOf: sym => times.get(sym),
   async history(sym, i, { end, limit }) {
     const now = Date.now(), to = end ?? soon(), span = Y_SPAN[i.key], floor = span ? now - span * 864e5 : 0
     if (to <= floor) return []
     // Markets trade about a fifth of the time, so ask for a longer window than bars × interval.
-    const want = span ? Math.max(floor, to - limit * i.ms * 5) : Math.max(0, to - limit * i.ms * 1.5)
-    return (await yChart(sym, i, Math.ceil(want / MIN) * MIN, to)).bars.filter(b => b.t < to)
+    // A long weekend has to fit in as well.
+    const want = span ? Math.max(floor, to - Math.max(6 * 864e5, limit * i.ms * 5)) : Math.max(0, to - limit * i.ms * 1.5)
+    const part = async (from: number) => {
+      try { return (await yChart(sym, i, Math.ceil(from / MIN) * MIN, to)).bars.filter(b => b.t < to) }
+      // This is how Yahoo says that a stock was not listed yet.
+      catch (e) { if (/doesn.t exist for startDate/i.test((e as Error).message)) return []; throw e }
+    }
+    const got = await part(want)
+    return got.length || want <= floor ? got : part(floor)
   },
   stream(sym, i, from, cb, st, keep) {
     // The history has just arrived, so the first question can wait.
@@ -99,13 +121,22 @@ export const yahooProvider: Provider = {
     // A group of only unknown symbols is refused as a whole. That is an answer, not a failure.
     const bad = rs.find((r): r is PromiseRejectedResult => r.status === 'rejected' && (r.reason as FeedError).kind !== 'symbol')
     if (!ok.length && bad) throw bad.reason
-    return ok.map((x: any) => quoteOf({ symbol: x.symbol, ...x.response?.[0]?.meta })).filter((q: Quote | null): q is Quote => !!q)
+    const qs = ok.map((x: any) => quoteOf({ symbol: x.symbol, ...x.response?.[0]?.meta })).filter((q: Quote | null): q is Quote => !!q)
+    for (const q of qs) times.set(q.symbol.slice(6), q.t)
+    return qs
   },
   async search(q) {
     if (!q) return []
     const r = await yahoo(`/api/yahoo/search?q=${encodeURIComponent(q)}`)
     return (r.quotes ?? []).filter((x: any) => x.symbol && KINDS[x.quoteType]).map((x: any) => ({ id: `STOCK:${x.symbol}`, name: tidy(x.longname ?? x.shortname) || x.symbol, kind: KINDS[x.quoteType], exchange: x.exchDisp ?? x.exchange ?? '' }))
   },
+}
+
+const now = () => (hourly() ? collected : live)
+export const yahooProvider: Provider = {
+  id: 'STOCK', name: 'Yahoo Finance', session: true,
+  get note() { return now().note }, get intervals() { return now().intervals }, get every() { return now().every },
+  history: (...a) => now().history(...a), stream: (...a) => now().stream(...a), quotes: (...a) => now().quotes(...a), search: (...a) => now().search(...a), asOf: s => now().asOf!(s), whole: (s, t) => now().whole?.(s, t) ?? true,
 }
 
 /* ------------------------------------------------------------ market lists */
@@ -117,21 +148,26 @@ export const SECTORS: { id: string; label: string }[] = [
 export const MARKETS: { id: string; label: string }[] = [
   { id: 'large_cap_stocks', label: 'Largest companies' }, { id: 'most_actives', label: 'Most traded' }, { id: 'day_gainers', label: 'Biggest risers' }, { id: 'day_losers', label: 'Biggest fallers' }, { id: 'growth_technology_stocks', label: 'Growing technology' }, { id: 'undervalued_large_caps', label: 'Large and low-priced' }, { id: 'aggressive_small_caps', label: 'Small companies' }, { id: 'most_shorted_stocks', label: 'Most shorted' }, { id: 'most_actives_etfs', label: 'Most traded funds' },
 ]
+/** The lists that can be made where prices come from. The others need Yahoo's own selection. */
+export const markets = () => (hourly() ? MARKETS.filter(m => ['large_cap_stocks', 'most_actives', 'day_gainers', 'day_losers', 'most_actives_etfs'].includes(m.id)) : MARKETS)
 /** A ready-made list of US stocks or funds, with size and today's move. */
 export async function marketList(id: string, n: number): Promise<Ticker[]> {
-  const sector = SECTORS.find(s => s.id === id)?.label, r = await yahoo(`/api/yahoo/list?id=${id}&count=${n}`), q = r.finance?.result?.[0]?.quotes
+  const sector = SECTORS.find(s => s.id === id)?.label
+  if (hourly()) return collected.list(sector ?? id, n)
+  const r = await yahoo(`/api/yahoo/list?id=${id}&count=${n}`), q = r.finance?.result?.[0]?.quotes
   if (!Array.isArray(q)) throw new FeedError('Yahoo Finance did not send this list. Try again in a minute.')
   return q.filter((x: any) => x.symbol && x.regularMarketPrice > 0 && KINDS[x.quoteType ?? 'EQUITY']).map((x: any) => ({ symbol: `STOCK:${x.symbol}`, price: x.regularMarketPrice, chg: x.regularMarketChangePercent ?? 0, vol: x.regularMarketVolume, high: x.regularMarketDayHigh, low: x.regularMarketDayLow, t: (x.regularMarketTime ?? 0) * 1000, name: tidy(x.longName ?? x.shortName), cap: x.marketCap || undefined, sector }))
 }
 /** The largest companies of every sector together. */
 export async function marketMap(n: number): Promise<Ticker[]> {
-  const per = Math.min(100, Math.ceil(n * 0.35)), rs = await Promise.allSettled(SECTORS.map(s => marketList(s.id, per)))
+  if (hourly()) return once(await collected.map(n * 2)).slice(0, n)
+  const per = Math.min(250, Math.max(100, Math.ceil(n * 0.35))), rs = await Promise.allSettled(SECTORS.map(s => marketList(s.id, per)))
   const ok = rs.flatMap(r => (r.status === 'fulfilled' ? r.value : []))
   if (!ok.length) throw (rs.find(r => r.status === 'rejected') as PromiseRejectedResult | undefined)?.reason ?? new FeedError('Yahoo Finance did not send the market list.')
-  // Several share classes of one company would count its size twice.
-  const seen = new Set<string>()
-  return ok.sort((a, b) => (b.cap ?? 0) - (a.cap ?? 0)).filter(x => { const k = x.name || x.symbol; if (seen.has(k)) return false; seen.add(k); return true }).slice(0, n)
+  return once(ok.sort((a, b) => (b.cap ?? 0) - (a.cap ?? 0))).slice(0, n)
 }
+/** Several share classes of one company would count its size twice. */
+function once(rows: Ticker[]): Ticker[] { const seen = new Set<string>(); return rows.filter(x => { const k = x.name || x.symbol; if (seen.has(k)) return false; seen.add(k); return true }) }
 
 /* ------------------------------------------------------------ Twelve Data, with the person's own free key */
 

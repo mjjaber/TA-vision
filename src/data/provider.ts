@@ -24,6 +24,10 @@ export interface Provider {
   /** How often to ask for quotes again, in milliseconds. */
   every: number
   search(q: string): Promise<SymbolInfo[]>
+  /** Time of the newest price known for a symbol. Prices can be minutes or hours older than the clock. */
+  asOf?(sym: string): number | undefined
+  /** Is everything that happened before `t` known? Without this, prices count as up to date. */
+  whole?(sym: string, t: number): boolean
 }
 
 export class FeedError extends Error {

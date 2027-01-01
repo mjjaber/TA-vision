@@ -1,0 +1,8 @@
+{
+  "largest": 500,
+  "also": [
+    "^GSPC", "^IXIC", "^NDX", "^DJI", "^RUT", "^VIX", "^TNX", "^FTSE", "^GDAXI", "^FCHI", "^STOXX50E", "^N225", "^HSI", "^AXJO", "^GSPTSE",
+    "SPY", "VOO", "IVV", "VTI", "QQQ", "DIA", "IWM", "VT", "VXUS", "VEA", "VWO", "EFA", "EEM", "SCHD", "VYM", "VUG", "VTV", "RSP", "ARKK",
+    "XLK", "XLF", "XLV", "XLE", "XLI", "XLY", "XLP", "XLU", "XLB", "XLC", "XLRE", "SMH", "SOXX", "XBI", "KRE", "TLT", "IEF", "SHY", "AGG", "BND", "LQD", "HYG", "GLD", "SLV", "USO"
+  ]
+}

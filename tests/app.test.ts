@@ -66,6 +66,7 @@ describe('simulated feed', () => {
 })
 
 describe('live feed parsing', () => {
+  const setNone = (error: string) => async () => new Response(JSON.stringify({ error }), { status: 404 })
   it('folds Yahoo price snapshots into the running bar', () => {
     const mk = (ts: string[], rows: number[][], meta = {}) => ({ meta: { gmtoffset: -18000, priceHint: 2, regularMarketTime: Date.parse(ts.at(-1)!) / 1000 + 1, ...meta }, timestamp: ts.map(t => Date.parse(t) / 1000), indicators: { quote: [{ open: rows.map(r => r[0]), high: rows.map(r => r[1]), low: rows.map(r => r[2]), close: rows.map(r => r[3]), volume: rows.map(r => r[4]) }] } })
     // After the close: the official closing price arrives as its own row.
@@ -77,8 +78,14 @@ describe('live feed parsing', () => {
     const live = yahooBars(mk(['2026-12-31T14:40:00Z', '2026-12-31T14:45:00Z', '2026-12-31T14:52:13Z'], [[1, 2, 1, 2, 5], [2, 3, 2, 2, 5], [2, 4, 2, 4, 3]]), iv('5m'))
     expect(live).toHaveLength(3); expect(new Date(live[2].t).toISOString()).toBe('2026-12-31T14:50:00.000Z')
     // Weekly: the current day comes as an extra row inside the running week, and is not counted twice.
-    const w = yahooBars(mk(['2026-12-21T05:00:00Z', '2026-12-28T05:00:00Z', '2026-12-31T21:00:01Z'], [[336, 346, 336, 345, 108], [346, 348, 335, 337, 97], [339, 340, 335, 337.33, 26]]), iv('1W'))
+    const w = yahooBars(mk(['2026-12-21T05:00:00Z', '2026-12-28T05:00:00Z', '2026-12-31T21:00:01Z'], [[336, 346, 336, 345, 108], [346, 348, 335, 337.33, 97], [339, 340, 335, 337.33, 26]]), iv('1W'))
     expect(w).toHaveLength(2); expect(w[1]).toMatchObject({ o: 346, h: 348, c: 337.33, v: 97 })
+    // Until the day is settled, the week's own row ends the day before.
+    expect(yahooBars(mk(['2026-12-28T00:00:00Z', '2026-12-31T12:50:00Z'], [[570, 578, 569, 575.7, 64], [583, 586, 580, 582.4, 16]], { gmtoffset: 0 }), iv('1W'))).toMatchObject([{ h: 586, c: 582.4, v: 80 }])
+    // A day without a close takes the latest price. An older one without a close stays out.
+    expect(yahooBars(mk(['2026-12-29T08:00:00Z', '2026-12-30T08:00:00Z', '2026-12-31T08:00:00Z'], [[570, 578, 569, null as never, 3], [576, 579, 575, 575.7, 2], [583.2, 585.9, 580, null as never, 16]], { gmtoffset: 0, regularMarketTime: Date.parse('2026-12-31T12:50:00Z') / 1000, regularMarketPrice: 582.4, regularMarketDayHigh: 586 }), iv('1D'))).toMatchObject([{ c: 575.7 }, { o: 583.2, h: 586, l: 580, c: 582.4, v: 16 }])
+    // Zeros mean that a value is not known.
+    expect(yahooBars(mk(['2026-12-30T08:00:00Z', '2026-12-31T08:00:00Z'], [[10, 12, 9, 11, 0], [0, 0, 0, 12.5, 0]], { gmtoffset: 0 }), iv('1D')).at(-1)).toMatchObject({ o: 12.5, h: 12.5, l: 12.5, c: 12.5 })
     // Dates follow the exchange: Tokyo weeks start on Sunday in UTC.
     expect(new Date(yahooBars(mk(['2026-12-20T15:00:00Z'], [[1, 1, 1, 1, 1]], { gmtoffset: 32400 }), iv('1W'))[0].t).getUTCDate()).toBe(21)
   })
@@ -86,6 +93,8 @@ describe('live feed parsing', () => {
     setProxy('http://proxy.test')
     vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ chart: { result: [{ meta: {}, timestamp: [1767364200, 1767450600, 1767537000], indicators: { quote: [{ open: [1, null, 2], high: [3, null, 4], low: [0.5, null, 1], close: [2, null, 3], volume: [5, null, 6] }] } }] } })))
     const b = await yahooProvider.history('AAPL', iv('1D'), { limit: 10, end: 1767600000000 })
+    const later = setNone('Data doesn\'t exist for startDate = 1, endDate = 2'); vi.stubGlobal('fetch', later); expect(await yahooProvider.history('META', iv('1D'), { limit: 10, end: 1767600000000 })).toEqual([])
+    vi.stubGlobal('fetch', setNone('No data found, symbol may be delisted')); await expect(yahooProvider.history('XXXX', iv('1D'), { limit: 10 })).rejects.toThrow('delisted')
     expect(b).toHaveLength(2); expect(b[0].t % 864e5).toBe(0)
     vi.stubGlobal('fetch', async () => new Response('<!doctype html>'))
     await expect(yahooProvider.history('AAPL', iv('1D'), { limit: 10 })).rejects.toMatchObject({ kind: 'setup' })
@@ -207,7 +216,17 @@ describe('saving and sharing', () => {
     const r = cleanLayout({ cells: [bad], drawings: [{ tool: 'trend', symbol: 'SIM:MESA', pts: [null] }, { tool: 'nope', symbol: 'S', pts: [{ t: 1, p: 1 }] }, null] })!, c = r.cells[0]
     expect(c).toMatchObject({ symbol: 'STOCK:AAPL', interval: '1D', type: 'candles', mode: 'linear', box: 0.1, compares: [{ symbol: 'SIM:MESA', color: '#e76624' }] })
     expect(c.inds[0].tf).toBeUndefined(); expect(c.inds[0].params.len).toBeLessThan(1e4); expect(JSON.stringify(r)).not.toContain('evil'); expect(r.drawings).toEqual([])
-    expect(cleanLayout({ cells: [{ symbol: 'SIM:MESA', inds: Array(500).fill({ id: 'rsi' }) }] })!.cells[0].inds).toHaveLength(50)
+    expect(cleanLayout({ cells: [{ symbol: 'SIM:MESA', inds: Array(500).fill({ id: 'rsi' }) }] })!.cells[0].inds).toHaveLength(200)
+  })
+  it('drops drawings that cannot be drawn, and keeps long notes and wide lines', () => {
+    const d = (tool: string, ts: number[], style = {}) => ({ tool, symbol: 'S', pts: ts.map(t => ({ t, p: 1 })), style }), T = 17e11
+    const r = cleanLayout({ cells: [{ symbol: 'SIM:MESA' }], drawings: [d('trend', [T]), d('hline', [1e17]), d('cycles', [-1e18, -1e18 + 4e8]), d('long', [T]), d('trend', [T, T + 1]), d('path', [T, T, T]), d('long', [T, T, T]), d('text', [T], { text: 'x'.repeat(5000) }), d('highlighter', [T, T], { width: 14 })] })!
+    expect(r.drawings.map(x => x.tool)).toEqual(['trend', 'path', 'long', 'text', 'highlighter']); expect(r.drawings[3].style.text).toHaveLength(5000); expect(r.drawings[4].style.width).toBe(14)
+  })
+  it('gives charts of a source that is gone a stock each', () => {
+    const r = cleanLayout({ grid: '4', cells: ['OLD:A', 'OLD:B', 'STOCK:KO', 'OLD:A'].map(symbol => ({ symbol })) })!.cells.map(c => c.symbol); expect(r).toEqual(['STOCK:AAPL', 'STOCK:MSFT', 'STOCK:KO', 'STOCK:AAPL'])
+    expect(restore(JSON.stringify({ lists: [{ id: 'a', name: 'A', symbols: ['OLD:A'] }, { id: 'b', name: 'B', symbols: [] }] })).lists.map(l => l.symbols.length > 0)).toEqual([true, false])
+    expect(() => restore('{"settings":{"proxy":{"toString":null,"valueOf":null}}}')).not.toThrow()
   })
   it('keeps every valid part of a saved state, and nothing else', () => {
     const S = restore(null), saved = { ...S, layouts: [newLayout('Mine', [newCell('STOCK:TSLA', '4h')])], alerts: [null, { symbols: ['STOCK:AAPL'], conds: [{ k: 'cmp', a: { k: 'price', f: 'close' }, op: '>', b: { k: 'num', v: 5 } }], webhook: 'javascript:alert(1)' }, { symbols: ['STOCK:AAPL'], conds: [{ k: 'cmp', a: null }] }], lists: [{ id: 'a', name: 'A', symbols: ['KRAKEN:BTCUSD', 'STOCK:MSFT', 7] }], settings: { ...S.settings, up: 'url(//evil.test)', tz: 'Mars/Base', proxy: 'ftp://x' } }
@@ -222,7 +241,7 @@ describe('saving and sharing', () => {
   it('accepts colours but no addresses, and only symbols that exist here', () => {
     for (const c of ['#fff', '#26a69a80', 'rgba(1, 2, 3, .5)', 'hsl(10 20% 30% / .5)', 'red']) expect(color(c, 'x')).toBe(c)
     for (const c of ['url(x)', 'rgb(url(x))', '#ggg', 'red;x', 5]) expect(color(c, 'x')).toBe('x')
-    expect(symbol('stock:brk-b')).toBe('STOCK:BRK-B'); expect(symbol('STOCK:AAPL / STOCK:MSFT')).toBe('STOCK:AAPL / STOCK:MSFT'); expect(symbol('BINANCE:BTCUSDT')).toBeNull(); expect(symbol(Array(30).fill('STOCK:A').map((x, k) => x + k).join(' + '))).toBeNull()
+    expect(symbol('stock:brk-b')).toBe('STOCK:BRK-B'); expect(symbol('STOCK:AAPL / STOCK:MSFT')).toBe('STOCK:AAPL / STOCK:MSFT'); expect(symbol('BINANCE:BTCUSDT')).toBeNull(); expect(symbol(Array(12).fill('STOCK:A').map((x, k) => x + k).join(' + '))).not.toBeNull(); expect(symbol(Array(50).fill('STOCK:A').map((x, k) => x + k).join(' + '))).toBeNull()
     expect(params('rsi', { len: NaN }).len).toBe(14); expect(conds([{ k: 'cmp' }])).toBeNull()
   })
   it('quotes CSV and defuses formulas', () => { expect(csvCell('a,"b"')).toBe('"a,""b"""'); expect(csvCell('=1+1')).toBe("'=1+1"); expect(csvCell(-5)).toBe('-5'); expect(csv([['a', NaN], [1, null]])).toBe('a,\n1,') })

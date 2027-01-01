@@ -1,16 +1,17 @@
 import { memo, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { Chart, fmtTime, type PaneBox, type PriceLine, type Theme } from '../chart/Chart'
 import { DEFAULT_STYLE, toolById, type Drawing } from '../chart/drawings'
-import { isFormula, label, providerOf } from '../data/feed'
+import { available, isFormula, label, providerOf } from '../data/feed'
 import { indicatorById } from '../engine/indicators'
-import { iv } from '../engine/intervals'
+import { ALL_INTERVALS, iv } from '../engine/intervals'
+import type { Bar } from '../engine/types'
 import { levelOf } from '../state/alerts'
 import { startReplay } from '../state/engine'
 import { allowed, buyingPower } from '../state/paper'
 import { priceOf } from '../state/engine'
 import { CellRuntime, register, type IndResult } from '../state/runtime'
 import { layoutOf, uid, useStore, type Cell, type Settings } from '../state/store'
-import { useName } from './hooks'
+import { useAge, useName } from './hooks'
 import { Icon } from './icons'
 import { big, Color, cx, Float, Group, IconBtn, Item, px, tone } from './kit'
 import { download, csv } from '../state/share'
@@ -24,7 +25,9 @@ type Link = { from: string; t: number | null; range?: [number, number] }
 const links = new Set<(m: Link) => void>()
 const send = (m: Link) => links.forEach(f => f(m))
 /** Ranges asked for before the data arrived. */
-export const wanted = new Map<string, [number, number]>()
+export const wanted = new Map<string, [from: number, to: number, /** or the last so many trading days */ days: number]>()
+/** First bar of the last `n` trading days. A night without trades separates two of them. */
+export function lastDays(b: Bar[], n: number): number { let k = b.length - 1; for (; k > 0; k--) if (b[k].t - b[k - 1].t > 7 * 36e5 && --n <= 0) break; return b[Math.max(0, k)]?.t ?? 0 }
 /** Last style used with each tool in this session. */
 const lastStyle = new Map<string, Drawing['style']>()
 
@@ -83,7 +86,7 @@ export const ChartCell = memo(function ChartCell({ cell, index, many, area }: { 
       const w = wanted.get(cellRef.current.id)
       if (w && r.series?.status === 'ready' && r.bars.length) {
         wanted.delete(cellRef.current.id)
-        void r.series.until(w[0], 20000).then(() => requestAnimationFrame(() => { const b = r.bars; if (b.length) c.show(Math.max(w[0], b[0].t), Math.min(w[1], b[b.length - 1].t) + r.iv.ms * 3) }))
+        void r.series.until(w[0], 20000).then(() => requestAnimationFrame(() => { const b = r.bars, from = w[2] && !isFormula(cellRef.current.symbol) && providerOf(cellRef.current.symbol)?.session ? lastDays(b, w[2]) : w[0]; if (b.length) c.show(Math.max(from, b[0].t), Math.min(w[1], b[b.length - 1].t) + r.iv.ms * 3) }))
       }
     })
     const hear = (m: Link) => {
@@ -121,6 +124,8 @@ export const ChartCell = memo(function ChartCell({ cell, index, many, area }: { 
   useEffect(() => { const c = chart.current!; c.priceLines = lines; c.draw(1) }, [lines])
 
   const r = rt.current, s = r?.series, err = s?.status === 'error' ? s.error : null
+  // An interval that this stock does not have: offer the next longer one that it has.
+  const fits = err && !available(cell.symbol, cell.interval) ? ALL_INTERVALS.flatMap(g => g.items).find(k => iv(k).ms >= iv(cell.interval).ms && available(cell.symbol, k)) : undefined
   const sel = active && selected ? drawings.find(d => d.id === selected && visibleFor(d, cell, shared)) : null
   const S = useStore.getState()
   return (
@@ -132,8 +137,9 @@ export const ChartCell = memo(function ChartCell({ cell, index, many, area }: { 
       {sel && <DrawBar d={sel} />}
       {s?.status === 'loading' && <div className="state" role="status"><span className="spin" />Loading {label(cell.symbol)}{isFormula(cell.symbol) ? '' : ` from ${providerOf(cell.symbol)?.name ?? 'the source'}`}</div>}
       {err && <div className="state err" role="alert"><b>{label(cell.symbol)} could not be loaded</b><p>{err.message}</p><div className="row">
+        {fits && <button type="button" className="btn primary" onClick={() => S.setInterval(fits, cell.id)}>Use {iv(fits).label}</button>}
         {err.kind === 'setup' && <button type="button" className="btn primary" onClick={() => S.set({ modal: { k: 'settings' } })}>Open settings</button>}
-        <button type="button" className={cx('btn', err.kind !== 'setup' && 'primary')} onClick={() => s!.retry()}>Try again</button>
+        {!fits && <button type="button" className={cx('btn', err.kind !== 'setup' && 'primary')} onClick={() => s!.retry()}>Try again</button>}
         <button type="button" className="btn" onClick={() => S.set({ active: index, modal: { k: 'search', for: 'symbol' } })}>Pick another symbol</button>
         <button type="button" className="btn" onClick={() => S.setSymbol('SIM:QUARTZ', cell.id)}>Use simulated data</button>
       </div></div>}
@@ -166,7 +172,7 @@ function Legend({ cell, r, panes, hover }: { cell: Cell; r: CellRuntime; panes: 
   const b = r.bars, n = b.length, i = hover.i !== null && hover.i >= 0 && hover.i < n ? hover.i : n - 1, q = b[i], dp = r.chart?.dp ?? 2
   const prev = b[i - 1]?.c ?? q?.o, chg = q ? (q.c / prev - 1) * 100 : 0
   const S = useStore.getState(), live = r.series?.live, replaying = useStore(s => s.replay.on), name = useName(cell.symbol)
-  const p = isFormula(cell.symbol) ? null : providerOf(cell.symbol)
+  const p = isFormula(cell.symbol) ? null : providerOf(cell.symbol), age = useAge(cell.symbol)
   const main = [...r.results.values()].filter(x => x.pane === 'main')
   // Keep the candles visible: in small charts, and when the list is long, it starts folded.
   const room = panes[0]?.h ?? 400, tiny = room < 170, shut = pick ?? (innerWidth < 700 || 48 + 20 * (main.length + cell.compares.length) > room * 0.55)
@@ -176,7 +182,7 @@ function Legend({ cell, r, panes, hover }: { cell: Cell; r: CellRuntime; panes: 
         <button type="button" className="lsym" onClick={() => S.set({ active: layoutOf(S).cells.findIndex(c => c.id === cell.id), modal: { k: 'search', for: 'symbol' } })} title="Change symbol">{label(cell.symbol)}</button>
         <span className="liv">{iv(cell.interval).key}</span>
         {name && !tiny && <span className="lsrc lname1">{name}</span>}
-        {cell.symbol.includes('SIM:') ? <span className="tag sim">Simulated</span> : replaying ? <span className="tag">Replay</span> : r.series?.status === 'ready' && <span className={cx('dot', live ? 'live' : 'off')} title={live ? `Updating from ${p?.name ?? 'the sources'}. Some exchanges are delayed.` : 'No answer from the source. Trying again.'} />}
+        {cell.symbol.includes('SIM:') ? <span className="tag sim">Simulated</span> : replaying ? <span className="tag">Replay</span> : r.series?.status === 'ready' && <span className={cx('dot', live ? 'live' : 'off')} title={!live ? 'No answer from the source. Trying again.' : age ? `Collected about once an hour while the US market is open. Newest price: ${age}` : `Updating from ${p?.name ?? 'the sources'}. Some exchanges are delayed.`} />}
         {q && <span className="ohlc">{!tiny && <><i>O</i>{q.o.toFixed(dp)} <i>H</i>{q.h.toFixed(dp)} <i>L</i>{q.l.toFixed(dp)} </>}<i>C</i>{q.c.toFixed(dp)} <em className={tone(chg)}>{chg >= 0 ? '+' : '−'}{Math.abs(chg).toFixed(2)}%</em></span>}
         {r.boxSize > 0 && <span className="lsrc">Box {px(r.boxSize)}</span>}
       </div>

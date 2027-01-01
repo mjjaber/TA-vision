@@ -30,7 +30,11 @@ describe('intervals', () => {
     expect(new Date(bucketStart(t, iv('3M'))).toISOString()).toBe('2024-04-01T00:00:00.000Z')
     expect(new Date(bucketEnd(t, iv('1M'))).toISOString()).toBe('2024-06-01T00:00:00.000Z')
     expect(new Date(bucketStart(t, iv('7m'))).toISOString()).toBe('2024-05-15T13:46:00.000Z')
-    expect(new Date(bucketEnd(Date.UTC(2024, 4, 15, 23, 59), iv('7m'))).toISOString()).toBe('2024-05-16T00:00:00.000Z')
+    expect(new Date(bucketEnd(Date.UTC(2024, 4, 15, 23, 55), iv('7m'))).toISOString()).toBe('2024-05-16T00:00:00.000Z')
+  })
+  it('ends bars that start off the clock after their full length', () => {
+    const t = Date.UTC(2026, 11, 31, 14, 30)
+    expect(bucketEnd(t, iv('1h')) - t).toBe(36e5); expect(bucketEnd(t, iv('4h')) - t).toBe(4 * 36e5); expect(bucketEnd(t, iv('30m')) - t).toBe(18e5)
   })
   it('aggregates without losing volume', () => {
     const b = path([100, 110, 90], 30).map(x => ({ ...x, b: 4 })), a = aggregate(b, iv('4h'))
@@ -103,6 +107,27 @@ describe('broker', () => {
   it('splits entry fees over partial exits without losing any', () => {
     const r = go(up, { size: 10, commission: 1 }, (k, i) => { if (i === 0) k.order('L', 1); k.exit({ id: 'a', pct: 30, limit: 110 }); if (i === 3) k.close('x', { pct: 50 }); if (i === 4) k.close() })
     expect(r.trades.reduce((t, x) => t + x.pnl, 0)).toBeCloseTo(r.equity[5] - 1000, 8); expect(r.trades.map(t => t.qty)).toEqual([3, 3.5, 3.5])
+  })
+  it('keeps the exits of an entry that still waits, whatever happens to the others', () => {
+    // Opening-range breakout: both entries wait, each with its own exits. L fills, then S turns it around and reaches its target.
+    const b = [[100, 101, 99, 100], [100, 106, 99, 105], [104, 104, 94, 95], [95, 96, 84, 86], [86, 110, 86, 108]].map(([o, h, l, c], k) => ({ t: k * 864e5, o, h, l, c, v: 1 }))
+    const r = go(b, { size: 1 }, (k, i) => { if (i === 0) { k.order('L', 1, { stop: 105 }); k.order('S', -1, { stop: 95 }); k.exit({ id: 'XL', from: 'L', stop: 80, limit: 130 }); k.exit({ id: 'XS', from: 'S', stop: 105, limit: 85 }) } })
+    expect(r.trades.map(t => [t.dir, t.p1, t.p2])).toEqual([[1, 105, 95], [-1, 95, 85]])
+    // An exit without a name belongs to whichever entry fills, also the second one.
+    const u = go(b, { size: 1 }, (k, i) => { if (i === 0) { k.order('L', 1, { stop: 105 }); k.order('S', -1, { stop: 95 }); k.exit({ id: 'X', profit: 10 }) } }); expect(u.trades.map(t => [t.dir, t.p2])).toEqual([[1, 95], [-1, 85]])
+    // A new stop for the open position counts at once, also while an opposite entry waits.
+    const q = go(b.slice(0, 2).concat([[104, 109, 104, 108], [108, 108, 103, 104]].map(([o, h, l, c], k) => ({ t: (k + 2) * 864e5, o, h, l, c, v: 1 }))), { size: 1 }, (k, i) => { if (i === 0) k.order('L', 1); if (i >= 1) { k.order('S', -1, { stop: 50 }); k.exit({ id: 'X', stop: i === 1 ? 90 : 106 }) } })
+    expect(q.trades[0]).toMatchObject({ p2: 106, why: 'Stop loss' })
+  })
+  it('measures distances from each entry, and closes at once when a trail has no distance', () => {
+    const b = [100, 100, 108, 109, 111, 119, 101].map((p, k, a) => ({ t: k * 864e5, o: a[Math.max(0, k - 1)], h: Math.max(p, a[Math.max(0, k - 1)]), l: Math.min(p, a[Math.max(0, k - 1)]), c: p, v: 1 }))
+    const r = go(b, { size: 1, pyramiding: 3 }, (k, i) => { if (i === 0) k.order('A', 1); if (i === 2) k.order('B', 1); if (i >= 2) { k.exit({ id: 'XA', from: 'A', profit: 10 }); k.exit({ id: 'XB', from: 'B', profit: 10 }) } })
+    expect(r.trades.map(t => [t.p1, t.p2])).toEqual([[100, 110], [108, 118]])
+    const q = go(b, { size: 1 }, (k, i) => { if (i === 0) k.order('A', 1); if (i >= 1) k.exit({ id: 'X', trail: 0, gain: 5 }) }); expect(q.trades[0]).toMatchObject({ p1: 100, p2: 105, why: 'Trailing stop' })
+  })
+  it('lets a stop-limit entry wait for its stop first', () => {
+    const b = [[100, 101, 99, 100], [100, 101, 99, 100], [100, 107, 100, 107], [107, 108, 106.5, 107], [107, 107, 105, 106]].map(([o, h, l, c], k) => ({ t: k * 864e5, o, h, l, c, v: 1 })), at = (limit: number) => { const r = go(b, { size: 1 }, (k, i) => { if (i === 0) k.order('L', 1, { stop: 105, limit }) }); return r.trades.map(t => [t.i1, t.p1]) }
+    expect(at(106)).toEqual([[2, 105]]); expect(at(104)).toEqual([[2, 104]]); expect(at(99)).toEqual([])
   })
   it('closes only the named entry', () => {
     const r = go(up, { size: 1, pyramiding: 2 }, (k, i) => { if (i === 0) k.order('A', 1); if (i === 1) k.order('B', 1); if (i === 2) { k.close('x', { from: 'A' }); k.close('y', { from: 'nobody' }) } })

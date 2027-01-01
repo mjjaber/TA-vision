@@ -1,0 +1,122 @@
+/**
+ * Prices as files beside the site, for hosting that can only hold files. A scheduled job collects them from Yahoo
+ * Finance (see tools/collect.ts). This side reads them. Both use the same format, defined here.
+ */
+import { deflateSync, inflateSync, strFromU8, strToU8 } from 'fflate'
+import type { Bar } from '../engine/types'
+import { FeedError, jitter, loop, type Provider, type Quote, type SymbolInfo, type Ticker } from './provider'
+
+/* ------------------------------------------------------------ format */
+
+/** One line of data/index.json. Times are in milliseconds. */
+export interface Row { s: string; n: string; /** Stock, Fund or Index */ k: string; /** sector */ c?: string; /** market value */ m?: number; p: number; /** percent since the previous close */ g: number; v?: number; h?: number; l?: number; /** last trade */ t: number; /** the session is over, so the newest bar is final */ z?: 1; /** history last collected in full */ f: number }
+export interface Index { at: number; rows: Row[] }
+/** Which file holds which bars. Long daily histories are split, because most charts only need the recent part. */
+export const FILES = { '5m': 'm', '1h': 'h', '1D': 'd', old: 'y' } as const
+export type Part = keyof typeof FILES
+export const RECENT = 800
+export const fileOf = (sym: string, part: Part) => `${FILES[part]}/${sym.replace(/[^A-Z0-9.-]/g, c => `_${c.charCodeAt(0).toString(16)}`)}.bin`
+
+const decimals = (bars: Bar[]) => { let d = 0; for (const b of bars) for (const x of [b.o, b.h, b.l, b.c]) while (d < 8 && Math.abs(x * 10 ** d - Math.round(x * 10 ** d)) > 1e-4) d++; return d }
+/** Bars as whole numbers, each stored as its difference from the one before, then compressed. */
+export function pack(bars: Bar[]): Uint8Array {
+  const d = decimals(bars), k = 10 ** d, t: number[] = [], o: number[] = [], h: number[] = [], l: number[] = [], c: number[] = [], v: number[] = []
+  let pt = 0, pc = 0
+  for (const b of bars) {
+    const s = Math.round(b.t / 1000), O = Math.round(b.o * k), C = Math.round(b.c * k)
+    t.push(s - pt); o.push(O - pc); c.push(C - O); h.push(Math.round(b.h * k) - Math.max(O, C)); l.push(Math.min(O, C) - Math.round(b.l * k)); v.push(Math.round(b.v))
+    pt = s; pc = C
+  }
+  return deflateSync(strToU8(JSON.stringify({ d, t, o, h, l, c, v })), { level: 9 })
+}
+export function unpack(data: Uint8Array): Bar[] {
+  const x = JSON.parse(strFromU8(inflateSync(data))) as Record<'t' | 'o' | 'h' | 'l' | 'c' | 'v', number[]> & { d: number }, k = 10 ** x.d
+  let s = 0, pc = 0
+  return x.t.map((dt, i) => { s += dt; const O = pc + x.o[i], C = O + x.c[i]; pc = C; return { t: s * 1000, o: O / k, h: (Math.max(O, C) + x.h[i]) / k, l: (Math.min(O, C) - x.l[i]) / k, c: C / k, v: x.v[i] } })
+}
+
+/* ------------------------------------------------------------ reading */
+
+const REFRESH = 5 * 6e4
+let base = ''
+/** Where the files are. Empty means the folder of this page. */
+export const setFiles = (u: string) => { base = u; got = null; asking = null; kept.clear() }
+const at = (f: string) => base + (base ? '' : new URL('data/', location.href).href) + f
+
+interface Got { index: Index; by: Map<string, Row>; when: number }
+let got: Got | null = null, asking: Promise<Got> | null = null
+/** The list of everything collected. Asked for again after a few minutes; until a new one arrives the last one counts. */
+async function index(): Promise<Got> {
+  if (got && Date.now() - got.when < REFRESH * 0.8) return got
+  asking ??= (async (): Promise<Got> => {
+    try {
+      const r = await fetch(at('index.json'), { cache: 'no-cache', signal: AbortSignal.timeout(20000) })
+      if (r.status === 404) throw new FeedError('The first prices for this site are still being collected. Please look again in a few minutes.')
+      if (!r.ok) throw new Error(`HTTP ${r.status}`)
+      const x = (await r.json()) as Index
+      return (got = { index: x, by: new Map(x.rows.map(q => [q.s, q])), when: Date.now() })
+    } catch (e) {
+      if (got) return got
+      throw e instanceof FeedError ? e : new FeedError('The prices of this site did not load. Check your internet connection, then try again.')
+    } finally { asking = null }
+  })()
+  return asking
+}
+async function row(sym: string) {
+  const x = await index(), q = x.by.get(sym)
+  if (!q) throw new FeedError(`${sym} is not one of the ${x.by.size} stocks, funds and indices that this site collects.`, 'symbol')
+  return q
+}
+const kept = new Map<string, Promise<Bar[]>>()
+/** One file of bars. The address changes with the last trade, so an old copy is never mistaken for a new one. */
+function bars(q: Row, part: Part): Promise<Bar[]> {
+  const u = `${at(fileOf(q.s, part))}?t=${Math.round(q.t / 1000)}`, hit = kept.get(u)
+  if (hit) return hit
+  const p = fetch(u, { signal: AbortSignal.timeout(20000) }).then(async r => {
+    if (r.status === 404) return []
+    if (!r.ok) throw new Error(`HTTP ${r.status}`)
+    return unpack(new Uint8Array(await r.arrayBuffer()))
+  }).catch(e => { kept.delete(u); throw e instanceof FeedError ? e : new FeedError('This chart did not load. Check your internet connection, then try again.') })
+  kept.set(u, p)
+  if (kept.size > 40) kept.delete(kept.keys().next().value!)
+  return p
+}
+const quote = (q: Row): Ticker => ({ symbol: `STOCK:${q.s}`, name: q.n, price: q.p, chg: q.g, vol: q.v, high: q.h, low: q.l, t: q.t, cap: q.m, sector: q.c })
+
+export const collected: Omit<Provider, 'id' | 'name'> & { list(id: string, n: number): Promise<Ticker[]>; map(n: number): Promise<Ticker[]> } = {
+  note: 'The largest companies in the US, and the main funds and indices. Prices are collected about once an hour while the US market is open',
+  intervals: ['5m', '1h', '1D'], session: true, every: REFRESH,
+  async history(sym, i, { end = Infinity, limit }) {
+    const q = await row(sym), now = (await bars(q, i.key as Part)).filter(b => b.t < end)
+    if (i.key !== '1D' || now.length >= limit) return now.slice(-limit)
+    return [...(await bars(q, 'old')).filter(b => b.t < Math.min(end, now[0]?.t ?? end)), ...now].slice(-limit)
+  },
+  stream(sym, i, from, cb, st, keep) {
+    st(true)
+    let seen = from, t = got?.by.get(sym)?.t ?? 0
+    return loop(async () => {
+      try {
+        const q = await row(sym)
+        if (q.t > t) { for (const b of await bars(q, i.key as Part)) if (b.t >= seen) { cb(b); seen = b.t } t = q.t }
+        st(true)
+      } catch { st(false) }
+      return jitter(REFRESH)
+    }, keep, jitter(REFRESH))
+  },
+  async quotes(syms) { const { by } = await index(); return syms.flatMap((s): Quote[] => { const q = by.get(s); return q ? [quote(q)] : [] }) },
+  asOf: sym => got?.by.get(sym)?.t,
+  whole: (sym, t) => { const q = got?.by.get(sym); return !!q && (q.t >= t || !!q.z) },
+  async search(text) {
+    const q = text.trim().toUpperCase(), { index: x } = await index()
+    if (!q) return []
+    const score = (r: Row) => { const n = r.n.toUpperCase(); return r.s === q ? 5 : r.s.replace('^', '').startsWith(q) ? 4 : n.startsWith(q) ? 3 : n.includes(` ${q}`) ? 2 : n.includes(q) ? 1 : 0 }
+    return x.rows.map(r => ({ r, k: score(r) })).filter(z => z.k).sort((a, b) => b.k - a.k || (b.r.m ?? 0) - (a.r.m ?? 0)).slice(0, 20).map(({ r }): SymbolInfo => ({ id: `STOCK:${r.s}`, name: r.n, kind: r.k, exchange: r.c ?? '' }))
+  },
+  async list(id, n) {
+    const rows = (await index()).index.rows, stocks = rows.filter(r => r.k === 'Stock'), down = (f: (r: Row) => number) => (a: Row, b: Row) => f(b) - f(a)
+    const pick = id === 'most_actives' ? stocks.sort(down(r => r.v ?? 0)) : id === 'day_gainers' ? stocks.filter(r => r.g > 0).sort(down(r => r.g)) : id === 'day_losers' ? stocks.filter(r => r.g < 0).sort(down(r => -r.g))
+      : id === 'most_actives_etfs' ? rows.filter(r => r.k === 'Fund').sort(down(r => r.v ?? 0)) : stocks.filter(r => id === 'large_cap_stocks' || r.c === id).sort(down(r => r.m ?? 0))
+    return pick.slice(0, n).map(quote)
+  },
+  async map(n) { return (await index()).index.rows.filter(r => r.m && r.c).sort((a, b) => b.m! - a.m!).slice(0, n).map(quote) },
+}

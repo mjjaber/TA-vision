@@ -137,7 +137,7 @@ class Runner {
     if (v.initial_capital > 0) this.settings.capital = v.initial_capital
     if (v.default_qty_value > 0) { this.settings.size = v.default_qty_value; this.settings.sizeMode = v.default_qty_type === 'percent_of_equity' ? 'percent' : v.default_qty_type === 'cash' ? 'cash' : 'units' }
     if (v.commission_value >= 0) this.settings.commission = v.commission_value
-    if (v.pyramiding >= 0) this.settings.pyramiding = Math.max(1, v.pyramiding + 1)
+    if (v.pyramiding >= 0) this.settings.pyramiding = Math.max(1, v.pyramiding)
     Object.assign(this.settings, this.o.settings)
   }
 

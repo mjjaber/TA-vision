@@ -16,11 +16,13 @@ export const num = (x: unknown, lo: number, hi: number, or: number) => (typeof x
 export const color = (x: unknown, or: string) => (typeof x === 'string' && /^(#[0-9a-f]{3,8}|(rgb|hsl)a?\([\d\s.,%/-]{1,40}\)|[a-z]{3,24})$/i.test(x) ? x : or)
 const maybe = <K extends string>(k: K, v: unknown) => (v === undefined ? {} : { [k]: v }) as Partial<Record<K, Any>>
 
+/** What the symbol search accepts, so that nothing it accepted is lost later. */
+export const FORMULA = { symbols: 40, length: 2000 }
 /** A symbol or formula whose sources all exist here, or null. */
 export function symbol(x: unknown): string | null {
-  const s = text(x, 200).trim().toUpperCase()
+  const s = typeof x === 'string' && x.length <= FORMULA.length ? x.trim().toUpperCase() : ''
   if (!s) return null
-  if (isFormula(s)) { const f = parseFormula(s); return f && f.syms.length <= 8 && f.syms.every(providerOf) ? s : null }
+  if (isFormula(s)) { const f = parseFormula(s); return f && f.syms.length <= FORMULA.symbols && f.syms.every(providerOf) ? s : null }
   return /^[A-Z]+:[A-Z0-9.^=_&-]{1,24}$/.test(s) && providerOf(s) ? s : null
 }
 export const symbols = (x: unknown, max = 2000) => [...new Set(list(x).slice(0, max).map(symbol).filter((s): s is string => !!s))]
@@ -40,8 +42,8 @@ export function params(id: string, x: unknown): Params {
   return { ...(d ? defaults(d) : {}), ...Object.fromEntries(Object.entries(p).slice(0, 60).filter(([, v]) => typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v)) || (typeof v === 'string' && v.length <= 200))) }
 }
 const PLOTS = new Set(['line', 'step', 'area', 'hist', 'columns', 'dots', 'cross', 'none'])
-const style = (x: unknown): Record<string, PlotStyle> => Object.fromEntries(Object.entries(obj(x) ? x : {}).slice(0, 40).filter(([, v]) => obj(v)).map(([k, v]: [string, Any]) => [k, { ...(v.color !== undefined && color(v.color, '') ? { color: v.color } : {}), ...(v.width !== undefined ? { width: num(v.width, 0.5, 12, 1.5) } : {}), ...(PLOTS.has(v.type) ? { type: v.type } : {}), ...(v.hidden ? { hidden: true } : {}) }]))
-export const indicators = (x: unknown, uid: () => string) => list(x).filter(i => obj(i) && typeof i.id === 'string' && (i.id.startsWith('script:') || indicatorById.has(i.id))).slice(0, 50).map(i => ({
+const style = (x: unknown): Record<string, PlotStyle> => Object.fromEntries(Object.entries(obj(x) ? x : {}).slice(0, 40).filter(([, v]) => obj(v)).map(([k, v]: [string, Any]) => [k, { ...(v.color !== undefined && color(v.color, '') ? { color: v.color } : {}), ...(v.width !== undefined ? { width: num(v.width, 0.5, 40, 1.5) } : {}), ...(PLOTS.has(v.type) ? { type: v.type } : {}), ...(v.hidden ? { hidden: true } : {}) }]))
+export const indicators = (x: unknown, uid: () => string) => list(x).filter(i => obj(i) && typeof i.id === 'string' && (i.id.startsWith('script:') || indicatorById.has(i.id))).slice(0, 200).map(i => ({
   uid: text(i.uid, 40) || uid(), id: i.id as string, params: params(i.id, i.params), style: style(i.style), ...(i.hidden ? { hidden: true } : {}),
   ...(typeof i.tf === 'string' && parseInterval(i.tf) ? { tf: i.tf } : {}), ...(typeof i.wait === 'boolean' ? { wait: i.wait } : {}), ...(typeof i.pane === 'string' ? { pane: i.pane.slice(0, 40) } : {}),
 }))
@@ -49,17 +51,21 @@ export const indicators = (x: unknown, uid: () => string) => list(x).filter(i =>
 const MODES: ScaleMode[] = ['linear', 'log', 'pct']
 export const chartType = (x: unknown): ChartType => (CHART_TYPES.includes(x as ChartType) ? (x as ChartType) : 'candles')
 export const scaleMode = (x: unknown): ScaleMode => (MODES.includes(x as ScaleMode) ? (x as ScaleMode) : 'linear')
-export const compares = (x: unknown) => list(x).filter(obj).map(c => ({ symbol: symbol(c.symbol), color: color(c.color, '#e76624') })).filter((c): c is { symbol: string; color: string } => !!c.symbol).slice(0, 10)
+export const compares = (x: unknown) => list(x).filter(obj).map(c => ({ symbol: symbol(c.symbol), color: color(c.color, '#e76624') })).filter((c): c is { symbol: string; color: string } => !!c.symbol).slice(0, 60)
 export const weights = (x: unknown): Record<string, number> => Object.fromEntries(Object.entries(obj(x) ? x : {}).slice(0, 60).filter(([, v]) => typeof v === 'number' && v > 0 && v < 1e4)) as Record<string, number>
 
+/** The years 1900 to 2200. Points far outside would make some tools draw without end. */
+const point = (p: Any) => obj(p) && p.t > -2.3e12 && p.t < 7.3e12 && Number.isFinite(p.p)
+/** How many points a drawing needs at least. The position tools keep their target and stop as points too. */
+const least = (tool: string) => { const n = toolById.get(tool)!.n; return tool === 'long' || tool === 'short' ? 3 : n > 0 ? n : 2 }
 export const drawings = (x: unknown, uid: () => string): Drawing[] => list(x).slice(0, 2000).filter(d => obj(d) && toolById.has(d.tool) && Array.isArray(d.pts) && typeof d.symbol === 'string').map((d): Drawing => {
   const s = obj(d.style) ? d.style : {}
   return {
-    id: text(d.id, 40) || uid(), tool: d.tool, pts: d.pts.slice(0, 2000).filter((p: Any) => obj(p) && Number.isFinite(p.t) && Number.isFinite(p.p)).map((p: Any) => ({ t: p.t, p: p.p })), symbol: d.symbol.slice(0, 200), cell: text(d.cell, 40), pane: text(d.pane, 40, 'main'),
-    style: { color: color(s.color, '#338ced'), width: num(s.width, 0.5, 12, 1.5), dash: ([0, 1, 2].includes(s.dash) ? s.dash : 0) as 0 | 1 | 2, fill: !!s.fill, ...(typeof s.text === 'string' ? { text: s.text.slice(0, 500) } : {}), ...maybe('size', s.size === undefined ? undefined : num(s.size, 6, 80, 13)), ...maybe('qty', s.qty === undefined ? undefined : num(s.qty, 0, 1e12, 1)), ...(Array.isArray(s.levels) ? { levels: s.levels.filter(Number.isFinite).slice(0, 40) } : {}) },
+    id: text(d.id, 40) || uid(), tool: d.tool, pts: d.pts.slice(0, 2000).filter(point).map((p: Any) => ({ t: p.t, p: p.p })), symbol: d.symbol.slice(0, FORMULA.length), cell: text(d.cell, 40), pane: text(d.pane, 40, 'main'),
+    style: { color: color(s.color, '#338ced'), width: num(s.width, 0.5, 40, 1.5), dash: ([0, 1, 2].includes(s.dash) ? s.dash : 0) as 0 | 1 | 2, fill: !!s.fill, ...(typeof s.text === 'string' ? { text: s.text.slice(0, 10000) } : {}), ...maybe('size', s.size === undefined ? undefined : num(s.size, 6, 80, 13)), ...maybe('qty', s.qty === undefined ? undefined : num(s.qty, 0, 1e12, 1)), ...(Array.isArray(s.levels) ? { levels: s.levels.filter(Number.isFinite).slice(0, 40) } : {}) },
     ...(d.locked ? { locked: true } : {}), ...(d.hidden ? { hidden: true } : {}),
   }
-}).filter(d => d.pts.length > 0)
+}).filter(d => d.pts.length >= least(d.tool))
 
 function operand(x: Any): Operand | null {
   if (!obj(x)) return null

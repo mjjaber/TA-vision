@@ -81,8 +81,10 @@ export function bucketStart(t: number, i: Interval, dayAnchor?: number): number 
   }
 }
 
+/** End of the bar that starts at t. Bars that start off the clock, such as hourly ones from 14:30, last their full length. */
 export function bucketEnd(t: number, i: Interval): number {
   const s = bucketStart(t, i)
+  if (s !== t && (i.unit === 's' || i.unit === 'm' || i.unit === 'h')) return t + i.ms
   if (i.unit === 'M') {
     const d = new Date(s)
     return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + i.n, 1)

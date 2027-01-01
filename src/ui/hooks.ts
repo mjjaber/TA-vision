@@ -1,6 +1,7 @@
 import { useEffect, useReducer, useState, useSyncExternalStore } from 'react'
-import { lastQuote, onQuoteIssue, quoteIssue, watchQuotes, type FeedError, type Quote } from '../data/feed'
+import { asOf, lastQuote, onQuoteIssue, quoteIssue, watchQuotes, type FeedError, type Quote } from '../data/feed'
 import { nameOf, onNames } from '../data/names'
+import { hourly } from '../data/stocks'
 import { onRuntimes, runtimes, type CellRuntime } from '../state/runtime'
 import { activeCell, useStore } from '../state/store'
 
@@ -38,3 +39,11 @@ export function useIssue(symbols: string[]): FeedError | null {
 }
 /** Company name of a symbol, as soon as it is known. */
 export const useName = (symbol: string) => useSyncExternalStore(onNames, () => nameOf(symbol))
+
+/** When the newest price of a symbol was made, where prices are collected once an hour. Empty where they are live. */
+export function useAge(symbol: string): string {
+  const tz = useStore(s => s.settings.tz), [, tick] = useReducer((x: number) => x + 1, 0), on = hourly() && symbol.includes('STOCK:')
+  useEffect(() => { if (!on) return; const t = setInterval(tick, 20000), u = setTimeout(tick, 1500); return () => { clearInterval(t); clearTimeout(u) } }, [on, symbol, tick])
+  const t = on ? asOf(symbol) : undefined
+  return t ? new Date(t).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: tz === 'local' ? undefined : tz }) : ''
+}

@@ -29,7 +29,7 @@ export default {
       const at = new Request(`https://cache.local${key}`), hit = await caches.default.match(at)
       if (hit) return { status: 200, body: await hit.text() }
       const a = await ask(p.url)
-      if (a.status === 200) ctx.waitUntil(caches.default.put(at, new Response(a.body, { headers: { 'cache-control': `max-age=${p.ttl}` } })))
+      if (a.status === 200 && !a.brief) ctx.waitUntil(caches.default.put(at, new Response(a.body, { headers: { 'cache-control': `max-age=${p.ttl}` } })))
       return a
     })
     return send(r.status, r.body)

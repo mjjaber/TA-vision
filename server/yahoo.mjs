@@ -55,25 +55,30 @@ export function shared(max = 500) {
     kept.set(key, { value, until: Date.now() + p.ttl * 1000 })
     if (kept.size > max) kept.delete(kept.keys().next().value)
     const r = await value
-    if (r.status !== 200 && kept.get(key)?.value === value) kept.delete(key)
+    if ((r.status !== 200 || r.brief) && kept.get(key)?.value === value) kept.delete(key)
     return r
   }
 }
 
-/** Ask Yahoo, trying again on the second host if the first one fails. Returns { status, body }. */
+/** Ask Yahoo, trying again on the second host if the first one fails. Returns { status, body }, and `brief` for an answer not worth keeping. */
 export async function ask(url, fetcher = fetch) {
-  let last = { status: 502, body: JSON.stringify({ error: 'Yahoo Finance did not answer' }) }
+  let last = { status: 502, body: JSON.stringify({ error: 'Yahoo Finance did not answer' }) }, none = null
   for (const h of HOSTS) {
     try {
       const r = await fetcher(h + url, { headers: { 'user-agent': 'Mozilla/5.0', accept: 'application/json' }, signal: AbortSignal.timeout(10000) })
       const body = await r.text()
       // Yahoo sometimes wraps a passing fault in a normal answer.
-      if (r.ok) { if (/^\s*[[{]/.test(body) && !/"code":"Internal Server Error"/.test(body.slice(0, 200))) return { status: 200, body }; continue }
+      if (r.ok) { 
+        if (!/^\s*[[{]/.test(body) || /"code":"Internal Server Error"/.test(body.slice(0, 200))) continue
+        // A search that took too long inside Yahoo comes back empty, as if there were no such company.
+        if (url.startsWith('/v1/finance/search') && /"quotes":\[\]/.test(body)) { none = { status: 200, body, brief: true }; continue }
+        return { status: 200, body }
+      }
       let msg = ''
       try { const j = JSON.parse(body); msg = j?.chart?.error?.description ?? '' } catch { /* not JSON */ }
       last = { status: r.status === 404 || r.status === 400 || r.status === 422 ? 404 : r.status === 429 ? 429 : 502, body: JSON.stringify({ error: msg || (r.status === 429 ? 'Yahoo Finance is limiting requests' : r.status === 404 ? 'Yahoo Finance does not list this symbol' : 'Yahoo Finance did not answer') }) }
       if (last.status === 404) return last
     } catch { /* try the next host */ }
   }
-  return last
+  return none ?? last
 }

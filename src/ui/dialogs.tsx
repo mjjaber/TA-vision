@@ -1,15 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { DEFAULT_STYLE, toolById } from '../chart/drawings'
 import { nameOf } from '../data/names'
-import { isFormula, label, parseFormula, PROVIDERS, searchSymbols, type SymbolInfo } from '../data/feed'
+import { available, isFormula, label, parseFormula, PROVIDERS, searchSymbols, type SymbolInfo } from '../data/feed'
+import { builtIn, hourly } from '../data/stocks'
 import { defaults, INDICATORS, indicatorById } from '../engine/indicators'
 import { ALL_INTERVALS, iv, parseInterval } from '../engine/intervals'
 import type { IndicatorDef } from '../engine/types'
 import { alertText, beep, canNotify, sendWebhook } from '../state/alerts'
 import { priceOf } from '../state/engine'
 import { runtimes } from '../state/runtime'
+import { FORMULA, symbol as symbolOk } from '../state/clean'
 import { scriptError } from '../state/scripts'
-import { cleanLayout, activeCell, DEMO, GRIDS, layoutOf, newCell, newLayout, NOSAVE, restore, setGrid, uid, useStore, type Alert, type IndInst, type Layout, type Modal, type Persisted } from '../state/store'
+import { cleanLayout, activeCell, DEMO, GRIDS, layoutOf, newCell, newLayout, NOSAVE, replaceAll, restore, setGrid, uid, useStore, type Alert, type IndInst, type Layout, type Modal, type Persisted } from '../state/store'
 import { decodeLayout, download, shareUrl } from '../state/share'
 import { CondList, defCond } from './conds'
 import { backup } from './Crash'
@@ -40,7 +42,7 @@ export function Modals() {
 
 const COLORS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#9887ef']
 function Search({ m }: { m: Extract<NonNullable<Modal>, { k: 'search' }> }) {
-  const [q, setQ] = useState(m.seed ?? ''), [src, setSrc] = useState(DEMO ? 'SIM' : 'STOCK'), [res, setRes] = useState<SymbolInfo[]>([]), [failed, setFailed] = useState<string[]>([]), [busy, setBusy] = useState(false), [hi, setHi] = useState(0)
+  const [q, setQ] = useState(m.seed ?? ''), [src, setSrc] = useState(DEMO ? 'SIM' : 'STOCK'), [res, setRes] = useState<SymbolInfo[]>([]), [failed, setFailed] = useState<string[]>([]), [busy, setBusy] = useState(false), [hi, setHi] = useState(0), [made, setMade] = useState(''), enter = useRef(false)
   const recent = useStore(s => s.recent), S = useStore.getState(), ref = useRef<HTMLInputElement>(null), list = useRef<HTMLDivElement>(null)
   const formula = isFormula(q) ? parseFormula(q) : null
   const direct = /^[A-Za-z]+:[^\s]+$/.test(q.trim()) && PROVIDERS.some(p => p.id === q.split(':')[0].trim().toUpperCase()) ? q.trim().toUpperCase() : null
@@ -48,9 +50,10 @@ function Search({ m }: { m: Extract<NonNullable<Modal>, { k: 'search' }> }) {
   useEffect(() => {
     let off = false
     const text = q.includes(':') ? q.split(':').pop()! : q
-    if (!text.trim() && src !== 'SIM') { setRes([]); setFailed([]); setBusy(false); return }
+    enter.current = false
+    if (!text.trim() && src !== 'SIM') { setRes([]); setFailed([]); setBusy(false); setMade(`${src}|${q}`); return }
     setBusy(true)
-    const t = setTimeout(() => { searchSymbols(text.trim(), src || undefined).then(r => { if (off) return; setRes(r.results); setFailed(r.failed.map(f => f.error.message)); setHi(0); setBusy(false) }) }, 180)
+    const t = setTimeout(() => { searchSymbols(text.trim(), src || undefined).then(r => { if (off) return; setRes(r.results); setFailed(r.failed.map(f => f.error.message)); setHi(0); setBusy(false); setMade(`${src}|${q}`); if (enter.current && r.results[0]) pickRef.current(r.results[0].id) }) }, 180)
     return () => { off = true; clearTimeout(t) }
   }, [q, src])
   const pick = (id: string) => {
@@ -60,20 +63,27 @@ function Search({ m }: { m: Extract<NonNullable<Modal>, { k: 'search' }> }) {
     if (m.for === 'watch') setQ('')
     else close()
   }
+  const pickRef = useRef(pick)
+  pickRef.current = pick
+  const long = !!formula && !symbolOk(q)
   const rows = formula || direct ? [] : res.length || q || src === 'SIM' ? res : recent.map(r => ({ id: r, name: nameOf(r) || 'Recent', kind: '', exchange: r.startsWith('SIM:') ? 'Practice' : '' }))
   const key = (e: React.KeyboardEvent) => {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const n = Math.max(0, Math.min(rows.length - 1, hi + (e.key === 'ArrowDown' ? 1 : -1))); setHi(n); list.current?.children[n]?.scrollIntoView({ block: 'nearest' }) }
     // Without preventDefault the same key press would also click the button that gets focus back.
-    if (e.key === 'Enter') { e.preventDefault(); const id = formula ? q.trim().toUpperCase() : direct ?? rows[hi]?.id; if (id) pick(id) }
+    if (e.key === 'Enter') { e.preventDefault(); if (long) return
+      // The list may still be the one for the text before. Then the first match is opened as soon as it arrives.
+      if (!formula && !direct && made !== `${src}|${q}`) { enter.current = true; return }
+      const id = formula ? q.trim().toUpperCase() : direct ?? rows[hi]?.id; if (id) pick(id) }
   }
   return <Dialog title={m.for === 'compare' ? 'Compare with' : m.for === 'watch' ? 'Add to watchlist' : 'Find a symbol'} onClose={close} width={600} className="search">
     <div className="sbox"><Icon n="search" /><input ref={ref} data-autofocus className="in" value={q} placeholder="Name, ticker or formula" aria-label="Search symbols" onChange={e => setQ(e.target.value)} onKeyDown={key} autoComplete="off" spellCheck={false} />{busy && <span className="spin" />}</div>
     <div className="chips" role="group" aria-label="Source">{PROVIDERS.filter(p => !DEMO || p.id === 'SIM').map(p => <button type="button" key={p.id} className={cx(src === p.id && 'on')} aria-pressed={src === p.id} title={p.note} onClick={() => setSrc(p.id)}>{p.name}</button>)}</div>
     <p className="note">{PROVIDERS.find(p => p.id === src)!.note}.</p>
-    {formula && <button type="button" className="sres on" onClick={() => pick(q.trim().toUpperCase())}><Icon n="fx" /><span><b>{label(q.toUpperCase())}</b><small>Formula chart of {formula.syms.length} {formula.syms.length === 1 ? 'symbol' : 'symbols'}</small></span></button>}
+    {long && <p className="note warn">This formula is too long. It can have up to {FORMULA.symbols} symbols.</p>}
+    {formula && !long && <button type="button" className="sres on" onClick={() => pick(q.trim().toUpperCase())}><Icon n="fx" /><span><b>{label(q.toUpperCase())}</b><small>Formula chart of {formula.syms.length} {formula.syms.length === 1 ? 'symbol' : 'symbols'}</small></span></button>}
     {direct && <button type="button" className="sres on" onClick={() => pick(direct)}><Icon n="candles" /><span><b>{label(direct)}</b><small>Open {direct}</small></span></button>}
     <div className="sl" ref={list} role="listbox" aria-label="Results">{rows.map((r, k) => <button type="button" role="option" aria-selected={k === hi} key={r.id} className={cx('sres', k === hi && 'on')} onPointerMove={() => { if (hi !== k) setHi(k) }} onClick={() => pick(r.id)}><span><b>{label(r.id)}</b><small>{r.name}</small></span><em>{r.kind}{r.kind && r.exchange ? ', ' : ''}{r.exchange}</em></button>)}</div>
-    {!busy && !rows.length && !formula && !direct && (q || src === 'SIM') && !failed.length && <Empty title="No match">{failed.length ? null : 'Try fewer letters, or choose another source.'}</Empty>}
+    {!busy && !rows.length && !formula && !direct && (q || src === 'SIM') && !failed.length && <Empty title="No match">{failed.length ? null : hourly() && src === 'STOCK' ? 'This site collects the 500 largest US companies and the main funds and indices.' : 'Try fewer letters, or choose another source.'}</Empty>}
     {failed.length > 0 && <p className="note warn">{failed[0]}</p>}
     {!q && !DEMO && <p className="note">Formulas work too: <code>STOCK:AAPL / STOCK:MSFT</code>. Put spaces around a minus sign.</p>}
   </Dialog>
@@ -158,14 +168,14 @@ function AlertEdit({ alert, preset }: { alert?: Alert; preset?: Partial<Alert> }
   const scope = a.symbols.length === 1 ? 'one' : lists.find(l => l.symbols.join() === a.symbols.join())?.id ?? 'custom'
   const save = () => {
     // Changed conditions start fresh, so that old bars do not trigger them.
-    const q = { ...a, active: true, created: Date.now(), checked: {}, seen: {} }
+    const q = { ...a, active: true, created: Date.now(), checked: {}, seen: {}, done: {} }
     S.set({ alerts: alert ? S.alerts.map(x => (x.id === a.id ? q : x)) : [q, ...S.alerts], modal: null, panel: innerWidth > 1000 ? 'alerts' : S.panel })
     S.toast('Alert is on. Keep this site open in a tab so that it can watch.')
   }
   return <Dialog title={alert ? 'Edit alert' : 'New alert'} onClose={close} width={620} foot={<>{guest && <span className="note warn">{popped ? 'Create alerts in the main window.' : 'Press “Keep this layout” first. Alerts only run in your own copy.'}</span>}<span className="grow" /><button type="button" className="btn" onClick={close}>Cancel</button><button type="button" className="btn primary" disabled={guest || !a.conds.length || !a.symbols.length} onClick={save}>{alert ? 'Save alert' : 'Create alert'}</button></>}>
     <div className="two">
       <Field label="Watch"><select className="in" value={scope} onChange={e => set({ symbols: e.target.value === 'one' ? [a.symbols[0] ?? c.symbol] : lists.find(l => l.id === e.target.value)?.symbols ?? a.symbols })}><option value="one">{label(a.symbols[0] ?? c.symbol)}</option>{scope === 'custom' && <option value="custom">{a.symbols.length} symbols</option>}{lists.map(l => <option key={l.id} value={l.id}>Every symbol in {l.name} ({l.symbols.length})</option>)}</select></Field>
-      <Field label="Interval"><select className="in" value={a.interval} onChange={e => set({ interval: e.target.value })}>{[...new Set([a.interval, ...ALL_INTERVALS.flatMap(g => g.items)])].map(k => <option key={k} value={k}>{iv(k).label}</option>)}</select></Field>
+      <Field label="Interval"><select className="in" value={a.interval} onChange={e => set({ interval: e.target.value })}>{[...new Set([a.interval, ...ALL_INTERVALS.flatMap(g => g.items).filter(k => available(a.symbols[0] ?? c.symbol, k))])].map(k => <option key={k} value={k}>{iv(k).label}</option>)}</select></Field>
     </div>
     <h3>When all of these are true</h3>
     <CondList value={a.conds} onChange={conds => set({ conds })} price={price} min={1} />
@@ -181,6 +191,7 @@ function AlertEdit({ alert, preset }: { alert?: Alert; preset?: Partial<Alert> }
     {!DEMO && <Field label="Webhook" hint="Optional. Sends the message to your phone or chat through ntfy.sh, Discord or Slack."><span className="row"><input className="in" value={a.webhook} placeholder="https://ntfy.sh/your-private-topic" onChange={e => { set({ webhook: e.target.value.trim() }); setHook(null) }} /><button type="button" className="btn" disabled={!/^https?:\/\//.test(a.webhook)} onClick={() => void sendWebhook(a.webhook, 'Test message from TA Vision').then(e => setHook(e ?? 'Test sent.'))}>Test</button></span></Field>}
     {hook && <p className="note" role="status">{hook}</p>}
     <p className="note">Alerts run while this site is open in a tab, also in the background. If you close it, missed ones are reported when you return.</p>
+    {hourly() && a.symbols.some(x => x.includes('STOCK:')) && <p className="note warn">Prices on this site arrive about once an hour, so an alert can come an hour or more after the price was reached. It does catch prices that were only touched in between.</p>}
     {perm === 'none' && <p className="note">This browser cannot show notifications outside the page. To be told elsewhere, use the webhook field.</p>}
   </Dialog>
 }
@@ -190,7 +201,7 @@ function AlertEdit({ alert, preset }: { alert?: Alert; preset?: Partial<Alert> }
 const ZONES = ['UTC', 'America/New_York', 'America/Chicago', 'America/Los_Angeles', 'America/Sao_Paulo', 'Europe/London', 'Europe/Berlin', 'Europe/Istanbul', 'Africa/Johannesburg', 'Asia/Riyadh', 'Asia/Dubai', 'Asia/Karachi', 'Asia/Kolkata', 'Asia/Singapore', 'Asia/Hong_Kong', 'Asia/Tokyo', 'Australia/Sydney']
 const PAIRS: [string, string, string][] = [['Teal and red', '#26a69a', '#ef5350'], ['Blue and orange, colour-blind safe', '#338ced', '#e76624'], ['Green and red', '#0aac23', '#eb6263'], ['Grey and violet', '#8b8d93', '#9887ef']]
 function SettingsDlg() {
-  const s = useStore(q => q.settings), S = useStore.getState(), set = S.setting, file = useRef<HTMLInputElement>(null), [wipe, setWipe] = useState(false)
+  const s = useStore(q => q.settings), popped = useStore(q => q.popped), S = useStore.getState(), set = S.setting, file = useRef<HTMLInputElement>(null), [wipe, setWipe] = useState(false)
   const [next, setNext] = useState<Persisted | null>(null), [asIs, setAsIs] = useState(false)
   const load = async (f?: File) => {
     if (!f) return
@@ -206,7 +217,7 @@ function SettingsDlg() {
   const use = () => {
     if (!next) return
     const own = new Set(S.alerts.map(a => a.webhook))
-    S.set({ ...next, settings: { ...next.settings, tdKey: next.settings.tdKey || s.tdKey, proxy: asIs ? next.settings.proxy : s.proxy }, alerts: asIs ? next.alerts : next.alerts.map(a => (a.webhook && !own.has(a.webhook) ? { ...a, webhook: '' } : a)), undo: [], redo: [], modal: null })
+    replaceAll({ ...next, settings: { ...next.settings, tdKey: next.settings.tdKey || s.tdKey, proxy: asIs ? next.settings.proxy : s.proxy }, alerts: asIs ? next.alerts : next.alerts.map(a => (a.webhook && !own.has(a.webhook) ? { ...a, webhook: '' } : a)) })
     S.toast('Backup restored.')
   }
   return <Dialog title="Settings" onClose={close} width={520} foot={<><span className="grow" /><button type="button" className="btn primary" onClick={close}>Done</button></>}>
@@ -218,19 +229,20 @@ function SettingsDlg() {
     <Toggle on={s.grid} onChange={grid => set({ grid })}>Grid lines</Toggle>
     <Toggle on={s.countdown} onChange={countdown => set({ countdown })}>Countdown to bar close</Toggle>
     <Toggle on={s.watermark} onChange={watermark => set({ watermark })}>Symbol watermark</Toggle>
-    <h3>Market data</h3>
-    <p className="note">Stock prices come from Yahoo Finance. Web pages may not ask Yahoo directly, so the questions go through a small server that comes with this site.</p>
-    <Field label="Stock connection" hint="Leave empty to use the one this site comes with."><input className="in" type="url" value={s.proxy} placeholder="https://your-connection.workers.dev" onChange={e => set({ proxy: e.target.value.trim() })} /></Field>
-    <Field label="Twelve Data key" hint="Optional second source, with your own free key from twelvedata.com. Then choose Twelve Data when you search for a stock. The key stays in this browser."><input className="in" type="password" autoComplete="off" value={s.tdKey} onChange={e => set({ tdKey: e.target.value.trim() })} /></Field>
-    <h3>Your data</h3>
+    {!DEMO && <><h3>Market data</h3>
+    <p className="note">{hourly() ? 'Prices come from Yahoo Finance and are collected about once an hour while the US market is open, for the 500 largest US companies and the main funds and indices.' : 'Stock prices come from Yahoo Finance. Web pages may not ask Yahoo directly, so the questions go through a small server.'}</p>
+    <Field label="Stock connection" hint={hourly() ? 'Optional. With your own connection you get every stock worldwide, and prices that update by themselves. The README explains how to set one up.' : builtIn() ? 'Leave empty to use the one this site comes with.' : 'Leave empty if this site runs on the server in this project.'}><input className="in" type="url" value={s.proxy} placeholder="https://your-connection.workers.dev" onChange={e => set({ proxy: e.target.value.trim() })} /></Field>
+    <Field label="Twelve Data key" hint="Optional second source, with your own free key from twelvedata.com. Then choose Twelve Data when you search for a stock. The key stays in this browser."><input className="in" type="password" autoComplete="off" value={s.tdKey} onChange={e => set({ tdKey: e.target.value.trim() })} /></Field></>}
+    {!popped && <><h3>Your data</h3>
     <p className="note">{NOSAVE ? 'This demo may forget your changes. Everything stays in this browser.' : 'Everything is saved in this browser only. Keep a backup if it matters to you.'}</p>
     <div className="row wrap"><button type="button" className="btn" hidden={NOSAVE} onClick={backup}><Icon n="download" size={16} />Save backup</button><button type="button" className="btn" onClick={() => file.current?.click()}>Restore backup</button><input ref={file} type="file" accept="application/json,.json" hidden onChange={e => { void load(e.target.files?.[0]); e.target.value = '' }} />
-      {next ? null : wipe ? <><button type="button" className="btn danger" onClick={() => { S.set({ ...restore(null), undo: [], redo: [], modal: null }); S.toast('Everything was reset.') }}>Yes, erase it all</button><button type="button" className="btn" onClick={() => setWipe(false)}>Keep it</button></> : <button type="button" className="btn danger" onClick={() => setWipe(true)}>Erase everything</button>}</div>
+      {next ? null : wipe ? <><button type="button" className="btn danger" onClick={() => { replaceAll(restore(null)); S.toast('Everything was reset.') }}>Yes, erase it all</button><button type="button" className="btn" onClick={() => setWipe(false)}>Keep it</button></> : <button type="button" className="btn danger" onClick={() => setWipe(true)}>Erase everything</button>}</div>
     {next && <div className="ask" role="alert" ref={box => box?.scrollIntoView({ block: 'nearest' })}>
       <p>This replaces everything you have saved here with {next.layouts.length} {next.layouts.length === 1 ? 'layout' : 'layouts'}, {next.lists.length} {next.lists.length === 1 ? 'watchlist' : 'watchlists'} and {next.alerts.length} {next.alerts.length === 1 ? 'alert' : 'alerts'} from the file.</p>
       {hosts.length > 0 && <Toggle on={asIs} onChange={setAsIs} hint="Turn this on only if you know them. They would receive the symbols you open or your alert messages.">Also use its addresses: {hosts.join(', ')}</Toggle>}
       <div className="row"><button type="button" className="btn danger" onClick={use}>Replace my data</button><button type="button" className="btn" onClick={() => setNext(null)}>Cancel</button></div>
     </div>}
+    </>}
   </Dialog>
 }
 
@@ -325,7 +337,7 @@ function IntervalDlg({ seed }: { seed?: string }) {
   const [v, setV] = useState(seed ?? ''), p = parseInterval(v), S = useStore.getState()
   return <Dialog title="Change interval" onClose={close} width={340}><form onSubmit={e => { e.preventDefault(); if (p) { S.setInterval(p.key); close() } }}>
     <input className="in big" data-autofocus autoFocus value={v} aria-label="Interval" aria-invalid={!!v && !p} placeholder="5, 90m, 4h, 3D, 2W" onChange={e => setV(e.target.value)} />
-    <p className="note" role="status">{p ? p.label : v ? 'Not an interval. Try 7m, 2h, D or 15s.' : 'A plain number means minutes. Use capital M for months.'}</p>
+    <p className="note" role="status">{p ? p.label : v ? 'Not an interval. Try 7m, 2h or D.' : 'A plain number means minutes. Use capital M for months.'}</p>
   </form></Dialog>
 }
 const KEYS: [string, string][] = [['Any letter', 'Find a symbol'], ['Any digit', 'Change interval'], ['/', 'Indicators'], ['← →', 'Move through time (Shift for faster)'], ['+ −', 'Zoom'], ['Home', 'Go to the latest bar'], ['Tab', 'Next chart'], ['Shift + F', 'Maximise the active chart'], ['Alt + T', 'Trend line'], ['Alt + H', 'Horizontal line'], ['Alt + V', 'Vertical line'], ['Alt + F', 'Fib retracement'], ['Alt + R', 'Rectangle'], ['Alt + A', 'New alert'], ['Alt + G', 'Go to date'], ['Alt + S', 'Save a picture'], ['Ctrl + Z', 'Undo'], ['Ctrl + Y', 'Redo'], ['Delete', 'Delete the selected drawing'], ['Esc', 'Cancel'], ['Space', 'Play or pause replay'], ['Shift + →', 'Next bar in replay']]

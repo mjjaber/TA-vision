@@ -1,10 +1,14 @@
-# Publishes the app to GitHub Pages on every push to main, or by hand from the Actions tab.
+# Publishes the app to GitHub Pages: on every push to main, by hand from the Actions tab, and about once an hour while
+# the US stock market is open, with fresh prices. Pages can only hold files, so the prices are collected into files.
 # Needs Settings > Pages > Source set to "GitHub Actions".
 name: Publish
 on:
   push:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    # In UTC. The market is open from 13:30 to 20:00 in summer and from 14:30 to 21:00 in winter. GitHub may start later.
+    - cron: '47 13-22 * * 1-5'
 permissions:
   contents: read
   pages: write
@@ -13,6 +17,7 @@ concurrency: pages
 jobs:
   publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     environment:
       name: github-pages
       url: ${{ steps.out.outputs.page_url }}
@@ -21,11 +26,28 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - run: npm ci
-      - run: npm test
-      # Address of the stock connection, see "Put it online" in README.md. Without it this copy of the site has no prices.
-      - run: npm run build
-        env: { VITE_STOCK_PROXY: '' }
-      - uses: actions/upload-pages-artifact@v3
+      - if: github.event_name != 'schedule'
+        run: npm test
+      # What earlier runs collected. Each run only adds the newest prices to it.
+      - uses: actions/cache/restore@v4
+        with: { path: prices, key: 'prices-${{ github.run_id }}-${{ github.run_attempt }}', restore-keys: prices- }
+      - id: prices
+        run: npm run prices
+      - if: steps.prices.outputs.changed == 'true'
+        uses: actions/cache/save@v4
+        with: { path: prices, key: 'prices-${{ github.run_id }}-${{ github.run_attempt }}' }
+      # A scheduled run without new prices, such as on a holiday, has nothing to publish.
+      - id: go
+        if: github.event_name != 'schedule' || steps.prices.outputs.changed == 'true'
+        run: |
+          npm run build
+          if [ -d prices ]; then cp -r prices dist/data; fi
+          echo "on=true" >> "$GITHUB_OUTPUT"
+        # With the address of a live stock connection in VITE_STOCK_PROXY, the site uses that instead. See README.md.
+        env: { VITE_PRICES: files, VITE_STOCK_PROXY: '' }
+      - if: steps.go.outputs.on == 'true'
+        uses: actions/upload-pages-artifact@v3
         with: { path: dist }
       - id: out
+        if: steps.go.outputs.on == 'true'
         uses: actions/deploy-pages@v4

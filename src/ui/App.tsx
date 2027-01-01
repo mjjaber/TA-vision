@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ChartType } from '../chart/Chart'
 import { TOOLS } from '../chart/drawings'
-import { label } from '../data/feed'
+import { available, label } from '../data/feed'
 import { indicatorById } from '../engine/indicators'
 import { ALL_INTERVALS, iv } from '../engine/intervals'
 import { replayTrade, startReplay, stepReplay, stopReplay } from '../state/engine'
@@ -11,6 +11,7 @@ import { activeCell, DEMO, GRIDS, keepShared, layoutOf, save, useStore, type Vie
 import { ChartCell, wanted } from './ChartCell'
 import { GridIcon, GridPicker, Modals, remap } from './dialogs'
 import { DockPanel, DOCKS } from './Dock'
+import { useAge } from './hooks'
 import { Icon, Logo } from './icons'
 import { cx, Group, IconBtn, Item, Num, Pop, px, tone, useClose } from './kit'
 import { PANELS, SidePanel } from './panels'
@@ -52,7 +53,7 @@ function popOut() {
 function Top() {
   const view = useStore(s => s.view), cell = useStore(activeCell), l = useStore(layoutOf), favs = useStore(s => s.favIvs), undo = useStore(s => s.undo.length), redo = useStore(s => s.redo.length), replay = useStore(s => s.replay), layouts = useStore(s => s.layouts), guest = useStore(s => s.guest), S = useStore.getState()
   const type = TYPES.find(t => t.v === cell.type)!, autos = cell.inds.filter(i => AUTO.includes(i.id)).length, chart = view === 'charts'
-  const shown = favs.includes(cell.interval) ? favs : [...favs, cell.interval]
+  const fits = favs.filter(k => available(cell.symbol, k)), shown = fits.includes(cell.interval) ? fits : [...fits, cell.interval]
   return <header className="top">
     <div className="brand"><Logo /><span>TA Vision</span></div>
     <nav className="tabs" aria-label="Views">{VIEWS.map(v => <button type="button" key={v.v} className={cx(view === v.v && 'on')} aria-current={view === v.v ? 'page' : undefined} onClick={() => S.set({ view: v.v })}>{v.label}</button>)}</nav>
@@ -85,7 +86,8 @@ function Top() {
 function GridDone() { const close = useClose(); return <GridPicker done={close} /> }
 function Intervals() {
   const favs = useStore(s => s.favIvs), cur = useStore(s => activeCell(s).interval), S = useStore.getState()
-  return <>{ALL_INTERVALS.map(g => <div key={g.group}><Group>{g.group}</Group>{g.items.map(k => <div className="favi" key={k}><Item on={k === cur} onClick={() => S.setInterval(k)}>{iv(k).label}</Item><IconBtn n="star" size={14} on={favs.includes(k)} label={favs.includes(k) ? 'Hide from the bar' : 'Show in the bar'} onClick={() => S.set({ favIvs: favs.includes(k) ? favs.filter(x => x !== k) : [...favs, k].sort((a, b) => iv(a).ms - iv(b).ms) })} /></div>)}</div>)}<Group>Other</Group><Item icon="edit" onClick={() => S.set({ modal: { k: 'interval' } })}>Type any interval</Item></>
+  const sym = useStore(s => activeCell(s).symbol), groups = ALL_INTERVALS.map(g => ({ ...g, items: g.items.filter(k => available(sym, k)) })).filter(g => g.items.length)
+  return <>{groups.map(g => <div key={g.group}><Group>{g.group}</Group>{g.items.map(k => <div className="favi" key={k}><Item on={k === cur} onClick={() => S.setInterval(k)}>{iv(k).label}</Item><IconBtn n="star" size={14} on={favs.includes(k)} label={favs.includes(k) ? 'Hide from the bar' : 'Show in the bar'} onClick={() => S.set({ favIvs: favs.includes(k) ? favs.filter(x => x !== k) : [...favs, k].sort((a, b) => iv(a).ms - iv(b).ms) })} /></div>)}</div>)}<Group>Other</Group><Item icon="edit" onClick={() => S.set({ modal: { k: 'interval' } })}>Type any interval</Item></>
 }
 /** One switch per automatic study on the active chart. */
 function AutoMenu() {
@@ -141,15 +143,16 @@ function ReplayBar() {
 
 const RANGES: [string, string, number][] = [['1D', '5m', 1], ['5D', '15m', 5], ['1M', '1h', 30], ['3M', '4h', 91], ['6M', '1D', 182], ['YTD', '1D', 0], ['1Y', '1D', 365], ['5Y', '1W', 1826], ['All', '1M', 36500]]
 function Bottom() {
-  const dock = useStore(s => s.dock), tz = useStore(s => s.settings.tz), S = useStore.getState(), clock = useRef<HTMLSpanElement>(null)
+  const dock = useStore(s => s.dock), tz = useStore(s => s.settings.tz), S = useStore.getState(), clock = useRef<HTMLSpanElement>(null), age = useAge(useStore(s => activeCell(s).symbol))
   useEffect(() => { const f = () => { if (clock.current) clock.current.textContent = new Date().toLocaleTimeString([], { hour12: false, timeZone: tz === 'local' ? undefined : tz }) }; f(); const t = setInterval(f, 1000); return () => clearInterval(t) }, [tz])
   const range = ([name, k, d]: (typeof RANGES)[number]) => {
     const c = activeCell(S), now = Date.now(), from = name === 'YTD' ? Date.UTC(new Date().getUTCFullYear(), 0, 1) : now - d * 864e5
-    wanted.set(c.id, [from, now])
+    // Short ranges count trading days, because on a weekend the last 24 hours are empty.
+    wanted.set(c.id, [from, now, d > 0 && d < 7 ? d : 0])
     if (c.interval !== k) S.setInterval(k); else runtimes.get(c.id)?.compute(true)
   }
   return <footer className="bot"><div className="rng" role="group" aria-label="Time range">{RANGES.map(r => <button type="button" key={r[0]} title={`${r[0] === 'All' ? 'All history' : r[0]}, in ${iv(r[1]).label} bars`} onClick={() => range(r)}>{r[0]}</button>)}<IconBtn n="clock" size={15} label="Go to date" kbd="Alt + G" onClick={() => S.set({ modal: { k: 'goto' } })} /></div><span className="grow" />
-    {DOCKS.map(d => <button type="button" key={d.id} className={cx('db', dock === d.id && 'on')} aria-pressed={dock === d.id} onClick={() => S.set({ dock: dock === d.id ? null : d.id })}><Icon n={d.icon} size={15} />{d.label}</button>)}<span className="grow" /><button type="button" className="clk" title="Time zone" onClick={() => S.set({ modal: { k: 'settings' } })}><span ref={clock} /> {tz === 'local' ? 'local' : tz === 'UTC' ? 'UTC' : tz.split('/').pop()!.replace(/_/g, ' ')}</button></footer>
+    {DOCKS.map(d => <button type="button" key={d.id} className={cx('db', dock === d.id && 'on')} aria-pressed={dock === d.id} onClick={() => S.set({ dock: dock === d.id ? null : d.id })}><Icon n={d.icon} size={15} />{d.label}</button>)}<span className="grow" />{age && <span className="age" title="Prices are collected about once an hour while the US market is open">Prices from {age}</span>}<button type="button" className="clk" title="Time zone" onClick={() => S.set({ modal: { k: 'settings' } })}><span ref={clock} /> {tz === 'local' ? 'local' : tz === 'UTC' ? 'UTC' : tz.split('/').pop()!.replace(/_/g, ' ')}</button></footer>
 }
 
 /* ------------------------------------------------------------ app */

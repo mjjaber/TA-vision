@@ -25,7 +25,7 @@ Open <http://localhost:8080>. For development, run `npm run dev` and `npm start 
 | More indicators per chart | 105 built in, as many at once as you like, also on a higher timeframe or on another indicator |
 | Automatic analysis | Support and resistance, trendlines, chart patterns with targets, candlestick patterns, divergences, market structure, Fibonacci, anchored VWAP, signals, ratings and regime |
 | Multi-chart layouts | 14 grids, 1 to 16 charts, with linked symbol, interval, crosshair and time |
-| Custom intervals | Any length from one minute up, such as `7m` or `3h` |
+| Custom intervals | Such as `7m` or `3h`. The site on GitHub Pages starts at 5 minutes, your own server at 1 |
 | Advanced chart types | Renko, Kagi, line break, point and figure, range bars, volume footprint, Heikin Ashi and more |
 | Volume tools | Volume profile, market profile and footprint |
 | Market overview | A heatmap by sector, and a screener with market value, ratings and your own rules |
@@ -42,7 +42,8 @@ It also has paper trading, watchlists, more than 40 drawing tools, light and dar
 
 | Source | Markets | Needs |
 |---|---|---|
-| Yahoo Finance | Stocks, funds and indices worldwide | The small server that comes with this project, because web pages may not ask Yahoo directly |
+| Yahoo Finance, collected | The 500 largest US companies, and the main funds and indices | Nothing. GitHub collects them about once an hour while the US market is open, for the site on GitHub Pages |
+| Yahoo Finance, live | Stocks, funds and indices worldwide | The small server that comes with this project, because web pages may not ask Yahoo directly |
 | Twelve Data | Stocks and funds | Your own free key, in Settings |
 | Simulated | Invented companies for practice | Nothing. Always labelled |
 
@@ -50,8 +51,8 @@ If a source fails, the chart says so. It never swaps in simulated prices.
 
 ## Limits
 
-- **Stock prices may be delayed.** Real-time exchange feeds cost money. The Yahoo endpoints are unofficial, can change without notice, and have their own terms, so check those before you run a public site.
-- **Alerts need an open tab.** There is no server to watch prices for you. When you come back, price alerts that were hit while you were away are reported as missed.
+- **Stock prices may be delayed.** On GitHub Pages they can be an hour old, or more when GitHub starts a run late. The chart shows from when they are. With the small server they follow the market, some exchanges with a delay of 15 minutes. Real-time exchange feeds cost money. The Yahoo endpoints are unofficial, can change without notice, and have their own terms, so check those before you run a public site.
+- **Alerts need an open tab.** There is no server to watch prices for you. They are as fresh as the prices, but a level that was only touched between two updates counts too. When you come back, price alerts that were hit while you were away are reported as missed.
 - **The script language is a subset of Pine Script.** Many simple scripts work as they are. Unsupported functions give an error with the line number.
 - **Short intervals go back a limited time.** Yahoo keeps about 7 days of 1-minute bars, 59 days of 5 to 30 minutes and 2 years of hourly bars. Daily bars go back decades.
 - **Buy and sell volume is an estimate.** Free stock data does not say which trades were buys, so footprints and volume delta are worked out from finer bars and their shape.
@@ -66,7 +67,11 @@ If a source fails, the chart says so. It never swaps in simulated prices.
 
 **Cloudflare, free, one step:** in the Cloudflare dashboard open Workers & Pages, create an application, import this repository and deploy it. `wrangler.jsonc` holds all the settings. The address you get is the complete site with stock prices.
 
-**GitHub Pages:** in the repository settings, set Pages to use GitHub Actions. Every push to `main` then publishes the site. Pages can only hold files, so stock prices still come through the Cloudflare address above. Enter it as `VITE_STOCK_PROXY` in `.github/workflows/pages.yml`, and list the Pages address under `ALLOW` in `wrangler.jsonc`.
+**GitHub Pages, free:** in the repository settings, set Pages to use GitHub Actions. `.github/workflows/pages.yml` then publishes the site on every push to `main`, and again about once an hour while the US market is open, with new prices. Nothing else is needed.
+
+- `tools/symbols.json` holds the number of companies and the extra symbols to collect. Any Yahoo symbol works, such as `VOD.L`.
+- GitHub may start a scheduled run late or leave one out. In a public repository it stops the schedule after 60 days without a commit. The Actions tab has a button to turn it on again, and one to run it by hand.
+- For live prices of every stock, run the small server somewhere, for example on Cloudflare. Enter its address as `VITE_STOCK_PROXY` in the same file, and list the address of your site under `ALLOW` in `wrangler.jsonc`.
 
 **Other static hosting:** build with `VITE_STOCK_PROXY` set to the Cloudflare address, then upload `dist`. Visitors can also enter an address in Settings.
 
@@ -82,4 +87,5 @@ If a source fails, the chart says so. It never swaps in simulated prices.
 | `src/state` | Saved state, alerts, paper trading, replay and sharing |
 | `src/ui` | The screens |
 | `server` | The small server for stock prices, for Node.js and for Cloudflare |
+| `tools` | Collects prices into files for GitHub Pages. `npm run prices` runs it by hand |
 | `tests` | `npm test`. Core indicators are compared with TA-Lib results |

@@ -230,7 +230,7 @@ export const TOOLS: Tool[] = [
   { id: 'hs', name: 'Head and shoulders', group: 'Patterns', n: 7, prims: (d, P, xy) => { const o = wave(['', 'Left shoulder', '', 'Head', '', 'Right shoulder', ''])(d, P, xy); if (xy.length > 4) o.push(ln(...extend(xy[2], xy[4], P, false, false), d.style, d.style.color, 1, [5, 4])); return o } },
   { id: 'elliott5', name: 'Elliott impulse (1-5)', group: 'Patterns', n: 6, prims: wave(['0', '1', '2', '3', '4', '5']) },
   { id: 'elliott3', name: 'Elliott correction (ABC)', group: 'Patterns', n: 4, prims: wave(['0', 'A', 'B', 'C']) },
-  { id: 'cycles', name: 'Cyclic lines', group: 'Patterns', n: 2, prims: (d, P, [a, b]) => { const u = Math.abs(b.x - a.x), out: Prim[] = []; if (u < 3) return [ln(a, b, d.style)]; for (let x = a.x; x < P.w + 20; x += u) out.push(ln({ x, y: P.top }, { x, y: P.top + P.h }, d.style)); return out } },
+  { id: 'cycles', name: 'Cyclic lines', group: 'Patterns', n: 2, prims: (d, P, [a, b]) => { const u = Math.abs(b.x - a.x), out: Prim[] = []; if (u < 3) return [ln(a, b, d.style)]; for (let x = a.x + Math.max(0, Math.ceil((-20 - a.x) / u)) * u, k = 0; x < P.w + 20 && k < 2000; x += u, k++) out.push(ln({ x, y: P.top }, { x, y: P.top + P.h }, d.style)); return out } },
 ]
 export const toolById = new Map(TOOLS.map(t => [t.id, t]))
 export const DEFAULT_STYLE: DrawStyle = { color: C.blue, width: 1.5, dash: 0, fill: false }

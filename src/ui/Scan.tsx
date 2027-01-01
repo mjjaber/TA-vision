@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { fetchBars, FeedError, getQuotes, label, lastQuote, quoteIssue, type Ticker } from '../data/feed'
+import { available, fetchBars, FeedError, getQuotes, label, lastQuote, quoteIssue, type Ticker } from '../data/feed'
 import { learn, nameOf } from '../data/names'
 import { simMarket } from '../data/sim'
-import { MARKETS, marketList, marketMap, SECTORS } from '../data/stocks'
+import { hourly, marketList, marketMap, markets, SECTORS } from '../data/stocks'
 import { ratingLabel } from '../engine/auto'
 import { describe, type Cond } from '../engine/conditions'
 import { ALL_INTERVALS, iv } from '../engine/intervals'
@@ -27,7 +27,7 @@ async function universe(src: string, n: number): Promise<(Partial<Ticker> & { sy
 }
 function Source({ v, set }: { v: string; set: (v: string) => void }) {
   const lists = useStore(s => s.lists)
-  return <select className="in" aria-label="Which stocks" value={v} onChange={e => set(e.target.value)}>{!DEMO && <><optgroup label="US market"><option value="all">All sectors</option>{MARKETS.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}</optgroup><optgroup label="One sector">{SECTORS.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}</optgroup></>}<optgroup label="Your lists">{lists.map(l => <option key={l.id} value={`list:${l.id}`}>{l.name}</option>)}</optgroup><optgroup label="Practice"><option value="SIM">Simulated market</option></optgroup></select>
+  return <select className="in" aria-label="Which stocks" value={v} onChange={e => set(e.target.value)}>{!DEMO && <><optgroup label="US market"><option value="all">All sectors</option>{markets().map(m => <option key={m.id} value={m.id}>{m.label}</option>)}</optgroup><optgroup label="One sector">{SECTORS.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}</optgroup></>}<optgroup label="Your lists">{lists.map(l => <option key={l.id} value={`list:${l.id}`}>{l.name}</option>)}</optgroup><optgroup label="Practice"><option value="SIM">Simulated market</option></optgroup></select>
 }
 const fixed = (src: string) => src.startsWith('list:') || src === 'SIM'
 /** What went wrong, with a way on. */
@@ -50,11 +50,18 @@ const COLS: { k: Key; t: string; tip?: string; r: (r: ScanRow) => React.ReactNod
 export function Screener() {
   const [src, setSrc] = useState(DEMO ? 'SIM' : 'large_cap_stocks'), [n, setN] = useState(50), [i, setI] = useState('1D'), [conds, setConds] = useState<Cond[]>([]), [pre, setPre] = useState(0), [sort, setSort] = useState<{ k: Key; d: 1 | -1 }>({ k: 'cap', d: -1 }), [auto, setAuto] = useState(0), [q, setQ] = useState('')
   const [rows, setRows] = useState<ScanRow[]>([]), [st, setSt] = useState<{ done: number; total: number; fail: number; err?: FeedError; why?: string; at?: number } | null>(null), run = useRef(0)
-  const go = async () => {
+  const newest = useRef(''), working = useRef(false)
+  /** `quiet` is the automatic refresh. It does nothing while no price has changed, so that a closed market costs no requests. */
+  const go = async (quiet = false) => {
     const id = ++run.current
-    setSt({ done: 0, total: 0, fail: 0 })
+    if (!quiet) setSt({ done: 0, total: 0, fail: 0 })
     let list: Awaited<ReturnType<typeof universe>>
-    try { list = await universe(src, n) } catch (e) { if (id === run.current) { setSt({ done: 0, total: 0, fail: 0, err: e as FeedError }); setRows([]) } return }
+    try {
+      list = await universe(src, n)
+      const key = `${src}|${n}|${i}|${JSON.stringify(conds)}|${Math.max(...list.map(x => (x as Ticker).t ?? NaN))}`, same = key === newest.current && !key.endsWith('NaN')
+      if (quiet && same) return
+      newest.current = key
+    } catch (e) { if (id === run.current) { setSt({ done: 0, total: 0, fail: 0, err: e as FeedError }); setRows([]) } return }
     const out: ScanRow[] = [], jobs = [...list]
     let done = 0, fail = 0, why = ''
     const work = async () => {
@@ -64,19 +71,21 @@ export function Screener() {
         if (id === run.current && (done % 6 === 0 || done === list.length)) { setRows([...out]); setSt({ done, total: list.length, fail, why, at: done === list.length ? Date.now() : undefined }) }
       }
     }
+    working.current = true
     await Promise.all(Array.from({ length: 6 }, work))
+    if (id === run.current) working.current = false
     if (!list.length && id === run.current) { setRows([]); setSt({ done: 0, total: 0, fail: 0, at: Date.now() }) }
   }
   const ck = JSON.stringify(conds)
   useEffect(() => { const t = setTimeout(() => void go(), 250); return () => { clearTimeout(t); run.current++ } }, [src, n, i, ck])
-  useEffect(() => { if (!auto) return; const t = setInterval(() => { if (!document.hidden) void go() }, auto * 1000); return () => clearInterval(t) }, [auto, src, n, i, ck])
+  useEffect(() => { if (!auto) return; const t = setInterval(() => { if (!document.hidden && !working.current) void go(true) }, auto * 1000); return () => clearInterval(t) }, [auto, src, n, i, ck])
   const busy = !!st && !st.err && st.at === undefined
   const view = useMemo(() => rows.filter(r => r.hit && (PRE[pre].f?.(r) ?? true) && (!q || `${label(r.symbol)} ${r.name}`.toUpperCase().includes(q.toUpperCase()))).sort((a, b) => { const x = a[sort.k], y = b[sort.k]; return typeof x === 'string' ? (!x || !y ? +!x - +!y : x === y ? 0 : (x < (y as string) ? 1 : -1) * sort.d) : Number.isNaN(x) || Number.isNaN(y) ? +Number.isNaN(x) - +Number.isNaN(y as number) : ((x as number) - (y as number)) * sort.d }), [rows, pre, sort, q])
   return <main className="view">
     <div className="vbar">
       <Source v={src} set={setSrc} />
-      {!fixed(src) && <select className="in" aria-label="How many" value={n} onChange={e => setN(+e.target.value)}>{[25, 50, 100, 200].map(x => <option key={x} value={x}>First {x}</option>)}</select>}
-      <select className="in" aria-label="Interval" value={i} onChange={e => setI(e.target.value)}>{ALL_INTERVALS.slice(1).flatMap(g => g.items).map(k => <option key={k} value={k}>{iv(k).label}</option>)}</select>
+      {!fixed(src) && <select className="in" aria-label="How many" value={n} onChange={e => setN(+e.target.value)}>{[25, 50, 100, 200, ...(hourly() ? [500] : [])].map(x => <option key={x} value={x}>First {x}</option>)}</select>}
+      <select className="in" aria-label="Interval" value={i} onChange={e => setI(e.target.value)}>{ALL_INTERVALS.slice(1).flatMap(g => g.items).filter(k => available(src === 'SIM' ? 'SIM:QUARTZ' : 'STOCK:AAPL', k)).map(k => <option key={k} value={k}>{iv(k).label}</option>)}</select>
       <Pop label="Custom filter" className={cx('btn', conds.length > 0 && 'on')} trigger={<><Icon n="filter" size={15} />{conds.length ? `${conds.length} ${conds.length === 1 ? 'rule' : 'rules'}` : 'Add rules'}</>} cls="pad wide"><h3>Show symbols where</h3><CondList value={conds} onChange={setConds} price={0} /></Pop>
       <input className="in" type="search" value={q} placeholder="Filter by name" aria-label="Filter by name or ticker" onChange={e => setQ(e.target.value)} />
       <span className="grow" />
@@ -112,12 +121,14 @@ export function Heatmap() {
     return () => { off = true; clearInterval(t) }
   }, [src, n, try_])
   // Watchlist quotes carry no company size.
-  const sized = items.some(x => x.cap), size: Size = want === 'cap' && !sized ? 'vol' : want, val = (x: Ticker) => (size === 'same' ? 1 : (size === 'cap' ? x.cap : x.vol) || 0)
+  const sized = items.some(x => x.cap), raw = (x: Ticker, k: Size) => (k === 'same' ? 1 : (k === 'cap' ? x.cap : x.vol) || 0), pick: Size = want === 'cap' && !sized ? 'vol' : want
+  // Tiles need a size. Where most have none, all get the same. A few without one get the smallest.
+  const size: Size = items.filter(x => raw(x, pick) > 0).length < items.length * 0.6 ? 'same' : pick, least = Math.min(...items.map(x => raw(x, size)).filter(v => v > 0)), val = (x: Ticker) => raw(x, size) || least
   const sorted = [...items].sort((a, b) => (size === 'same' ? b.chg - a.chg : val(b) - val(a))), sectors = new Set(items.map(x => x.sector)).size > 1, mx = 3
   const tiles = sorted.map(d => ({ v: val(d), d, g: d.sector ?? 'Other' })), { groups, cells } = sectors ? grouped(tiles, box[0], box[1]) : { groups: [], cells: treemap(tiles, box[0], box[1]) }
   const up = items.filter(x => x.chg > 0).length, down = items.filter(x => x.chg < 0).length
   return <main className="view">
-    <div className="vbar"><Source v={src} set={setSrc} />{!fixed(src) && <select className="in" aria-label="How many" value={n} onChange={e => setN(+e.target.value)}>{[50, 100, 200].map(x => <option key={x} value={x}>{x} stocks</option>)}</select>}
+    <div className="vbar"><Source v={src} set={setSrc} />{!fixed(src) && <select className="in" aria-label="How many" value={n} onChange={e => setN(+e.target.value)}>{[50, 100, 200, 500].map(x => <option key={x} value={x}>{x} stocks</option>)}</select>}
       <Seg label="Tile size" value={size} onChange={setSize} options={[...(sized ? [{ v: 'cap' as Size, label: 'Market value' }] : []), { v: 'vol', label: 'Volume' }, { v: 'same', label: 'Equal size' }]} /><Seg label="View as" value={table ? 't' : 'm'} onChange={v => setTable(v === 't')} options={[{ v: 'm', label: 'Map' }, { v: 't', label: 'Table' }]} />
       <span className="grow" />{items.length > 0 && <span className="note">{up} up, {down} down since the previous close</span>}
       <span className="hkey" aria-hidden="true">−{mx}%{[-1, -0.5, -0.15, 0, 0.15, 0.5, 1].map(x => <i key={x} style={{ background: heat(x, 1, dark) }} />)}+{mx}%</span></div>

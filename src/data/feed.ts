@@ -1,7 +1,7 @@
 import { aggregate, baseInterval, bucketStart, iv, type Interval } from '../engine/intervals'
 import type { Bar } from '../engine/types'
 import { learn } from './names'
-import { FeedError, loop, type Provider, type Quote, type Stop, type SymbolInfo } from './provider'
+import { FeedError, jitter, loop, type Provider, type Quote, type Stop, type SymbolInfo } from './provider'
 import { sim } from './sim'
 import { twelve, yahooProvider } from './stocks'
 
@@ -82,6 +82,19 @@ export const ticker = (symbol: string) => symbol.slice(symbol.indexOf(':') + 1)
 /** Short form for headings: "AAPL", or the formula with its source prefixes removed. */
 export const label = (symbol: string) => (isFormula(symbol) ? symbol.replace(/[A-Z]+:/g, '') : ticker(symbol))
 
+/** Time of the newest price known for a symbol, or of the older one in a formula. Undefined for practice data. */
+export function asOf(symbol: string): number | undefined {
+  const ss = isFormula(symbol) ? parseFormula(symbol)?.syms ?? [] : [symbol], ts = ss.map(s => providerOf(s)?.asOf?.(ticker(s))).filter((t): t is number => !!t)
+  return ts.length ? Math.min(...ts) : undefined
+}
+
+/** Is everything that happened before `t` known here? If not, a bar that should be over may still change. */
+export const whole = (symbol: string, t: number): boolean => (isFormula(symbol) ? parseFormula(symbol)?.syms ?? [] : [symbol]).every(s => providerOf(s)?.whole?.(ticker(s), t) ?? true)
+/** Can this symbol be shown at this interval? */
+export const available = (symbol: string, key: string) => finest(symbol, [key]) !== undefined
+/** The finest of these intervals that the source of a symbol can give. */
+export const finest = (symbol: string, keys: string[]): string | undefined => keys.find(k => (isFormula(symbol) ? parseFormula(symbol)?.syms ?? [] : [symbol]).every(s => { const p = providerOf(s); return !!p && !!baseInterval(iv(k), p.intervals) }))
+
 /* ------------------------------------------------------------ shared bar series */
 
 export type Status = 'loading' | 'ready' | 'error'
@@ -110,11 +123,21 @@ export class Series {
   private sym = ''
   private dropped = false
   private wasLive = false
+  private again: ReturnType<typeof setTimeout> | undefined
+  private tries = 0
+  private pause = 0
   constructor(public symbol: string, public interval: Interval) {}
 
   on(f: (kind: 'tick' | 'history' | 'status') => void): Stop { this.subs.add(f); return () => this.subs.delete(f) }
   private emit(k: 'tick' | 'history' | 'status') { this.subs.forEach(f => f(k)) }
-  private fail(e: unknown) { this.status = 'error'; this.error = e instanceof FeedError ? e : new FeedError(String((e as Error)?.message ?? e)); this.emit('status') }
+  private fail(e: unknown) {
+    this.status = 'error'; this.error = e instanceof FeedError ? e : new FeedError(String((e as Error)?.message ?? e)); this.emit('status')
+    // A lost connection comes back by itself. A symbol that does not exist does not. The parts of a formula do this on their own.
+    if (this.formula || this.error.kind === 'symbol') return
+    const wait = jitter(Math.min(10 * 6e4, 15000 * 2 ** this.tries++))
+    const f = () => { if (this.dropped || this.status !== 'error') return; if (typeof document !== 'undefined' && document.hidden && !this.awake) { this.again = setTimeout(f, 5000); return } this.retry() }
+    clearTimeout(this.again); this.again = setTimeout(f, wait)
+  }
 
   async start() {
     this.status = 'loading'; this.error = null
@@ -126,16 +149,17 @@ export class Series {
       this.p = p
       this.sym = ticker(this.symbol)
       this.base = baseInterval(this.interval, p.intervals)
-      if (!this.base) throw new FeedError(`${p.name} has no data fine enough for ${this.interval.label} bars.`, 'symbol')
+      if (!this.base) throw new FeedError(`There are no ${this.interval.label} bars here. The shortest for this stock is ${iv(p.intervals[0]).label}, and longer ones have to be a multiple of that.`, 'symbol')
       const ratio = Math.max(1, Math.round(this.interval.ms / this.base.ms))
       let raw = await p.history(this.sym, this.base, { limit: PAGE })
       // Custom intervals need several native bars each, so fetch more up front.
-      for (let k = 1; k < Math.min(ratio, 6) && raw.length && !this.dropped; k++) { const older = await p.history(this.sym, this.base, { limit: PAGE, end: raw[0].t }); if (!older.length) break; raw = [...older, ...raw] }
+      for (let k = 1; k < Math.min(ratio, 6) && raw.length && !this.dropped; k++) { const older = await p.history(this.sym, this.base, { limit: PAGE, end: raw[0].t }).catch(() => []); if (!older.length) break; raw = [...older, ...raw] }
       if (this.dropped) return
       if (!raw.length) throw new FeedError(`No data for ${this.sym} at this interval.`, 'symbol')
       this.raw = raw
       this.rebuild()
       this.status = 'ready'
+      this.tries = 0
       this.epoch++
       this.emit('history')
       this.stop = p.stream(this.sym, this.base, raw[raw.length - 1].t, b => this.tick(b), live => this.setLive(live), () => this.awake > 0)
@@ -195,7 +219,7 @@ export class Series {
   }
 
   async more(): Promise<void> {
-    if (this.loadingMore || this.done || this.status !== 'ready') return
+    if (this.loadingMore || this.done || this.status !== 'ready' || Date.now() < this.pause) return
     this.loadingMore = true
     try {
       if (this.formula) { await Promise.all(this.legs.map(l => l.more())); return }
@@ -209,7 +233,7 @@ export class Series {
       this.rebuild()
       this.epoch++
       this.emit('history')
-    } catch { /* Keep what is loaded; scrolling back again retries. */ } finally { this.loadingMore = false }
+    } catch { /* Keep what is loaded. Scrolling back tries again, but not at every redraw. */ this.pause = Date.now() + 10000 } finally { this.loadingMore = false }
   }
   /** Keep updating while the page is hidden, until the returned function is called. */
   hold(): Stop {
@@ -220,8 +244,8 @@ export class Series {
   }
   /** Load back to a date, or until `max` bars. */
   async until(t: number, max = 50000) { while (!this.done && this.status === 'ready' && this.bars.length < max && this.bars[0].t > t) { const n = this.bars.length; await this.more(); if (this.bars.length === n) break } }
-  retry() { this.stop?.(); this.stop = null; this.raw = []; void this.start() }
-  close() { this.dropped = true; this.stop?.(); this.stop = null; this.subs.clear() }
+  retry() { for (const l of this.legs) if (l.status === 'error') l.retry(); clearTimeout(this.again); this.stop?.(); this.stop = null; this.raw = []; void this.start() }
+  close() { this.dropped = true; clearTimeout(this.again); this.stop?.(); this.stop = null; this.subs.clear() }
 }
 
 const pool = new Map<string, Series>()
@@ -237,6 +261,9 @@ export function release(s: Series) {
   // Linger briefly so that switching back and forth does not refetch.
   setTimeout(() => { const key = `${s.symbol}|${s.interval.key}`; if (s.refs <= 0 && pool.get(key) === s) { pool.delete(key); s.close() } }, 20000)
 }
+/** Ask again at once for everything that failed: the connection is back, or its settings have changed. */
+export function retryFailed() { for (const s of pool.values()) if (s.status === 'error' && !isFormula(s.symbol)) s.retry(); for (const d of desks.values()) d.again() }
+if (typeof addEventListener !== 'undefined') addEventListener('online', () => setTimeout(retryFailed, 500))
 /** One-off history for the screener and multi-timeframe table. Served from an open series when there is one. */
 export async function fetchBars(symbol: string, interval: string, limit: number): Promise<Bar[]> {
   const i = iv(interval), open = pool.get(`${symbol}|${i.key}`)
@@ -257,8 +284,8 @@ export const lastQuote = (s: string) => last.get(s)
 
 /** Everyone who wants quotes, and whether they still want them while the page is hidden. */
 const wants = new Map<string, Map<(q: Quote) => void, boolean>>()
-const desks = new Map<Provider, { stop: Stop; poke: () => void }>()
-const legs = new Map<string, Stop>()
+const desks = new Map<Provider, { stop: Stop; poke: () => void; /** if the last try failed, try again now */ again: () => void }>()
+const legs = new Map<string, { stop: Stop; keep: () => void }>()
 const issues = new Map<Provider, FeedError>(), isubs = new Set<() => void>()
 const push = (q: Quote) => { last.set(q.symbol, q); learn([q]); wants.get(q.symbol)?.forEach((_, f) => f(q)) }
 /** Ask once for the latest prices. A source that fails is noted, so that lists can say why they are empty. */
@@ -279,7 +306,7 @@ function desk(p: Provider) {
   const mine = (all: boolean) => [...wants].filter(([s, m]) => !isFormula(s) && providerOf(s) === p && (all || [...m.values()].some(Boolean))).map(([s]) => s)
   let t: ReturnType<typeof setTimeout> | undefined
   const stop = loop(async () => { const hidden = typeof document !== 'undefined' && document.hidden; await getQuotes(mine(!hidden)); return p.every }, () => mine(false).length > 0, 50)
-  desks.set(p, { stop: () => { clearTimeout(t); stop() }, poke: () => { clearTimeout(t); t = setTimeout(() => { const fresh = mine(true).filter(s => !last.has(s)); if (fresh.length) void getQuotes(fresh) }, 60) } })
+  desks.set(p, { stop: () => { clearTimeout(t); stop() }, poke: () => { clearTimeout(t); t = setTimeout(() => { const fresh = mine(true).filter(s => !last.has(s)); if (fresh.length) void getQuotes(fresh) }, 60) }, again: () => { if (issues.has(p)) void getQuotes(mine(true)) } })
 }
 /** Latest price for many symbols. `keep` carries on while the page is hidden, for orders that wait for a price. */
 export function watchQuotes(symbols: string[], cb: (q: Quote) => void, keep = false): Stop {
@@ -290,15 +317,19 @@ export function watchQuotes(symbols: string[], cb: (q: Quote) => void, keep = fa
     wants.set(s, g)
     if (known) cb(known)
     if (isFormula(s)) {
-      if (legs.has(s)) continue
+      const old = legs.get(s)
+      if (old) { if (keep) old.keep(); continue }
       const sr = getSeries(s, '1D'), f = () => { const e = sr.bars.at(-1), a = sr.bars.at(-2); if (e) push({ symbol: s, price: e.c, chg: a ? (e.c / a.c - 1) * 100 : 0, t: e.t }) }, off = sr.on(f)
       f()
-      legs.set(s, () => { off(); release(sr) })
+      let hold: Stop | null = null
+      const leg = { stop: () => { off(); hold?.(); release(sr) }, keep: () => { hold ??= sr.hold() } }
+      if (keep) leg.keep()
+      legs.set(s, leg)
     } else { const p = providerOf(s); if (p) used.add(p) }
   }
   for (const p of used) { const d = desks.get(p); if (d) d.poke(); else desk(p) }
   return () => {
-    for (const s of symbols) { const g = wants.get(s); g?.delete(cb); if (g && !g.size) { wants.delete(s); legs.get(s)?.(); legs.delete(s) } }
+    for (const s of symbols) { const g = wants.get(s); g?.delete(cb); if (g && !g.size) { wants.delete(s); legs.get(s)?.stop(); legs.delete(s) } }
     for (const [p, d] of desks) if (![...wants.keys()].some(s => !isFormula(s) && providerOf(s) === p)) { d.stop(); desks.delete(p) }
   }
 }

@@ -10,6 +10,7 @@
     "build:single": "vite build --mode single",
     "preview": "vite preview",
     "start": "node server/index.mjs",
+    "prices": "vite build -c tools/vite.config.ts && node .tools/prices.js",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
