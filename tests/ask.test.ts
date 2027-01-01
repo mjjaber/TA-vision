@@ -315,4 +315,13 @@ describe('requests in words', () => {
     expect(look('line chart of Apple since 2015 on a log scale')).toEqual(['Apple', 'line', true, undefined]); expect(look('nvda candles weekly log scale')).toEqual(['nvda', undefined, true, '1W']); expect(look('switch to heikin ashi')).toEqual(['', 'heikin', undefined, undefined]); expect(look('Apple and Microsoft as line charts')).toEqual(['Apple,Microsoft', 'line', undefined, undefined])
     expect(look('candlestick patterns on Apple')).toEqual(['Apple', undefined, undefined, undefined]); for (const q of ['Bar Harbor', 'buy when heikin ashi turns green', 'Target']) expect(look(q)).toBeNull(); expect(look('stocks with a bullish candlestick')).toBe('screen')
   })
+  it('gives "far", "well" and "just" a number, and says which', () => {
+    const c = (t: string) => { const a = ask(t) as Extract<Ask, { k: 'screen' }>; return [a.conds.map(tell), a.also, a.unread, a.info?.length ?? 0] }
+    expect(c('stocks far below the 200-day average')).toEqual([['Close is more than 15% below SMA 200'], [], [], 1])
+    expect(c('stocks just above the 50-day average')).toEqual([['Close is above SMA 50', 'Close is less than 2% above SMA 50'], [], [], 1])
+    expect(c('stocks well above their 50 and 200-day averages')[0]).toEqual(['Close is more than 8% above SMA 50', 'Close is more than 15% above SMA 200'])
+    expect(c('stocks far below their 52-week high')).toEqual([[], [{ k: 'hi', op: '<', v: -20 }], [], 1]); expect(c('stocks above the 200-day average')[3]).toBe(0)
+    // What has no number of its own is named as not understood.
+    expect(c('stocks far above vwap')[2]).toEqual(['far']); expect(c('stocks with RSI well below 30')[2]).toEqual(['well'])
+  })
 })

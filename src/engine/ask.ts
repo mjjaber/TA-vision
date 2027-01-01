@@ -88,7 +88,7 @@ const LIMIT = ' ?(?:(?:is |are |of |that is )?(?:(?:above|over|below|under|at le
 const LASTING = 'growth|growers?|growing|raisers?|aristocrats?|kings?|champions?|achievers?|contenders?|safety|coverage|cover|dates?|calendar|history|payout ratios?|increases?'
 class Reader {
   conds: Cond[] = []; also: Also[] = []; inds: Study[] = []; names: string[][] = [[]]; unread: string[] = []; notes: string[] = []; info: string[] = []; /** the time it is about */ period?: Period; interval?: string; src?: string; close = false; mixed = false; /** two symbols, each with a condition of its own */ apart = false
-  private s: string; /** the text from its beginning */ private whole: string; private held = 0; private split = false; private last: Left | null = null; private hint?: string; /** an unknown word was just read */ private odd = false; /** the right side of what was just read, for "price > SMA 50 > SMA 200" */ private chain: { at: number; o: Operand; /** of averages, which also go on in words */ op?: string } | null = null; /** what to order by */ rank?: Rank; private best = ''; /** a time named before what it belongs to, "this week's best" */ private ago?: [number, string]; private first = 0; /** "strategy" was said, which is also a company */ private plan = false; /** conditions read before a further name */ private told = 0; /** how many rules there were when "recently" was said before the one it belongs to */ private soon = -1; private when: [c: Cond, n: number, unit: string, words: string, all?: true][] = []; /** the rules that the last phrase made: "above its 50 and 200-day averages" are two */ private newest: Cond[] = []; /** what the other half compared, for "sell when it is below again" */ private was: Cond | null = null
+  private s: string; /** the text from its beginning */ private whole: string; private held = 0; /** "far", "well" or "just" before the last "above" or "below" */ private far = ''; private split = false; private last: Left | null = null; private hint?: string; /** an unknown word was just read */ private odd = false; /** the right side of what was just read, for "price > SMA 50 > SMA 200" */ private chain: { at: number; o: Operand; /** of averages, which also go on in words */ op?: string } | null = null; /** what to order by */ rank?: Rank; private best = ''; /** a time named before what it belongs to, "this week's best" */ private ago?: [number, string]; private first = 0; /** "strategy" was said, which is also a company */ private plan = false; /** conditions read before a further name */ private told = 0; /** how many rules there were when "recently" was said before the one it belongs to */ private soon = -1; private when: [c: Cond, n: number, unit: string, words: string, all?: true][] = []; /** the rules that the last phrase made: "above its 50 and 200-day averages" are two */ private newest: Cond[] = []; /** what the other half compared, for "sell when it is below again" */ private was: Cond | null = null
   /** `after` is the part read before, so that "sell when it goes above 70" still means the RSI. */
   constructor(private raw: string, readonly want: Ask['k'] | '', after?: Reader) {
     this.last = after?.last ?? null; const w = after?.conds.length === 1 ? after.conds[0] : null
@@ -193,8 +193,8 @@ class Reader {
   private op(): Op | 'btw' | 'rise' | 'fall' | null {
     const at = () => this.want === 'alert' && /^at \$? ?\d[\d.,]*(?! ?(?:%|percent|[ap]m\b)|[\d:])/.test(this.s) && !!this.eat(/at/)
     if (at()) return 'x'
-    this.eat(/(?:is|are|was|has|have|stays?|trades?|trading|sits?|currently|now|be|to be|it|its|price|a|an|the|of|at(?! (?:least|most|or)))(?: (?:now|currently|trading))?(?: (?:well|just|way|far))?/)
-    this.eat(/(?:well|just|way|far)(?= (?:above|below|over|under)\b)/)
+    const q = this.eat(/(?:is|are|was|has|have|stays?|trades?|trading|sits?|currently|now|be|to be|it|its|price|a|an|the|of|at(?! (?:least|most|or)))(?: (?:now|currently|trading))?(?: (well|just|way|far))?/)
+    this.far = this.eat(/(well|just|way|far)(?= (?:above|below|over|under)\b)/)?.[1] ?? q?.[1] ?? ''
     if (at()) return 'x'
     if (this.eat(/between/)) return 'btw'
     const verb = 'cross(?:es|ed|ing)?|breaks?|broke|breaking|goes|go|going|moves?|moving|gets?|comes?|turns?', up = 'rises?|rising|risen|rose|climbs?|jumps?|recovers?', dn = 'falls?|falling|fell|drops?|dropped|dips?|sinks?|slips?|slides?|slid'
@@ -229,7 +229,7 @@ class Reader {
   private compare(): boolean {
     const odd = this.odd, shut = this.close; this.close = false
     const link = this.chain?.at === this.s.length && (/^[<>]/.test(this.s) || (this.chain.op && (this.chain.op === '>' ? /^(?:above|over)\b/ : /^(?:below|under)\b/).test(this.s) && !/^\S+ (?:the |its )?\$? ?\d[\d.,]*(?! ?(?:[sew]?ma\b|day|week|bar|period|month|hour)|[\d.,])/.test(this.s))) ? this.chain.o : null
-    const back = [this.raw, this.s, this.hint] as const, left = link ?? this.operand(), mid = [this.raw, this.s] as const, op = this.op(), closes = this.close, undo = () => { this.close = shut; if (left) [this.raw, this.s] = mid; else [this.raw, this.s, this.hint] = back }
+    const back = [this.raw, this.s, this.hint] as const, left = link ?? this.operand(), mid = [this.raw, this.s] as const, op = this.op(), { far } = this, closes = this.close, undo = () => { this.close = shut; if (left) [this.raw, this.s] = mid; else [this.raw, this.s, this.hint] = back }
     const alone = () => { if (!left) return false; this.study(left); return true }
     if (!op) { undo(); return alone() }
     this.close ||= shut
@@ -261,6 +261,13 @@ class Reader {
       // "Above the 50-day average by 5%"
       const by = ma(line2) && l.k === 'price' && l.f === 'close' && !too.length && (op === '>' || op === '<') ? this.eat(/by (?:(?:more than|at least|over) )?(\d{1,3}(?:\.\d+)?) ?(?:%|percent)/) : null
       if (by) return this.put(distance(line2 as Ind), op, num(op === '>' ? +by[1] : -by[1]))
+      if (far && ma(line2) && l.k === 'price' && l.f === 'close' && (op === '>' || op === '<')) {
+        const up = op === '>', all = [line2, ...too] as Ind[], by = (a: Ind) => (far === 'just' ? 2 : +(a.p.len ?? 20) >= 100 ? 15 : +(a.p.len ?? 20) >= 40 ? 8 : 5), side = up ? 'above' : 'below'
+        this.info.push(`“${far[0].toUpperCase()}${far.slice(1)} ${side}” is counted as ${far === 'just' ? 'less' : 'more'} than ${[...new Set(all.map(by))].join('% and ')}% ${side}`)
+        for (const a of all) { if (far === 'just') this.put(l, op, a); this.put(distance(a), up === (far === 'just') ? '<' : '>', num(up ? by(a) : -by(a))) }
+        return true
+      }
+      if (far && far !== 'just') this.unread.push(far)
       const b = line2.k === 'ind' && !line2.plot ? { ...line2, plot: op === '<' || op === 'xdn' ? 'dn' : 'up' } : line2
       this.chain = { at: this.s.length, o: b, ...(ma(line2) && (op === '>' || op === '<') ? { op } : {}) }
       const ok = this.put(l, op, b)
@@ -268,6 +275,7 @@ class Reader {
       return ok
     }
     const n = /^\d+ ?(?:days?|weeks?|months?|years?|bars?)\b/.test(this.s) ? null : this.number()
+    if (n && far && far !== 'just') this.unread.push(far)
     if (!n) {
       const w = this.was
       if (w?.k === 'cmp' && op !== 'btw' && !['rise', 'fall'].includes(w.op) && (!left || (left.k === 'price' && w.a.k === 'price') || (left.k === 'ind' && w.a.k === 'ind' && left.id === w.a.id)) && this.sign(/^(?:(?:it|that|this|them|there|the (?:line|average|level))\b ?)?(?:again ?)?(?=$|[,;.]|and\b)/)) return w.a.k === 'ind' && w.a.id === 'madist' ? this.put(price(), op, ind(String(w.a.p.type ?? 'sma').toLowerCase(), 'v', { len: w.a.p.len })) : this.put(w.a, op, w.b)
@@ -490,6 +498,7 @@ class Reader {
       if ((m = this.eat(new RegExp(`(?:more than |at least |over )?(\\d+(?:\\.\\d+)?) ?(?:%|percent) (?:below|under|off|from) ${high}`)))) return !!this.also.push({ k: 'hi', op: '<', v: -m[1] })
       if (this.eat(/(?:at )(?:a |an |their |its )?(?:52 week|1 year|one year|yearly) highs?/)) return !!this.also.push({ k: 'hi', op: '>', v: -1 })
       if (this.eat(new RegExp(`(?:near|close to) ${high}`))) return !!this.also.push({ k: 'hi', op: '>', v: -2 })
+      if ((m = this.eat(new RegExp(`(?:(?:is|are|trading) )?(far|well|way) (?:below|under|off|from) ${high}`)))) { this.info.push(`“${m[1][0].toUpperCase()}${m[1].slice(1)} below the high” is counted as more than 20%`); return !!this.also.push({ k: 'hi', op: '<', v: -20 }) }
       if (this.eat(/(?:the )?strong(?:est)?(?=(?: [a-z]+){0,3} (?:stocks|companies|shares))/)) return !!this.also.push({ k: 'strength', op: '>', v: 89 })
       if (this.eat(/(?:the )?weak(?:est)?(?=(?: [a-z]+){0,3} (?:stocks|companies|shares))/)) return !!this.also.push({ k: 'strength', op: '<', v: 11 })
     }
