@@ -58,7 +58,9 @@ export type Period = { back: [n: number, unit: string] } | { now: string } | { f
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'], MON = `(?:${MONTHS.join('|')})[a-z]*`, YEAR = '(?:19[5-9]|20[0-2])\\d'
 /** "To 2012" in "from 2008 to 2012" */
 export const TILL = `(?:${MON} )?${YEAR}(?!\\d)`
-const STRETCH = new RegExp(`^(?:(?:(?:over|for|in|during|within|from|of) )?(?:the )?(?:(?:last|past|previous) (?:(?<n>\\d{1,3}|few|couple of) )?(?<u>day|week|month|quarter|year|decade)s?|(?<n2>\\d{1,3}) ?(?<u2>years?|yrs?|y|months?|mos?|weeks|wks?|days)|(?:this|current) (?<now>week|month|quarter|year)(?: so far)?|(?<ytd>ytd|year to date))|since (?:(?:the )?(?:start|beginning) of (?:the |this )?(?<start>year|quarter|month|week)|(?:(?:early|mid|late) )?(?=[a-z\\d])(?<m>${MON})? ?(?<y>${YEAR})?)|(?:(?:from|between|in|during) |(?=(?:${MON} )?${YEAR} ?(?:to|and|-|–|until|till|through) ?(?:${MON} )?(?:${YEAR}|now|today)))(?:(?<m1>${MON}) )?(?<y1>${YEAR})(?: ?(?:to|and|-|–|until|till|through) ?(?:(?<m2>${MON}) )?(?<y2>${YEAR}|now|today))?(?! ?(?:to|and|-|–|until|till|through) ?\\$?\\d))(?<chart> charts?)?(?= ?(?:$|[,;.?!)]|(?:and|with|but|compared?|on|in(?! a row)|using|daily|weekly|monthly|hourly)(?![a-z])))`)
+/** A year at the end, as in "Netflix 2022", and the words before it that make something else of it. */
+export const BARE = new RegExp(`^(?:${MON} )?${YEAR}[?.!]*$`), UNBARE = new RegExp(`^(?:since|before|until|till|after|to|by|and|or|vs|versus|in|of|at|on|than|above|below|over|under|up|down|late|early|mid|end|around|summer|winter|spring|fall|autumn|throughout|through|last|next|${MON})$|[^\\p{L}&.'-]`, 'iu')
+const STRETCH = new RegExp(`^(?:(?:(?:over|for|in|during|within|from|of) )?(?:the )?(?:(?:last|past|previous) (?:(?<n>\\d{1,3}|few|couple of) )?(?<u>day|week|month|quarter|year|decade)s?|(?<n2>\\d{1,3}) ?(?<u2>years?|yrs?|y|months?|mos?|weeks|wks?|days)|(?:this|current) (?<now>week|month|quarter|year)(?: so far)?|(?<ytd>ytd|year to date))|(?:since|starting(?: (?:in|from|since))?) (?:(?:the )?(?:start|beginning) of (?:the |this )?(?<start>year|quarter|month|week)|(?:(?:early|mid|late) )?(?=[a-z\\d])(?<m>${MON})? ?(?<y>${YEAR})?)|(?:from |between |in )?(?<m3>${MON}) ?(?:to|and|-|–|until|till|through) ?(?<m4>${MON}),? (?<y3>${YEAR})|(?:(?:in|for|from|during|over) )?(?:the )?(?<part>q[1-4]|h[12]|(?:first|second|third|fourth|last|1st|2nd|3rd|4th) (?:quarter|half))(?: of)? (?<y4>${YEAR})|(?:(?<m5>${MON}) )?(?<y5>${YEAR})(?=[?.!]*$)|(?:(?:from|between|in|during) |(?=(?:${MON} )?${YEAR} ?(?:to|and|-|–|until|till|through) ?(?:${MON} )?(?:${YEAR}|now|today|present|date)))(?:(?<m1>${MON}) )?(?<y1>${YEAR})(?: ?(?:to|and|-|–|until|till|through) ?(?:(?<m2>${MON}) )?(?<y2>${YEAR}|now|today|present|date))?(?: onwards?)?(?! ?(?:to|and|-|–|until|till|through) ?\\$?\\d))(?<chart> charts?)?(?= ?(?:$|[,;.?!)]|(?:and|with|but|compared?|on|in(?! a row)|using|daily|weekly|monthly|hourly)(?![a-z])))`)
 /** The stretch of time a text begins with, and how long the words are. */
 export function stretch(text: string): { p: Period; size: number } | null {
   const m = STRETCH.exec(text), g = m?.groups
@@ -68,8 +70,14 @@ export function stretch(text: string): { p: Period; size: number } | null {
   if (g.u) return done({ back: [g.n === 'few' ? 3 : g.n === 'couple of' ? 2 : +(g.n ?? 1), unit(g.u)] })
   // "1 month chart" is about the size of the bars.
   if (g.u2) return g.chart && g.n2 === '1' && unit(g.u2) !== 'year' ? null : done({ back: [+g.n2, unit(g.u2)] })
+  if (g.y3) return g.m3.slice(0, 3) === g.m4.slice(0, 3) || at(g.m3, g.y3) < at(g.m4, g.y3) ? done({ from: at(g.m3, g.y3), to: at(g.m4, g.y3) }) : done({ from: at(g.m3, String(+g.y3 - 1)), to: at(g.m4, g.y3) })
+  if (g.y4) { const long = /^h|half/.test(g.part) ? 6 : 3, k = /4|fourth/.test(g.part) ? 4 : /3|third/.test(g.part) ? 3 : /2|second/.test(g.part) ? 2 : /last/.test(g.part) ? 12 / long : 1, mm = (n: number) => `${g.y4}-${String(n).padStart(2, '0')}`; return done({ from: mm((k - 1) * long + 1), to: mm(k * long) }) }
+  if (g.y5) return done({ from: at(g.m5, g.y5), to: at(g.m5, g.y5) })
   if (g.ytd || g.now || g.start) return done({ now: g.ytd ? 'year' : g.now ?? g.start })
-  if (g.y1) return done({ from: at(g.m1, g.y1), to: !g.y2 ? at(g.m1, g.y1) : /^\d/.test(g.y2) ? at(g.m2, g.y2) : undefined })
+  if (+(g.y2 ?? NaN) < +g.y1) return null
+  // "In 2008 and 2020" are two years, and not the time between them. Only one can be shown, so the second is left for the note.
+  if (g.y1 && !g.m2 && +(g.y2 ?? 0) > +g.y1 + 1 && /^(?!between |from ).* and /.test(m[0])) return { p: { from: at(g.m1, g.y1), to: at(g.m1, g.y1) }, size: m[0].search(/ and /) }
+  if (g.y1) return done({ from: at(g.m1, g.y1), to: !g.y2 ? (/^from /.test(m[0]) ? undefined : at(g.m1, g.y1)) : /^\d/.test(g.y2) ? at(g.m2, g.y2) : undefined })
   return g.y ? done({ from: at(g.m, g.y) }) : g.m ? done({ from: at(g.m, '0') }) : null
 }
 /** Where a stretch of time begins and ends. `days` is set when so many trading days are meant. */

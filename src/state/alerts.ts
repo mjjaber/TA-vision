@@ -8,7 +8,7 @@ import { leader, uid, useStore, type Alert } from './store'
 /** A plain "price crosses a number" alert, which can be judged on every tick. */
 export function levelOf(a: Pick<Alert, 'conds'>): { op: string; v: number } | null {
   const c = a.conds[0]
-  return a.conds.length === 1 && c.k === 'cmp' && c.a.k === 'price' && c.a.f === 'close' && c.b.k === 'num' && ['xup', 'xdn', 'x'].includes(c.op) ? { op: c.op, v: c.b.v } : null
+  return a.conds.length === 1 && c.k === 'cmp' && !((c.past ?? 0) > 1) && c.a.k === 'price' && c.a.f === 'close' && c.b.k === 'num' && ['xup', 'xdn', 'x'].includes(c.op) ? { op: c.op, v: c.b.v } : null
 }
 /** Did price pass the level somewhere between two observations? */
 export function crossed(op: string, v: number, from: number, to: number): boolean {

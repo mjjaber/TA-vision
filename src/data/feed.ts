@@ -213,7 +213,8 @@ export class Series {
     if (bad) { this.fail(bad.error); return }
     if (this.legs.some(l => l.status !== 'ready')) return
     this.live = this.legs.every(l => l.live)
-    this.done = this.legs.some(l => l.done)
+    // The symbol whose prices begin last is the one that ends it. Another one may only have been loaded further by another chart.
+    this.done = this.legs.some(l => l.done && this.legs.every(m => m.bars[0]?.t <= l.bars[0]?.t))
     const was = this.status
     this.bars = combine(this.legs.map(l => l.bars), this.formula!.f)
     if (!this.bars.length) { this.fail(new FeedError('These symbols have no bars in common at this interval.', 'symbol')); return }

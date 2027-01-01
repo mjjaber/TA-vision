@@ -947,7 +947,7 @@ export class Chart {
     if (d?.k === 'pinch') {
       const [a, b] = [...this.ptrs.values()]
       if (!b) return
-      this.bw = clamp((d.bw * Math.hypot(a.x - b.x, a.y - b.y)) / (d.dist || 1), MIN_BW, MAX_BW)
+      this.bw = clamp((d.bw * Math.hypot(a.x - b.x, a.y - b.y)) / (d.dist || 1), Math.min(MIN_BW, d.bw), MAX_BW)
       this.right = d.idx + (this.plotW - (a.x + b.x) / 2) / this.bw
       this.draw(2)
       return
@@ -1061,7 +1061,7 @@ export class Chart {
   }
   private zoomTo(bw: number, x: number) {
     const i = this.ix(x)
-    this.bw = clamp(bw, MIN_BW, MAX_BW)
+    this.bw = clamp(bw, Math.min(MIN_BW, this.bw), MAX_BW)
     this.right = i + (this.plotW - x) / this.bw
     this.draw(2)
   }
@@ -1097,7 +1097,8 @@ export class Chart {
   zoom(f: number) { this.zoomTo(this.bw * f, this.right >= this.bars.length - 1 ? this.xi(this.bars.length - 1) : this.plotW / 2) }
   setAuto(on: boolean) { this.panes[0].auto = on; this.ev.scaleAuto?.(on); this.draw(2) }
   /** Put a time range on screen. */
-  show(t1: number, t2: number) { const a = this.indexAt(t1), b = this.indexAt(t2); this.bw = clamp(this.plotW / Math.max(5, b - a), MIN_BW, MAX_BW); this.right = b; for (const p of this.panes) p.auto = true; this.draw(2) }
+  /** `all`: everything between has to be on screen, however thin the bars get. */
+  show(t1: number, t2: number, all = false) { const a = this.indexAt(t1), b = this.indexAt(t2); this.bw = clamp(this.plotW / Math.max(5, b - a), all ? 0.01 : MIN_BW, MAX_BW); this.right = b; for (const p of this.panes) p.auto = true; this.draw(2) }
   goto(t: number) { this.right = this.indexAt(t) + this.plotW / this.bw / 2; this.draw(2) }
   get range(): [number, number] { return [this.timeAt(Math.max(0, this.ix(0))), this.timeAt(this.right)] }
   get hovered() { return this.hoverId }

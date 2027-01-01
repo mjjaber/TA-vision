@@ -148,7 +148,7 @@ function Bottom() {
   const dock = useStore(s => s.dock), tz = useStore(s => s.settings.tz), S = useStore.getState(), clock = useRef<HTMLSpanElement>(null), age = useAge(useStore(s => activeCell(s).symbol))
   useEffect(() => { const f = () => { if (clock.current) clock.current.textContent = new Date().toLocaleTimeString([], { hour12: false, timeZone: tz === 'local' ? undefined : tz }) }; f(); const t = setInterval(f, 1000); return () => clearInterval(t) }, [tz])
   const range = ([name, k, d]: (typeof RANGES)[number]) => {
-    const c = activeCell(S), now = Date.now(), from = name === 'YTD' ? Date.UTC(new Date().getUTCFullYear(), 0, 1) : now - d * 864e5
+    const c = activeCell(S), replay = useStore.getState().replay, now = replay.on ? replay.now : Date.now(), from = name === 'YTD' ? Date.UTC(new Date(now).getUTCFullYear(), 0, 1) : now - d * 864e5
     // Short ranges count trading days, because on a weekend the last 24 hours are empty.
     wanted.set(c.id, [from, now, d > 0 && d < 7 ? d : 0])
     if (c.interval !== k) S.setInterval(k); else runtimes.get(c.id)?.compute(true)
@@ -163,10 +163,12 @@ function Keys() {
   useEffect(() => {
     const on = (e: KeyboardEvent) => {
       const S = useStore.getState(), el = e.target as HTMLElement
-      if (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable || S.modal || document.querySelector('.pop')) return
+      const typing = el.tagName === 'TEXTAREA' || el.isContentEditable
+      if (S.modal || document.querySelector('.pop')) return
       const mod = e.ctrlKey || e.metaKey, k = e.key, c = activeRt()?.chart, go = (f: () => void) => { e.preventDefault(); f() }
-      if (mod && k.toLowerCase() === 'k') return go(() => S.set({ modal: { k: 'search', for: 'symbol' } }))
-      if (S.view !== 'charts') return
+      // Searching also works from a number or a date that was just filled in.
+      if (mod && k.toLowerCase() === 'k' && !typing) return go(() => S.set({ modal: { k: 'search', for: 'symbol' } }))
+      if (typing || /^(INPUT|SELECT)$/.test(el.tagName) || S.view !== 'charts') return
       if (mod && k.toLowerCase() === 'z') return go(() => S.step(e.shiftKey ? 'redo' : 'undo'))
       if (mod && k.toLowerCase() === 'y') return go(() => S.step('redo'))
       if (mod) return

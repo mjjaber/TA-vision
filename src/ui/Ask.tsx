@@ -33,7 +33,7 @@ function showing(p: Period | undefined, change: () => void) {
   const before = new Map(layoutOf(useStore.getState()).cells.map(c => [c.id, c]))
   change()
   if (!p) return
-  const b = bounds(p), S = useStore.getState(), l = layoutOf(S)
+  const S = useStore.getState(), b = bounds(p, S.replay.on ? S.replay.now : undefined), l = layoutOf(S)
   for (const c of l.cells) {
     const was = before.get(c.id)
     if (was === c && c.id !== activeCell(S).id) continue

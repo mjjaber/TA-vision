@@ -87,7 +87,7 @@ export const ChartCell = memo(function ChartCell({ cell, index, many, area }: { 
           const b = r.bars, days = w[2] && !isFormula(cellRef.current.symbol) && providerOf(cellRef.current.symbol)?.session
           if (!b.length) return
           const p = days ? { from: lastDays(b, w[2]), to: w[1], near: undefined } : stretchOf(b, w[0], w[1], r.iv.ms)
-          c.show(p.from, Math.min(p.to, b[b.length - 1].t) + r.iv.ms * 3)
+          c.show(p.from, Math.min(p.to, b[b.length - 1].t) + r.iv.ms * 3, true)
           if (p.near) useStore.getState().toast(p.near === 'first' ? 'The prices begin after that time, so the first ones are shown.' : 'There was no trading in that time yet, so the latest prices before it are shown.')
         }))
       }

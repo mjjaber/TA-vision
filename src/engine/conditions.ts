@@ -25,11 +25,13 @@ export const OPS: { v: Op; label: string; unary?: boolean }[] = [
 export const reach = (cs: Cond[]) => Math.max(0, ...cs.map(c => (c.past ?? 0) + Math.max(0, ...(c.k === 'signal' ? [c.p] : [c.a, c.b].map(o => (o.k === 'ind' ? o.p : {}))).flatMap(p => Object.values(p)).filter((v): v is number => typeof v === 'number'))))
 
 /** Averages that never quite forget their start need several times their length before they are right. */
-const WINDOW = new Set(['sma', 'wma', 'prior', 'fromhl', 'roc', 'vol', 'rvol', 'donchian', 'bb', 'mom'])
+const WINDOW = new Set(['sma', 'wma', 'prior', 'fromhl', 'roc', 'vol', 'rvol', 'donchian', 'mom']), simple = (o: Operand) => o.k !== 'ind' || WINDOW.has(o.id) || ((o.id === 'madist' || o.id === 'bb') && (o.p.type ?? 'SMA') === 'SMA')
 /** How many bars have to be loaded before these rules are right. */
 export const needs = (cs: Cond[]) => Math.max(0, ...cs.map(c => {
-  const n = reach([{ ...c, past: 0 }]), plain = c.k === 'cmp' && [c.a, c.b].every(o => o.k !== 'ind' || WINDOW.has(o.id) || (o.id === 'madist' && (o.p.type ?? 'SMA') === 'SMA'))
-  return (c.past ?? 0) + (plain ? Math.round(n * 1.1) + 20 : n * 4)
+  if (c.k === 'cmp') { const n = reach([{ ...c, past: 0 }]); return (c.past ?? 0) + (simple(c.a) && simple(c.b) ? Math.round(n * 1.1) + 20 : n * 4) }
+  // A signal has lengths that the rule does not name. The heavy analyses only look back, and need nothing before that.
+  const d = indicatorById.get(c.id)
+  return (c.past ?? 0) + Math.max(c.past ? 300 : 0, reach([{ ...c, past: 0, p: d && !d.heavy ? { ...defaults(d), ...c.p } : c.p }]) * 4)
 }))
 /** Do they look at everything there is, such as the highest price ever? */
 export const endless = (cs: Cond[]) => cs.some(c => c.k === 'cmp' && [c.a, c.b].some(o => o.k === 'ind' && (o.id === 'prior' || o.id === 'fromhl') && o.p.len === 0))
@@ -61,7 +63,7 @@ export class CondEval {
     }
   }
   run(c: Cond): Uint8Array {
-    const r = this.now(c), k = Math.round(c.past ?? 0)
+    const k = Math.round(c.past ?? 0), r = this.now(k > 1 && c.k === 'signal' && c.id === 'auto_sr' ? { ...c, p: { ...c.p, past: k } } : c)
     if (!(k > 1)) return r
     const out = new Uint8Array(r.length)
     for (let i = 0, last = -Infinity, run = 0; i < r.length; i++) { if (r[i]) { last = i; run++ } else run = 0; out[i] = +(c.all ? run >= k : i - last < k) }

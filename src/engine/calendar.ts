@@ -46,6 +46,11 @@ const zoneOf = (day: number, open: number) => { const at = (z: string) => open /
 
 /** Exchanges elsewhere have holidays of their own. Only New Year, Good Friday and Christmas are kept nearly everywhere. */
 const abroad = (day: number) => { const d = new Date(day), w = d.getUTCDay(), m = d.getUTCMonth(), n = d.getUTCDate(); return w === 0 || w === 6 || (m === 0 && n === 1) || (m === 11 && n === 25) || Math.floor(day / DAY) * DAY === goodFriday(d.getUTCFullYear()) }
+/** Toronto keeps Family Day, Victoria Day, Canada Day, the first Monday of August, Labour Day, its own Thanksgiving and Boxing Day too. What falls on a weekend is made up for. */
+const canada = (day: number) => {
+  const d = new Date(day), w = d.getUTCDay(), m = d.getUTCMonth(), n = d.getUTCDate(), monday = (a: number, z: number) => w === 1 && n >= a && n <= z
+  return abroad(day) || (m === 0 && monday(2, 3)) || (m === 1 && monday(15, 21)) || (m === 4 && monday(18, 24)) || (m === 6 && (n === 1 || monday(2, 3))) || ((m === 7 || m === 8) && monday(1, 7)) || (m === 9 && monday(8, 14)) || (m === 11 && (n === 26 || monday(27, 28) || (w === 2 && (n === 27 || n === 28))))
+}
 
 const MAX = 3000
 /** Maps places right of the newest bar to times and back. Place 0 is the newest bar itself. */
@@ -97,7 +102,7 @@ function after(bars: Bar[], i: Interval): ((t: number, done: boolean) => number)
   // In Sydney Monday begins on Sunday evening in London, so the middle of a session tells its day.
   const mid = (at[0] + at[at.length - 1]) / 2, dayOf = (d: number) => Math.floor((d + mid) / DAY) * DAY, weekend = days.some(d => [0, 6].includes(new Date((d[0] + d[d.length - 1]) / 2).getUTCDay()))
   // Toronto opens with New York, but works on Thanksgiving and the whole day after it.
-  const zone = zoneOf(from, at[0]), us = zone === 'us' && american(most[0]), toronto = us && !weekend && days.some(d => closed(d[0])), shut = (d: number) => !weekend && (zone === 'us' ? closed : abroad)(dayOf(d)), past = at[at.length - 1] - at[0] >= OPEN
+  const zone = zoneOf(from, at[0]), us = zone === 'us' && american(most[0]), toronto = us && !weekend && days.some(d => closed(d[0])), shut = (d: number) => !weekend && (toronto ? canada : zone === 'us' ? closed : abroad)(dayOf(d)), past = at[at.length - 1] - at[0] >= OPEN
   let known = NaN, list: number[] = []
   /** The bar times of a day: an hour earlier or later after the clocks change, and fewer before some holidays. */
   const on = (d: number) => {

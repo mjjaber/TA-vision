@@ -115,9 +115,15 @@ describe('broker', () => {
     expect(describe_({ ...c, past: 3 })).toBe('Close is above 5, in the last 3 bars'); expect(describe_({ ...c, past: 3, all: true })).toBe('Close is above 5, on each of the last 3 bars')
     expect(conds([{ ...c, past: 3, all: true }, { ...c, past: 'x' }])).toEqual([{ ...c, past: 3, all: true }, c])
   })
+  it('finds breaks of resistance on the days before, each judged by what was known then', () => {
+    const b = path([100, 110, 101, 110, 102, 110, 101, 118], 10), c = { k: 'signal' as const, id: 'auto_sr', p: {}, sig: 'up' }, last = (n: number, past?: number) => new CondEval(b.slice(0, n), H).run({ ...c, past }).at(-1)
+    const day = Array.from({ length: 20 }, (_, k) => 51 + k).find(n => last(n))!; expect(day).toBeGreaterThan(60)
+    expect(last(day + 3)).toBe(0); expect(last(day + 3, 3)).toBe(0); expect(last(day + 3, 4)).toBe(1); expect(last(day + 3, 9)).toBe(1)
+  })
   it('asks for more bars when an average never quite forgets its start', () => {
     const c = (id: string, p: Record<string, number | string>) => [{ k: 'cmp' as const, a: { k: 'price' as const, f: 'close' }, op: '>' as const, b: { k: 'ind' as const, id, plot: 'v', p } }]
     expect(needs(c('sma', { len: 400 }))).toBe(460); expect(needs(c('ema', { len: 400 }))).toBe(1600); expect(needs(c('madist', { len: 200, type: 'EMA' }))).toBe(800); expect(needs(c('madist', { len: 200, type: 'SMA' }))).toBe(240); expect(needs([])).toBe(0)
+    const s = (id: string, past?: number) => [{ k: 'signal' as const, id, p: {}, sig: 'x', past }]; expect(needs(s('auto_rules'))).toBe(0); expect(needs(s('auto_rules', 126))).toBe(426); expect(needs(c('bb', { len: 200, type: 'EMA' }))).toBe(800)
   })
   it('never spends more than equity at 100%', () => {
     const r = go(flat, { sizeMode: 'percent', size: 100, commission: 1 }, (k, i) => { if (i === 0) k.order('L', 1) })

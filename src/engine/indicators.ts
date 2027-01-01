@@ -586,14 +586,14 @@ add({
   id: 'auto_sr', name: 'Auto Support & Resistance', short: 'Auto S/R', group: 'Auto analysis', overlay: true, heavy: true, desc: 'Finds price zones with repeated reactions, weighted by recency and volume.', params: [int('str', 'Pivot strength', 5, 2, 50), int('max', 'Zones', 6, 1, 30), int('look', 'Lookback', 600, 50, 10000)], plots: [], signals: [{ k: 'up', label: 'Breaks above resistance' }, { k: 'dn', label: 'Breaks below support' }],
   calc(x, p) {
     const lv = levels(x.h, x.l, x.c, x.v, { strength: N(p, 'str'), max: N(p, 'max'), lookback: N(p, 'look') })
-    // Judge breaks against the zones that were known one bar earlier.
-    const e = x.n - 1, prev = levels(x.h.slice(0, e), x.l.slice(0, e), x.c.slice(0, e), x.v.slice(0, e), { strength: N(p, 'str'), max: N(p, 'max'), lookback: N(p, 'look') })
-    const brk = (d: 1 | -1) => prev.some(q => (d === 1 ? x.c[e] > q.hi && x.c[e - 1] <= q.hi : x.c[e] < q.lo && x.c[e - 1] >= q.lo))
+    // Judge breaks against the zones that were known one bar earlier. A rule can ask for more bars than the last one.
+    const e = x.n - 1, up: number[] = [], dn: number[] = []
+    for (let i = e; i > e - Math.max(1, +(p.past ?? 1)) && (i === e || i >= 60); i--) for (const q of levels(x.h.slice(0, i), x.l.slice(0, i), x.c.slice(0, i), x.v.slice(0, i), { strength: N(p, 'str'), max: N(p, 'max'), lookback: N(p, 'look') })) { if (x.c[i] > q.hi && x.c[i - 1] <= q.hi) up.push(i); if (x.c[i] < q.lo && x.c[i - 1] >= q.lo) dn.push(i) }
     return {
       plots: [],
       boxes: lv.map(q => { const col = q.kind === 'support' ? x.up : x.down; return { i1: q.first, i2: e, p1: q.hi, p2: q.lo, fill: alpha(col, Math.min(0.24, 0.07 + q.score * 0.02)), extend: true, text: `${q.touches}×` } }),
       segs: lv.map(q => ({ i1: q.first, i2: e, p1: q.p, p2: q.p, color: alpha(q.kind === 'support' ? x.up : x.down, 0.9), width: 1, extend: 'right' as const })),
-      signals: [{ k: 'up', label: 'Breaks above resistance', at: at(x.n, [brk(1) ? e : -1]) }, { k: 'dn', label: 'Breaks below support', at: at(x.n, [brk(-1) ? e : -1]) }],
+      signals: [{ k: 'up', label: 'Breaks above resistance', at: at(x.n, up) }, { k: 'dn', label: 'Breaks below support', at: at(x.n, dn) }],
     }
   },
 })

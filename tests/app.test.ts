@@ -202,6 +202,10 @@ describe('paper trading', () => {
 })
 
 describe('replay', () => {
+  it('does not take a rule about the last bars for a plain level', () => {
+    const c = { k: 'cmp' as const, a: { k: 'price' as const, f: 'close' }, op: 'xdn' as const, b: { k: 'num' as const, v: 340 } }
+    expect(levelOf({ conds: [c] })).toEqual({ op: 'xdn', v: 340 }); expect(levelOf({ conds: [{ ...c, past: 5 }] })).toBe(null); expect(levelOf({ conds: [{ ...c, past: 1 }] })).not.toBe(null)
+  })
   it('takes a new scale together with a new symbol, and loads compared symbols as far back as the chart', async () => {
     vi.stubGlobal('requestAnimationFrame', (f: () => void) => setTimeout(f, 0)); vi.stubGlobal('cancelAnimationFrame', clearTimeout); const S = useStore.getState(), src = { settings: S.settings, replay: S.replay }, pen = new Proxy({} as Record<string, unknown>, { get: (o, k: string) => o[k] ?? (() => {}), set: (o, k: string, v) => { o[k] = v; return true } })
     const cell = { ...newCell('SIM:QUARTZ', '1D'), inds: [] }, r = new CellRuntime(cell, src), wait = (f: () => boolean) => vi.waitFor(() => expect(f()).toBe(true), 8000)

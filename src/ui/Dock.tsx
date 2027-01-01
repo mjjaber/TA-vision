@@ -47,7 +47,7 @@ function Tester() {
   const start = useMemo(() => { const at = t.from ? Date.parse(t.from) : -Infinity, k = all.findIndex(b => b.t >= at); return k < 0 ? all.length : k }, [all, t.from]), bars = useMemo(() => (start ? all.slice(start) : all), [all, start])
   // How far back to load: to the period and what its rules look back on before it, or to the first price for all-time highs.
   const rules = t.mode === 'rules' ? [...t.rules.long, ...t.rules.exitLong, ...t.rules.short, ...t.rules.exitShort] : [], ms0 = iv(cell.interval).ms
-  const back = endless(rules) ? 0 : t.from ? Date.parse(t.from) - Math.max(300, needs(rules)) * ms0 * (ms0 < 864e5 ? 5.5 : ms0 < 6048e5 ? 1.5 : 1) : Infinity
+  const back = endless(rules) ? 0 : t.from ? Date.parse(t.from) - Math.max(t.mode === 'rules' ? 300 : 1000, needs(rules), ...(t.mode === 'preset' ? Object.values(params).map(v => 4 * Number(v) || 0) : [])) * ms0 * (ms0 < 864e5 ? 5.5 : ms0 < 6048e5 ? 1.5 : 1) : t.to ? 0 : Infinity
   useEffect(() => { const s = r?.series; if (s?.status === 'ready' && !s.done && r!.raw.length && r!.raw[0].t > back) void s.until(back, 20000) }, [back, key])
   const out = useMemo((): { res: BacktestResult | null; err?: string } => {
     if (all.length < 30) return { res: null }
@@ -82,7 +82,7 @@ function Tester() {
       <h3>Period</h3><div className="params">
         <Field label="From"><input className="in" type="date" value={t.from} max={t.to || undefined} onChange={e => set({ from: e.target.value })} /></Field>
         <Field label="To"><input className="in" type="date" value={t.to} min={t.from || undefined} onChange={e => set({ to: e.target.value })} /></Field>
-      </div>{t.from || t.to ? <button type="button" className="btn small" onClick={() => set({ from: '', to: '' })}>Use all history</button> : <p className="note">Empty means all loaded history.</p>}
+      </div>{t.from || t.to ? <button type="button" className="btn small" onClick={() => { set({ from: '', to: '' }); void r?.series?.until(0, 20000) }}>Use all history</button> : <p className="note">Empty means all loaded history.</p>}
     </div>
     <div className="tres">
       <div className="tbar one"><Seg label="Report" value={tab} onChange={setTab} options={[{ v: 'over', label: 'Overview' }, { v: 'trades', label: `Trades ${s?.trades ?? ''}` }, { v: 'opt', label: 'Optimise' }]} />
@@ -92,7 +92,7 @@ function Tester() {
         <IconBtn n="x" size={16} label="Close" onClick={() => S.set({ dock: null })} /></div>
       <div className="scroll">
         {tab === 'opt' ? t.mode === 'preset' ? <Optimiser r={r} bars={all} start={start} defId={def.id} /> : <Empty title="Ready-made strategies only">Choose one on the left to search for better inputs.</Empty>
-        : out.err ? <Empty title="Nothing to test yet">{out.err}</Empty> : !s || !out.res ? <Empty title="Waiting for data" /> : !s.trades ? <Empty title="No trades in this period">{t.from || t.to ? 'Loosen the rules or choose a longer period.' : 'Loosen the rules or load more history.'}</Empty> : tab === 'over' ? <Overview res={out.res} bars={bars} /> : <Trades ts={out.res.trades} go={x => { const c = r?.chart; if (c) c.show(x.t1 - r!.iv.ms * 30, x.t2 + r!.iv.ms * 30) }} />}
+        : out.err ? <Empty title="Nothing to test yet">{out.err}</Empty> : !s || !out.res ? (r?.raw.length && (r.series?.done || r.raw.length >= 20000) ? <Empty title="Nothing to test yet">{`There are too few prices up to the end of this period. They go from ${day(r.raw[0].t)} to ${day(r.raw[r.raw.length - 1].t)}.`}</Empty> : <Empty title="Waiting for data" />) : !s.trades ? <Empty title="No trades in this period">{t.from || t.to ? 'Loosen the rules or choose a longer period.' : 'Loosen the rules or load more history.'}</Empty> : tab === 'over' ? <Overview res={out.res} bars={bars} /> : <Trades ts={out.res.trades} go={x => { const c = r?.chart; if (c) c.show(x.t1 - r!.iv.ms * 30, x.t2 + r!.iv.ms * 30) }} />}
       </div>
     </div>
   </div>

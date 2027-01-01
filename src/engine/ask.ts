@@ -4,7 +4,7 @@
  */
 import { describe, type Cond, type Op, type Operand } from './conditions'
 import { indicatorById, INDICATORS } from './indicators'
-import { ABSENT, barsIn, BOOKS, CANDLES, COLUMN, days as inDays, PLAIN, SHAPES, stretch, suits, TILL, type Period, type Rank, type Span } from './lexicon'
+import { ABSENT, BARE, barsIn, BOOKS, CANDLES, COLUMN, days as inDays, PLAIN, SHAPES, stretch, suits, tellPeriod, TILL, UNBARE, type Period, type Rank, type Span } from './lexicon'
 import { RULES } from './rules'
 import type { Params } from './types'
 
@@ -34,7 +34,7 @@ const MARKETS: [RegExp, string][] = [
 const AS: Record<string, [string, 1 | -1]> = { day_gainers: ['chg', -1], day_losers: ['chg', 1], most_actives: ['vol', -1], large_cap_stocks: ['cap', -1] }
 const WORDS = 'stocks|companies|shares|names|firms|tickers|symbols'
 /** Words that carry no meaning of their own here. */
-const NOISE = new RegExp(`^(?:the|a|an|its|their|his|of|for|in|on|at|is|are|was|be|been|being|that|which|who|whose|with|and|when|whenever|if|once|please|me|my|i|want|would like|like to|to|see|show|find|list|give|get|search|look|looking|open|chart|plot|add|draw|display|all|any|every|each|stock|price|prices|now|right now|currently|has|have|having|had|there|trading|trade|trades|it|they|gets|becomes|hits|makes|making|can|could|would|will|you|do|does|did|also|but|plus|where|whose|some|both|worth|valued|priced|costing|using|use|basis|strategy|${WORDS})$`)
+const NOISE = new RegExp(`^(?:the|a|an|its|their|his|of|for|in|on|at|is|are|was|be|been|being|that|which|who|whose|with|and|when|whenever|if|once|please|me|my|i|want|would like|like to|to|see|show|find|list|give|get|search|look|looking|open|chart|plot|add|draw|display|all|any|every|each|stock|price|prices|now|right now|currently|has|have|having|had|there|trading|trade|trades|it|they|gets|becomes|hits|makes|making|can|could|would|will|you|do|does|did|also|but|plus|where|whose|some|both|just|worth|valued|priced|costing|using|use|basis|strategy|${WORDS})$`)
 const OSC: [RegExp, string, string][] = [
   [/macd histogram/, 'macd', 'hist'], [/macd signal(?: line)?/, 'macd', 'signal'], [/macd(?: line)?/, 'macd', 'line'], [/(?:relative strength index|rsi)/, 'rsi', 'v'], [/(?:average directional index|adx)/, 'adx', 'adx'], [/stoch(?:astic)?s?/, 'stoch', 'k'], [/stoch(?:astic)? rsi/, 'stochrsi', 'k'],
   [/(?:commodity channel index|cci)/, 'cci', 'v'], [/(?:money flow index|mfi)/, 'mfi', 'v'], [/relative volume|rvol/, 'rvol', 'v'], [/williams ?%? ?r/, 'willr', 'v'], [/vwap/, 'vwap', 'mid'], [/supertrend|super trend/, 'supertrend', 'v'], [/parabolic sar|psar/, 'psar', 'v'],
@@ -72,12 +72,15 @@ const AGO = / (?:this|last|past|over the last|in the last|over the past|in the p
 /** What these can reach at most. */
 const ENDS: Record<string, [number, number]> = { rsi: [0, 100], stoch: [0, 100], stochrsi: [0, 100], adx: [0, 100], mfi: [0, 100], aroon: [-100, 100], willr: [-100, 0] }
 
+/** "RSI 30 70" names the two limits, and not a length of 30 with a smoothing of 70. */
+const limits = (lo = 0, hi = 0) => lo > 0 && lo < 50 && hi > 50 && lo % 5 === 0 && hi % 5 === 0
+
 /** The patterns as whole words at the front, made once. */
 const WHOLE = new Map<string, RegExp>()
 
 class Reader {
   conds: Cond[] = []; also: Also[] = []; inds: Study[] = []; names: string[][] = [[]]; unread: string[] = []; notes: string[] = []; info: string[] = []; /** the time it is about */ period?: Period; interval?: string; src?: string; close = false; mixed = false; /** two symbols, each with a condition of its own */ apart = false
-  private s: string; private held = 0; private split = false; private last: Left | null = null; private hint?: string; /** an unknown word was just read */ private odd = false; /** the right side of what was just read, for "price > SMA 50 > SMA 200" */ private chain: { at: number; o: Operand; /** of averages, which also go on in words */ op?: string } | null = null; /** what to order by */ rank?: Rank; private best = ''; /** a time named before what it belongs to, "this week's best" */ private ago?: [number, string]; private first = 0; /** "strategy" was said, which is also a company */ private plan = false; /** conditions read before a further name */ private told = 0; /** "recent" was said before the rule it belongs to */ private soon = false; private when: [c: Cond, n: number, unit: string, words: string, all?: true][] = []; /** what the other half compared, for "sell when it is below again" */ private was: Cond | null = null
+  private s: string; /** the text from its beginning */ private whole: string; private held = 0; private split = false; private last: Left | null = null; private hint?: string; /** an unknown word was just read */ private odd = false; /** the right side of what was just read, for "price > SMA 50 > SMA 200" */ private chain: { at: number; o: Operand; /** of averages, which also go on in words */ op?: string } | null = null; /** what to order by */ rank?: Rank; private best = ''; /** a time named before what it belongs to, "this week's best" */ private ago?: [number, string]; private first = 0; /** "strategy" was said, which is also a company */ private plan = false; /** conditions read before a further name */ private told = 0; /** how many rules there were when "recently" was said before the one it belongs to */ private soon = -1; private when: [c: Cond, n: number, unit: string, words: string, all?: true][] = []; /** the rules that the last phrase made: "above its 50 and 200-day averages" are two */ private newest: Cond[] = []; /** what the other half compared, for "sell when it is below again" */ private was: Cond | null = null
   /** `after` is the part read before, so that "sell when it goes above 70" still means the RSI. */
   constructor(private raw: string, readonly want: Ask['k'] | '', after?: Reader) {
     this.last = after?.last ?? null; const w = after?.conds.length === 1 ? after.conds[0] : null
@@ -88,9 +91,9 @@ class Reader {
     // "the 50-day and 200-day moving averages" are two averages.
     this.raw = this.raw.replace(/(\d)\/(?=\d{1,4}(?:\/\d{1,4})* ?(?:(?:day|week|bar)s? )?(?:simple |exponential )?(?:moving |averages?|avgs?|[sew]?mas?\b))/gi, '$1 and ')
     for (let was = ''; was !== this.raw;) { was = this.raw; this.raw = was.replace(/(?<![\d.$]|\b(?:rsi|adx|atr|cci|mfi) (?=(?:\d|1\d|2[0-5])\b))(\d{1,4})( (?:day|week|bar)s?)?(?=(?:,? (?:and |or )?|, ?)\d{1,4}(?: (?:day|week|bar)s?)? ((?:(?:simple|exponential) )?(?:moving )?(?:averages?|avgs?)|[sew]?mas?)\b)/i, '$1$2 $3') }
-    this.s = this.raw.toLowerCase()
+    this.s = this.raw.toLowerCase(); this.whole = this.raw
     this.read()
-    if (this.soon && this.conds.length) this.when.push([this.conds.at(-1)!, 1, 'week', 'Recently'])
+    if (this.soon >= 0) { this.newest = this.conds.slice(this.soon); if (this.newest.length) this.lasting(1, 'week', 'Recently'); else this.unread.push('recently') }
     this.late()
     if (this.plan) { if (!this.said.length && (want === 'alert' || want === 'compare' || (!this.inds.length && !this.conds.length))) this.names.push(['strategy']); else this.unread.push('strategy') }
     if (this.interval && this.hint && this.interval !== this.hint) this.mixed = true
@@ -172,7 +175,7 @@ class Reader {
       if (!this.eat(re)) continue
       const d = indicatorById.get(id)!, ints = d.params.filter(p => p.type === 'int' || p.type === 'float'), p: Params = {}
       if (n && ints[0]) p[ints[0].k] = +n[1]
-      else if (ints.length) { const m = this.eat(/\(?\d{1,3}(?:\.\d+)?(?:(?:, ?| )\d{1,3}(?:\.\d+)?){0,3}\)?(?! ?(?:%|days?|min|hour|bars|or\b|(?:(?:simple|exponential|weighted|hull) )?(?:moving )?(?:averages?|[sewhd]?ma|vwma)\b(?! ?\(?\d{1,4}(?!\d)\)?(?! ?(?:days? )?(?:(?:simple|exponential|moving) |average|[sewhd]?ma\b|vwma)))))/); m?.[0].match(/\d+(?:\.\d+)?/g)!.forEach((v, i) => { if (ints[i]) p[ints[i].k] = +v; else this.unread.push(v) }) }
+      else if (ints.length) { const m = this.eat(/\(?\d{1,3}(?:\.\d+)?(?:(?:, ?| )\d{1,3}(?:\.\d+)?){0,3}\)?(?! ?(?:%|days?|min|hour|bars|or\b|(?:(?:simple|exponential|weighted|hull) )?(?:moving )?(?:averages?|[sewhd]?ma|vwma)\b(?! ?\(?\d{1,4}(?!\d)\)?(?! ?(?:days? )?(?:(?:simple|exponential|moving) |average|[sewhd]?ma\b|vwma)))))/); const vs = (m?.[0].match(/\d+(?:\.\d+)?/g) ?? []).map(Number), keep = /^(?:rsi|mfi|stoch|stochrsi)$/.test(id) && limits(vs.at(-2), vs.at(-1)) ? vs.length - 2 : 9; vs.forEach((v, i) => { if (i < keep && ints[i]) p[ints[i].k] = v; else this.unread.push(String(v)) }) }
       return ind(id, plot, p)
     }
     ;[this.raw, this.s, this.hint] = from
@@ -192,7 +195,7 @@ class Reader {
     if (this.eat(/(?:goes|go|going|gets?|comes?|coming|moves?|moving|returns?)(?: back)? to/)) return 'x'
     if (this.eat(new RegExp(`(?:${verb}|${up}|moves? up)(?: (?:back|up|out))* (?:above|over|past|through|to)|crosses up|breaks? out(?: above)?`))) return 'xup'
     if (this.eat(new RegExp(`(?:${verb}|${dn}|moves? down)(?: (?:back|down|out))* (?:below|under|beneath|to|past|through)|crosses down|breaks? down(?: below)?`))) return 'xdn'
-    if (this.eat(/hits?|reach(?:es)?|touch(?:es)?|cross(?:es|ing)?|gets to/)) return 'x'
+    if (this.eat(/hits?|reach(?:es)?|touch(?:es)?|cross(?:e[sd]|ing)?|gets to/)) return 'x'
     // "Breaks 300", "= 300", "loses the 200-day"
     const level = '(?= (?:the |its )?\\$? ?\\d[\\d.,]*(?![\\d.,]| ?(?:%|percent|points?|dollars?|bucks?|(?:day|week|month|year|bar)s? (?:high|low)s?)))'
     if (this.eat(new RegExp(`(?:breaks?|broke|breaking|pass(?:es|ed)?|equals?|is exactly)${level}`)) || this.sign(/^==? ?(?=\$? ?\d)/)) return 'x'
@@ -306,15 +309,18 @@ class Reader {
     this.eat(up ? /or (?:more|higher|better)/ : /or (?:more|worse|lower)/)
     const quick = this.sign(/^(?:in|over|within|during|for)?(?: the)? ?(?:last|past)? ?(?:\d{1,3}|an?|one)? ?(?:minutes?|mins?|hours?|hrs?)\b/)
     if (quick) { this.unread.push(back[0].slice(0, back[0].length - this.raw.length).trim()); return true }
-    const p = this.eat(/(today|on the day|in a day|this session)|(?:(in|over|for|within|during|since)(?: the)? )?(?:(last|previous|past|this|a|one) )?(?:(\d{1,3}) )?(day|week|month|quarter|year)s?(?! to date)|(year to date|ytd)/)
+    const p = this.eat(/(today|on the day|in a day|this session)|(?:(in|over|for|within|during|since)(?: the)? )?(?:(last|previous|past|this|a|one) )?(?:(\d{1,3}) )?(day|week|month|quarter|year)s?(?! to date)|(year to date|ytd)/), soon = !!n && !p && (this.soon >= 0 || !!this.eat(/recently|lately/))
     if (!n && !p) { [this.raw, this.s] = back; return false }
+    // "Has fallen for 4 days" is each of them, like "4 days in a row".
+    if (!n && p?.[2] === 'for' && !p[3] && +(p[4] ?? 0) > 1 && /^(?:day|week|month)$/.test(p[5] ?? '') && (this.eat(/in a row|straight|running|in succession/) || (p[5] === 'day' && +p[4] < 10))) { this.size({ day: '1D', week: '1W', month: '1M' }[p[5] as 'day']); return !!this.conds.push(cmp(price(), up ? 'rise' : 'fall', num(+p[4]))) }
     if (/^(?:from|off|below) (?:(?:its|their|the|a)(?: own)? )?(?:(?:52 week|1 year|all time|yearly|recent|session)s? )?(?:highs?|lows?|tops?|peaks?|bottoms?)\b/.test(this.s)) { [this.raw, this.s] = back; if (up || !n) return false; this.eat(/(?:is |are |has |have )?(?:down|off|fallen|fell|lower|dropped)(?: by)?/); if (this.state()) return true; [this.raw, this.s] = back; return false }
     if (n && !p && !/^(?:up|down|higher|lower)$/.test(m[1]) && /^(?:above|below|over|under)\b/.test(this.s)) { this.unread.push(back[0].slice(0, back[0].length - this.raw.length).trim()); return true }
-    const days = !p || p[1] ? 1 : p[6] ? 0 : (+(p[4] ?? 1)) * { day: 1, week: 5, month: 21, quarter: 63, year: 250 }[p[5] as 'day']
+    const days = soon ? 5 : !p || p[1] ? 1 : p[6] ? 0 : (+(p[4] ?? 1)) * { day: 1, week: 5, month: 21, quarter: 63, year: 250 }[p[5] as 'day']
     if (!days || days > 280) { [this.raw, this.s] = back; return false }
     // "Last month" is usually the calendar month before, which is not what gets counted. "In the last month" is.
     if (p?.[5] && p[5] !== 'day' && !p[4] && !p[2] && /^(?:last|previous)$/.test(p[3] ?? '')) this.notes.push(`“${p[3]} ${p[5]}” is counted as the last ${days} trading days, up to now.`)
     else if (p?.[5] && (p[5] === 'day' ? days > 13 : p[3] === 'this')) this.info.push(`${p[5] === 'day' ? `${days} days are` : `“This ${p[5]}” is`} counted as the last ${days} trading days`)
+    if (soon) { this.soon = -1; this.info.push('“Recently” is counted as the last 5 trading days') }
     const v = (up ? 1 : -1) * Math.abs(n?.v ?? 0), op = up !== !!less ? '>' : '<'
     if (days === 1 && this.want === 'screen') this.also.push({ k: 'chg', op, v })
     else { this.conds.push(cmp(ind('roc', 'v', { len: days }), op, num(v))); this.size('1D') }
@@ -417,7 +423,7 @@ class Reader {
     if (!scr && (m = this.eat(new RegExp(level)))) return none(m[0], 'Support and resistance can be searched for, and an alert can watch for “breaks support”, but they cannot be tested on past prices.')
     if (this.want === 'screen' && this.eat(/(?:about|ready|going|close|set) to break ?out/)) { this.info.push('“About to break out” is counted as within 1% below resistance'); this.rank ??= { k: 'res', d: 1 }; return !!this.also.push({ k: 'res', op: '<', v: 1 }) }
     // Without a name for what it breaks out of, it is the next resistance.
-    if ((m = this.eat(new RegExp(`(?:(?:has|have|is|are|that|just|recently) )*(?:break(?:ing|s)|broke|broken) (out|down)(?! (?:of|above|below|from|through|to|under|over|at|\\$? ?\\d))${this.want === 'screen' ? '|break ?(out|down)s?(?! (?:of|above|below|from|through|to|under|over))' : ''}`)))) { if (this.want === 'test') return none(m[0], 'Breaks of support and resistance can be searched for and watched, but not tested on past prices.');  return !!this.conds.push({ k: 'signal', id: 'auto_sr', p: {}, sig: (m[1] ?? m[2]) === 'out' ? 'up' : 'dn' }) }
+    if ((m = this.eat(new RegExp(`(?:(?:has|have|is|are|that|just${scr ? '' : '|recently'}) )*(?:break(?:ing|s)|broke|broken) (out|down)(?! (?:of|above|below|from|through|to|under|over|at|\\$? ?\\d))${this.want === 'screen' ? '|break ?(out|down)s?(?! (?:of|above|below|from|through|to|under|over))' : ''}`)))) { if (this.want === 'test') return none(m[0], 'Breaks of support and resistance can be searched for and watched, but not tested on past prices.');  return !!this.conds.push({ k: 'signal', id: 'auto_sr', p: {}, sig: (m[1] ?? m[2]) === 'out' ? 'up' : 'dn' }) }
     return false
   }
   /** "more than 10% above its 200-day average", "within 5% of the 50-day average", "near the 50-day average" */
@@ -503,7 +509,7 @@ class Reader {
     let word = '', seen = 0
     for (let guard = 0; this.s && guard < 400; guard++) {
       const grew = this.conds.length > seen
-      if (grew && this.soon) { this.soon = false; this.when.push([this.conds.at(-1)!, 1, 'week', 'Recently']) }
+      if (grew) { this.newest = this.conds.slice(seen); if (this.soon >= 0) { this.soon = -1; this.lasting(1, 'week', 'Recently') } }
       seen = this.conds.length
       if (this.sign(/^[,;.!?"()]+/) || this.sign(/^(?:&|\+)(?= )/)) { this.cut(); continue }
       // The company, not three minutes.
@@ -571,34 +577,42 @@ class Reader {
   /** "Over the last five years" is the time to show or to test. After a rule, "this week" is when it happened. */
   private time(grew: boolean): boolean {
     const scr = this.want === 'screen', c = grew ? this.conds.at(-1) : undefined, event = c && (c.k === 'signal' || ['x', 'xup', 'xdn'].includes(c.op))
-    if ((scr || (this.want === 'test' && c)) && this.eat(/(?:(?:just|very|quite|only) )?recent(?:ly)?/)) { if (c) this.when.push([c, 1, 'week', 'Recently']); else this.soon = true; return true }
+    if ((scr || (this.want === 'test' && c)) && this.eat(/(?:(?:just|very|quite|only) )?recent(?:ly)?/)) { if (c) this.lasting(1, 'week', 'Recently'); else this.soon = this.conds.length; return true }
     // "Above the 200-day average for 30 days", "under 300 two days in a row": on each of them.
     const was = [this.raw, this.s] as const, held = this.sign(/^(?:for )?(?:(?:at least|(more than|over)|the last|the past|all of the last) )*(\d{1,3}) ?(day|week|month|year|bar|hour)(?:s|(?<=\b1 ?\w+))( in a row| straight| running)?(?![\p{L}\p{N}])(?! ?(?:simple|exponential|moving|average|avg|[sew]?ma\b|high|low|break|chart|rsi|ago|later|after))/u)
     if (held && (held[4] || /^for (?!the)/.test(held[0]) ? c || scr || this.want === 'alert' : /^for the/.test(held?.[0] ?? '') && c?.k === 'cmp' && /^[<>]$/.test(c.op) && inDays(+held![2], held![3]) <= 250)) {
       if (!c || c.k !== 'cmp' || c.op === 'x' || c.op === 'rise' || c.op === 'fall') this.unread.push(held[0])
-      else { if (c.op === 'xup') c.op = '>'; else if (c.op === 'xdn') c.op = '<'; this.when.push([c, +held[2] + (held[1] ? 1 : 0), held[3], held[0].trim(), true]) }
+      else { for (const x of this.newest) if (x.k === 'cmp') x.op = x.op === 'xup' ? '>' : x.op === 'xdn' ? '<' : x.op; this.lasting(+held[2] + (held[1] ? 1 : 0), held[3], held[0].trim(), true) }
       return true
     }
     ;[this.raw, this.s] = was
-    if (c && (scr || this.want === 'test') && this.eat(/(?:(?:since|from) )?yesterday/)) { this.when.push([c, 2, 'day', 'Yesterday or today']); return true }
+    if (c && (scr || this.want === 'test') && this.eat(/(?:(?:since|from) )?yesterday/)) { this.lasting(2, 'day', 'Yesterday or today'); return true }
     const t = this.sign(/^(?:yesterday|(?:\d+ )?(?:day|week|month)s? ago)(?![\p{L}\p{N}])/u) ?? (stretch(this.s) ? null : undefined)
     if (t) { this.unread.push(t[0]); return true }
-    if (t === undefined) return false
+    if (t === undefined || (BARE.test(this.s) && (!this.said.length || UNBARE.test(this.whole.slice(0, -this.raw.length).trim().split(' ').at(-1)!)))) return false
     // "Alert me when it is between 2000 and 2020" is about the price.
     if ((scr || this.want === 'alert') && /^(?:from|between|(?:19|20)\d\d)/.test(this.s)) return false
     const { p, size } = stretch(this.s)!, words = this.raw.slice(0, size), n = 'back' in p ? inDays(...p.back) : 'now' in p ? inDays(1, p.now) : 0
-    if (c && (scr || (this.want === 'test' && n < 21)) && n && n <= (event ? 250 : 21)) { this.skip(size); if (n > 1) this.when.push([c, 'back' in p ? p.back[0] : 1, 'back' in p ? p.back[1] : (p as { now: string }).now, words]); return true }
+    if (c && (scr || (this.want === 'test' && n < 21)) && n && n <= (event ? 250 : 21)) { this.skip(size); if (n > 1) this.lasting('back' in p ? p.back[0] : 1, 'back' in p ? p.back[1] : (p as { now: string }).now, words); return true }
     this.skip(size)
     // "Two days after" is no time to test.
     if (scr || ((this.want === 'test' || this.want === 'chart') && n && n < 21) || this.want === 'alert' || this.period) this.unread.push(words); else this.period = p
     return true
+  }
+  /** Gives the rules of the last phrase a time. */
+  private lasting(n: number, unit: string, words: string, all?: true) {
+    // An inside bar has to be both at once, and each rule looks at the days on its own.
+    if (!all && this.newest.length > 1 && this.newest.some(c => c.k === 'cmp' && c.b.k === 'ind' && c.b.id === 'prior')) { this.unread.push(words.toLowerCase().replace(/ or today$/, '')); return }
+    for (const c of this.newest) this.when.push([c, n, unit, words, all])
   }
   /** It is enough that a rule held on one of the last days. */
   private late() {
     for (const [c, n, u, words, all] of this.when) {
       const k = barsIn({ n, u, said: words }, (this.interval ??= '1D')) ?? 1, w = words.replace(/^(?:over|for|in|during|within|from|of) /i, '').replace(/^the /i, '')
       if (u !== 'bar' && !(all && u === 'day')) this.info.push(`“${w[0].toUpperCase()}${w.slice(1)}” is counted as the last ${k} ${this.interval === '1D' ? 'trading days' : k === 1 ? 'bar' : 'bars'}`)
-      if (k > 1) { c.past = k; if (all) c.all = true }
+      // "Touched the 50-day average" is two rules about one bar: the low is below it and the high above.
+      const i = this.conds.indexOf(c), line = (x?: Cond) => (x?.k === 'cmp' && x.a.k === 'price' && /^(?:low|high)$/.test(x.a.f) ? JSON.stringify(x.b) : '')
+      if (k > 1) for (const x of [this.conds[i - 1], c, this.conds[i + 1]]) if (x === c || (line(x) && line(x) === line(c))) { x.past = k; if (all) x.all = true }
     }
   }
   /** A further name after a condition: "AAPL above 350 and MSFT above 500". */
@@ -639,7 +653,9 @@ const crossing = (cs: Cond[]) => cs.filter(c => !(c.past && !c.all) && (c.k === 
 /** What every kind of request carries: the bar size, and what was left out. */
 function rest(rs: Reader[], more: string[] = [], rules: Cond[][] = [], also: Also[] = []): Pick<Ask, 'interval' | 'unread' | 'mixed' | 'turned' | 'never' | 'notes' | 'info' | 'period'> {
   const all = rs.flatMap(r => r.interval ?? []), unread = rs.flatMap(r => r.unread), notes = [...new Set(rs.flatMap(r => r.notes))], info = [...new Set(rs.flatMap(r => r.info))]
-  const apart = rs.some(r => r.apart && r.want === 'alert'), period = rs.find(r => r.period)?.period
+  const apart = rs.some(r => r.apart && r.want === 'alert'), times = rs.flatMap(r => r.period ?? []), period = times[0]
+  // "Buy in 2020, sell in 2022": there is only one stretch of time.
+  unread.push(...times.slice(1).filter(p => tellPeriod(p) !== tellPeriod(times[0])).map(tellPeriod))
   if (!apart && rules.some(crossing)) notes.push('All of it has to happen on the same bar, which is rare.')
   return { interval: all[0], unread: [...unread, ...more], ...(rs.some(r => r.mixed) || new Set(all).size > 1 ? { mixed: true } : {}), ...(unread.some(u => TURNS.test(u)) ? { turned: true } : {}), ...(period ? { period } : {}), ...(!apart && rules.some((c, k) => clash(c, k ? [] : also)) ? { never: true } : {}), ...(notes.length ? { notes } : {}), ...(info.length ? { info } : {}) }
 }
@@ -716,7 +732,8 @@ function both(t: string): Ask | null {
   const seen: { x?: Reader } = {}, one = trade(m[1], undefined, seen), two = trade(m[2], seen.x)
   if (one?.k !== 'test' || two?.k !== 'test' || one.short === two.short || !one.buy.length || !two.buy.length) return null
   const [a, b] = k ? [two, one] : [one, two], say = (f: 'notes' | 'info') => { const l = [...new Set([...(a[f] ?? []), ...(b[f] ?? [])])]; return l.length ? { [f]: l } : {} }
-  return { ...one, ...two, short: false, names: [...new Set([...one.names, ...two.names])], buy: a.buy, sell: a.sell, turn: { buy: b.buy, sell: b.sell }, stop: one.stop ?? two.stop, target: one.target ?? two.target, interval: one.interval ?? two.interval, unread: [...one.unread, ...two.unread], ...(one.interval && two.interval && one.interval !== two.interval ? { mixed: true } : {}), ...say('notes'), ...say('info') }
+  const time = one.period ?? two.period, other = one.period && two.period && tellPeriod(one.period) !== tellPeriod(two.period) ? [tellPeriod(two.period)] : []
+  return { ...one, ...two, short: false, names: [...new Set([...one.names, ...two.names])], buy: a.buy, sell: a.sell, turn: { buy: b.buy, sell: b.sell }, stop: one.stop ?? two.stop, target: one.target ?? two.target, interval: one.interval ?? two.interval, unread: [...one.unread, ...two.unread, ...other], ...(time ? { period: time } : {}), ...(one.interval && two.interval && one.interval !== two.interval ? { mixed: true } : {}), ...say('notes'), ...say('info') }
 }
 /** "buy when ..., sell when ..." in either order. */
 function trade(text: string, after0?: Reader, seen?: { x?: Reader }): Ask | null {
@@ -753,12 +770,12 @@ function trial(t: string): Ask | null {
   const m = TRY.exec(t)
   if (!m) return null
   // "Test RSI 30/70 on AAPL"
-  const pair = /\b((?:\d{1,2}[ -]?(?:day )?)?rsi(?: ?\(?\d{1,2}\)?)?) (\d{1,2}) ?(?:\/|-|and) ?(\d{1,2})\b/i.exec(t)
-  if (pair && +pair[2] < +pair[3]) return trade(t.slice(m[0].length).replace(pair[0], `buy when ${pair[1]} is below ${pair[2]} and sell when ${pair[1]} is above ${pair[3]}`).replace(/ strateg(?:y|ies)\b/i, ''))
+  const pair = /\b((?:\d{1,2}[ -]?(?:day )?)?(?:(?:stoch(?:astic)? )?rsi|mfi|stoch(?:astic)?)(?: ?\(?\d{1,2}\)?)?) (\d{1,2})(?: ?(\/|-|and) ?| )(\d{1,2})\b(?! ?(?:%|[mhd]\b|min|hour|hr|day|bar|[sew]?ma\b|\/))/i.exec(t)
+  if (pair && (pair[3] ? +pair[2] < +pair[4] : limits(+pair[2], +pair[4]))) return trade(t.slice(m[0].length).replace(pair[0], `buy when ${pair[1]} is below ${pair[2]} and sell when ${pair[1]} is above ${pair[4]}`).replace(/ strateg(?:y|ies)\b/i, ''))
   // The turtles went in on 55 days and out on 20.
   const turtle = /\bdonchian(?: channels?)? (\d{1,3})(?: ?[,/] ?| | and )(\d{1,3})\b/i.exec(t)
   if (turtle) return trade(t.slice(m[0].length).replace(turtle[0], `buy at ${turtle[1]} day high and sell at ${turtle[2]} day low`).replace(/ strateg(?:y|ies)\b/i, ''))
-  const { text: left, hold } = timed(t.slice(m[0].length)), e = exits(left.replace(/\b(sma|ema|wma|ma) ?(\d{1,3})(?: ?\/ ?|, ?| | and )(\d{1,3})(?! ?%|[\d.])\b/i, (_, k, a, b) => `${/^ma$/i.test(k) ? 'sma' : k} ${a} and ${/^ma$/i.test(k) ? 'sma' : k} ${b}`).replace(/ strateg(?:y|ies)\b/i, '').replace(/\b((?:sma|ema|wma|ma) ?\d+|\d+[ -]?(?:day|sma|ema|ma)(?: (?:moving )?average)?) cross(?:over|es|ing)?(?= (?!above|below|over|under|up|down|the|its|\d|[se]ma)|$)/i, '$1').replace(/\b(?:an? )?macd (?:cross(?:over|es|ing)?|signal)(?! (?:above|below|up|down|over|under|signal|the|its|line|zero|\d))(?![\p{L}])/iu, macd(true))), r = new Reader(e.text, 'test')
+  const { text: left, hold } = timed(t.slice(m[0].length)), e = exits(left.replace(/\b(sma|ema|wma|ma) ?(\d{1,3})(?: ?\/ ?|, ?| | and )(\d{1,3})(?! ?%|[\d.])\b/i, (_, k, a, b) => `${/^ma$/i.test(k) ? 'sma' : k} ${a} and ${/^ma$/i.test(k) ? 'sma' : k} ${b}`).replace(/ strateg(?:y|ies)\b/i, '').replace(/\b((?:sma|ema|wma|ma) ?\d+|\d+[ -]?(?:day|sma|ema|ma)(?: (?:moving )?average)?) cross(?:over|es|ing)?(?= (?!above|below|over|under|up|down|the|its|\d|[se]ma)|$)/i, '$1').replace(/(?<!\b(?:above|below) (?:the )?)\b(?:an? )?macd (?:cross(?:over|es|ing)?|signal)(?! (?:above|below|up|down|over|under|signal|the|its|line|zero|\d))(?![\p{L}])/iu, macd(true))), r = new Reader(e.text, 'test')
   let buy = sides(r.conds, true, e.text), sell: Cond[] = [], own = ''
   const back = buy.length === 1 && !e.stop && !e.target && !e.trail && !hold ? flip(buy[0]) : null, known = buy.length ? null : usual(r.inds)
   if (known) { buy = [known[0]]; sell = hold ? [] : [known[1]]; own = 'You gave no rules, so these are the usual ones' } else if (back) { sell = [back]; own = 'You did not say when to sell, so it is when the opposite happens' }
@@ -774,7 +791,7 @@ function alert(r: Reader, t: string): Ask {
 }
 const screen = (r: Reader): Ask => ({ k: 'screen', src: r.src, conds: r.conds, also: r.also, ...(r.rank ? { rank: r.rank } : {}), ...rest([r], [...r.said, ...shorts(r)], [r.conds], r.also) })
 
-const TYPOS: [RegExp, string][] = [[/\b(?:beetwe+n|betwen|bet?ewen|beetwen)\b/gi, 'between'], [/\b(?:abve|abov|aboce|abouve|aobve)\b/gi, 'above'], [/\b(?:belwo|bleow|belov|blow)\b(?= \$?\d| the| its)/gi, 'below'], [/\b(?:over|under)[ -]?(?:bougth|bougt|bouth|brought)\b/gi, 'overbought'], [/\bover bought\b/gi, 'overbought'], [/\b(?:over sold|oversolt|oversould)\b/gi, 'oversold'], [/\b(?:averge|avarage|averege|avrage|averag)(s?)\b/gi, 'average$1'], [/\bwich\b/gi, 'which'], [/\b(?:crosess|croses|crossses)\b/gi, 'crosses'], [/\bcorss\b/gi, 'cross'], [/\b(?:stoks|stcks|stokcs|sotcks)\b/gi, 'stocks'], [/\b(?:alrt|alart|allert)\b/gi, 'alert'], [/\b(?:volum|volumne|volme)\b/gi, 'volume'], [/\bwekly\b/gi, 'weekly'], [/\b(?:dayly|dialy|daly)\b/gi, 'daily'], [/\bmonthy\b/gi, 'monthly'], [/\b(?:percant|precent|pct)\b/gi, 'percent']]
+const TYPOS: [RegExp, string][] = [[/\b(do|does|did|is|are|was|were|has|have|wo|ca)nt\b/gi, "$1n't"], [/\b(?:beetwe+n|betwen|bet?ewen|beetwen)\b/gi, 'between'], [/\b(?:abve|abov|aboce|abouve|aobve)\b/gi, 'above'], [/\b(?:belwo|bleow|belov|blow)\b(?= \$?\d| the| its)/gi, 'below'], [/\b(?:over|under)[ -]?(?:bougth|bougt|bouth|brought)\b/gi, 'overbought'], [/\bover bought\b/gi, 'overbought'], [/\b(?:over sold|oversolt|oversould)\b/gi, 'oversold'], [/\b(?:averge|avarage|averege|avrage|averag)(s?)\b/gi, 'average$1'], [/\bwich\b/gi, 'which'], [/\b(?:crosess|croses|crossses)\b/gi, 'crosses'], [/\bcorss\b/gi, 'cross'], [/\b(?:stoks|stcks|stokcs|sotcks)\b/gi, 'stocks'], [/\b(?:alrt|alart|allert)\b/gi, 'alert'], [/\b(?:volum|volumne|volme)\b/gi, 'volume'], [/\bwekly\b/gi, 'weekly'], [/\b(?:dayly|dialy|daly)\b/gi, 'daily'], [/\bmonthy\b/gi, 'monthly'], [/\b(?:percant|precent|pct)\b/gi, 'percent']]
 const DIGITS = ['two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten']
 const ASKED = 'send me an? (?:alert|message|notification|email|text)|(?:give|set) me an alert|set an alert|alert me|let me know|notify me|tell me|ping me|warn me|message me|remind me'
 /** Sectors that can stand without the word "stocks", when something is said about them. */
@@ -783,6 +800,8 @@ const ALONE = /^((?:(?:show(?: me)?|find(?: me)?|list|give me|get)(?: the| all)?
 function tidy(text: string): string {
   let t = text.trim().slice(0, 300).replace(/\s+/g, ' ')
   for (const [re, w] of TYPOS) t = t.replace(re, w)
+  // "When it's above 300" is no company, and "above it's 200-day average" means "its".
+  t = t.replace(/\bit['’]s (?=\d{1,4}[ -]?(?:day|week|month|year|bar|[sewd]?ma)|(?:upper|lower|average|moving)\b)/g, 'its ').replace(/\b([Ii]t|[Tt]hey|[Tt]hat)['’](?:s|re)\b/g, (_, w) => `${w} ${/^they/i.test(w) ? 'are' : 'is'}`)
   t = t.replace(/\bjohnson ?(?:and|&|\+) ?johnson\b/gi, 'JNJ').replace(/\bprocter ?(?:and|&|\+) ?gamble\b/gi, 'PG').replace(/ ?@ ?(?=\$? ?\d)/g, ' at ').replace(/\ball-?time\b/gi, 'all time').replace(/\b(?:aths?|all time highs)\b/gi, 'all time high')
     .replace(/\b(?:m(?:ar)?ke?t ?cap|mcap)(?:itali[sz]ation)?\b/gi, 'market cap').replace(/\b52 ?-?w(?:(?:ee)?ks?)?(?: |-)?(?:hi|h|high)(s?)\b/gi, '52 week high$1').replace(/\b52 ?-?w(?:(?:ee)?ks?)?(?: |-)?(?:lo|l|low)(s?)\b/gi, '52 week low$1')
     .replace(/\b(up|down|gained|lost|rose|fell)(?: by)? (?:between |from )?(\d+(?:\.\d+)?) ?%? ?(?:and|to|-|–) ?(\d+(?:\.\d+)?) ?(?:%|percent)(?! (?:from|above|below|over|under|off|of)\b)((?: (?:today|this (?:week|month|year)|(?:in|over) (?:the )?(?:last |past )?(?:\d+ )?(?:day|week|month|year)s?))?)/gi, (_, w, a, b, when) => `${w} more than ${a}%${when} and ${w} less than ${b}%${when}`)
@@ -796,7 +815,7 @@ function tidy(text: string): string {
     .replace(/\b(\d{1,3})[ -]?(day|week|month)s?[ -]break ?outs?\b/gi, 'new $1 $2 high').replace(/\b(\d{1,3})[ -]?(day|week|month)s?[ -]break ?downs?\b/gi, 'new $1 $2 low')
     .replace(/\b(?:fails? to hold|(?:does not|doesn't|does n't|can't|cannot|can not) hold)\b(?: above)?/gi, 'falls below').replace(/\b(?:hits?|reach(?:es)?|gets to) my (?:price )?(?:target|goal|level)(?: price)?(?: (?:of|at))?(?= \$? ?\d)/gi, 'hits')
     .replace(/\b(?:is |at |is at |hits |reaches |gets to |goes to |falls to |drops to |rises to |costs )(\$? ?\d[\d,]*(?:\.\d+)?)(?: dollars)? or (?:(less|lower|below|under|cheaper)|(?:more|higher|above|over))\b/gi, (_, n, d) => `is ${d ? 'below' : 'above'} ${n}`)
-    .replace(/\b(crosse[sd]?|crossing) ((?:the |its )?(?:[se]?ma ?\d+|\d+[ -]?(?:day|[se]?ma)(?: (?:moving )?average)?)) (up|down)(?:wards?)?\b/gi, (_, c, x, d) => `${c} ${/up/i.test(d) ? 'above' : 'below'} ${x}`)
+    .replace(/\b(crosse[sd]?|crossing) ((?:the |its )?(?:[se]?ma ?\d+|\d+[ -]?(?:day|[se]?ma)(?: (?:moving )?average)?)) (up(?:wards?)?|down(?:wards?)?|from (?:above|below))\b/gi, (_, c, x, d) => `${c} ${/up|below/i.test(d) ? 'above' : 'below'} ${x}`)
   const often = (n: string) => ({ twice: 2, double: 2, triple: 3 }[n.toLowerCase()] ?? parseFloat(n)), times = '(\\d+(?:\\.\\d+)?(?= ?(?:x|times)\\b)|twice|double|triple)(?: ?(?:x|times))?', than = '(?: (?:the|its|their|as much as|higher than|more than|of|\\*))*(?: ?(\\d+)[ -]day)?', rvol = (who: string, n: string, d?: string) => `${d ? `${d} day ` : ''}relative volume${who} above ${often(n)}`
   t = t.replace(new RegExp(`\\b(?<!(?:relative|dollar) )volume((?: (?:on|of|for|in) [\\w.]+)?)(?: (?:is|was|at|of))?(?: ?(?:>=?|at least|(?:more|greater|higher) than|over|above))? ?(?:at least )?${times}${than} ?(?:(?:average|avg|normal|usual)(?: volume)?)?(?= |$|[,.)])`, 'gi'), (_, who, n, d) => rvol(who, n, d)).replace(new RegExp(`\\b${times}${than}(?: (?:average|avg|normal|usual))? volume\\b`, 'gi'), (_, n, d) => rvol('', n, d))
   t = t.replace(/\bvolume of (?=\d+(?:\.\d+)? ?(?:k|m|mn|b|bn|million|thousand)\b(?! (?:chart|bars|candles)))/gi, 'volume above ')
@@ -822,7 +841,7 @@ function tidy(text: string): string {
     .replace(/\bon semi(?:conductors?)?\b/gi, 'ON').replace(/(?<![$:])\bON\b/g, s => (/[a-z]/.test(text) ? `$${s}` : s))
     .replace(/\b(when|if) (now|all|be|a) (?=(?:goes|falls|rises|drops|is|crosses|closes|hits|reaches|breaks)\b)/i, (_, w, s) => `${w} ${s.toUpperCase()} `)
 }
-const AT = '(?:(?:that|which) )?(?:(?:are|is|have|has|just|recently) )*(?:touch(?:ing|es|ed)?|hit(?:s|ting)?|test(?:ing|s|ed)?|at)(?: (?:the|its|their))?'
+const AT = '(?:(?:that|which) )?(?:(?:are|is|have|has|just) )*(?:touch(?:ing|es|ed)?|hit(?:s|ting)?|test(?:ing|s|ed)?|at)(?: (?:the|its|their))?'
 /** "Any stock", "all stocks", "a stock": more than the one on the chart. */
 const ANY = /\b(?:an?|any|every|each|some) (?:[a-z]+ )?(?:stock|company)\b|\b(?:stocks|companies)\b|\bany (?!price|close|time|day|bar|move)/i
 const SAYS = new RegExp(`\\b(?:${WORDS}|sector)\\b`, 'i')
@@ -832,6 +851,7 @@ const MARKET = /^(?:(?:show|open|see|view|give|go to|what(?:'s| is| are)?|how(?:
 const HEAT = /^(?:(?:show|open|see|view|go to)(?: me)?(?: the| a)? )?(?:(?:stock )?(?:market )?heat ?map|(?:market|sector) map)(?: of (?:the )?(?:market|stocks|sectors|s&p ?500))?[?.! ]*$/i
 /** "Price of Apple", "how is Apple doing": the chart shows it. */
 const PRICE = /^(?:what(?:'s| is) |show(?: me)? |get )?(?:the )?(?:current |latest |live )?(?:stock |share )?price (?:of|for) (?:an? )?(.{1,40}?)(?: (?:stock|shares?))?(?: (?:today|now|right now))?[?.! ]*$|^(?:what(?:'s| is) |show(?: me)? |get )?(?:the )?(.{1,40}?)(?:'s)? (?:(?:stock |share )?price|stock quote|quote)(?: (?:today|now|right now))?[?.! ]*$|^how(?:'s| is| are| did) (.{1,40}?)(?: (?:stock|shares?))? (?:doing|performing|trading|do)(?: (?:today|now|right now|this week))?[?.! ]*$/i
+const DID = /^(?:show(?: me)? )?(?:how(?:'s| is| has| have| did| does) (.{1,40}?)(?: (?:stock|shares?))? (?:do|done|doing|been doing|perform(?:ed|ing)?|trad(?:ed|ing)|go|gone)|(?:the )?(?:(?:(?:stock |share )?price )?(?:performance|history)|returns?) (?:of|for) (.{1,40}?)|(?!(?:the )?(?:best|worst|top|strongest|weakest|sectors?|stocks?|total)\b)(.{1,40}?)(?:['’]s)? (?:(?:stock |share )?(?:price )?)?(?:performance|history|returns?)) ((?:over|in|since|during|from|between|this|last|the last|the past|past|for|ytd|year to date)\b.+?)[?.! ]*$/i
 /** "What should I buy?" Nothing can answer that, so what the list is and what it is not is said with it. */
 const ADVICE = /^(?:(?:what|which)(?: (?:are|is))?(?: the| some)? |(?:show|give|find|tell)(?: me)?(?: the| some)? |the |some )?(?:(?:best|good|top|hot|great|right) )?((?:[a-z]+ ){0,2}?)(?:(?:stocks?|shares|companies) )?(?:(?:that )?(?:should|can|do|could|would) i (?:buy|invest in|trade)|to (?:buy|invest in|own|trade|watch)|(?:are|is) (?:good|best|worth|right|the best)(?: (?:to buy|buys?|buying|to invest in)))(?: (?:right now|now|today)| ((?:tomorrow|next|this|in|for|under|below|above|over|with|near|at|that|which|from) .{2,80}?))?[?.! ]*$/i
 
@@ -849,6 +869,9 @@ export function ask(text: string): Ask | null {
   }
   const name = PRICE.exec(t)?.slice(1).find(Boolean)
   if (name && !/\b(?:rowe|when|if|above|below|over|under|stocks|closing|average)$|\b(?:of|and|vs|when|if|above|below|stocks)\b/i.test(name)) return { k: 'chart', names: [name], inds: [], unread: [] }
+  // "How did Tesla do in 2022", "performance of Amazon since 2015"
+  const did = DID.exec(t), past = did && request(`chart ${did[1] ?? did[2] ?? did[3]} ${did[4]}`)
+  if (past?.k === 'chart' && past.period && past.names.length === 1 && !past.unread.length) return past
   const al = ALERT.exec(t), test = al ? null : trade(t)
   const one = (a: Ask): Ask => (a.k !== 'screen' && !a.names.length && ANY.test(t) ? { ...a, notes: [...(a.notes ?? []), `${a.k === 'test' ? 'A test looks at' : 'This would watch'} one symbol, here the one on the chart. To look through all stocks, ask for “stocks with …”.`] } : a)
   if (test) return one(test)
@@ -867,7 +890,7 @@ export function ask(text: string): Ask | null {
 function request(t: string): Ask | null {
   const plainly = /^(?:please )?compare\b/i.test(t)
   if (COMPARE.test(t)) {
-    const r = new Reader(t.replace(/^(?:please )?compare\b/i, '').replace(/\b(?:vs\.?|versus|against|compared (?:with|to))\b/gi, ',').replace(new RegExp(`\\bto\\b(?! (?:now|today|${TILL}))`, 'gi'), ',').split(new RegExp(`(,|\\band\\b(?! ${TILL}))`, 'i')).map(p => (/^ *(?:now|all|be|low|on|key|see|a) *$/i.test(p) ? p.toUpperCase() : p)).join(''), 'compare')
+    const r = new Reader(t.replace(/^(?:please )?compare\b/i, '').replace(/\b(?:vs\.?|versus|against|compared (?:with|to))\b/gi, ',').replace(new RegExp(`\\bto\\b(?! (?:now|today|present|date|${TILL}))`, 'gi'), ',').split(new RegExp(`(,|\\band\\b(?! ${TILL}))`, 'i')).map(p => (/^ *(?:now|all|be|low|on|key|see|a) *$/i.test(p) ? p.toUpperCase() : p)).join(''), 'compare')
     if (r.said.length > 1 || plainly) return { k: 'compare', names: r.said, ...rest([r], [...r.conds.map(describe), ...shorts(r)]) }
   }
   if (SCREEN.test(t)) {
@@ -882,6 +905,9 @@ function request(t: string): Ask | null {
   if (r.conds.length || r.also.length) {
     // "Show me Apple with RSI above 70" is about the chart.
     if (r.said.length && /^(?:please )?(?:show|open|chart|plot|draw|display|pull up)\b/i.test(t) && !/\b(?:when|if)\b/i.test(t)) return { k: 'chart', names: r.said, inds: r.inds, ...rest([r], [...r.conds.map(tell), ...r.also.map(tellAlso)]) }
+    // No alert can watch the past: "golden cross SPY since 1995", "EMA 20 50 cross SPY between 2010 and 2020". A price or a change "in 2022" is no strategy.
+    const ago = r.period && ('from' in r.period ? /^[12]/.test(r.period.from) && +r.period.from.slice(0, 4) < new Date().getUTCFullYear() : 'back' in r.period && /^(?:year|decade)$/.test(r.period.back[1]))
+    if (ago && r.said.length && !/\b(?:buy|sell|short|cover|exit)\b/i.test(t) && r.conds.every(c => c.k === 'signal' || !(c.a.k === 'price' && c.b.k === 'num') && !(c.a.k === 'ind' && c.a.id === 'roc'))) { const p = trial(`test ${t.replace(/^(?:did|does|do|is|was|has|when|how)(?: (?:well|often))?(?: (?:did|does|do|was|is|has))? /i, '')}`); if (p?.k === 'test' && p.buy.length && p.period) return p }
     return r.said.length || r.inds.length ? alert(new Reader(t, 'alert'), t) : screen(new Reader(t, 'screen'))
   }
   // A company may be called like an interval or an indicator, so a lone word stays a search.

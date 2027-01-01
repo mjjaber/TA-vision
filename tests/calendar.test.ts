@@ -34,6 +34,9 @@ describe('calendar', () => {
     // It opens with New York, but works on Thanksgiving.
     const us = hourly('2026-11-25'), open = [...us, ...us.slice(-7).map(b => bar(b.t + DAY))]
     expect([1, 5, 8].map(k => iso(future(open, iv('1h')).time(k), 16))).toEqual(['2026-11-27T14:30', '2026-11-27T18:30', '2026-11-30T14:30'])
+    // It has holidays of its own: its Thanksgiving is the one in October.
+    const summer = Array.from({ length: 114 }, (_, k) => Date.UTC(2026, 5, 18) + k * DAY).filter(t => ![0, 6].includes(new Date(t).getUTCDay())).flatMap(t => Array.from({ length: 7 }, (_, k) => bar(t + 13.5 * 36e5 + k * 36e5)))
+    expect(iso(summer.at(-1)!.t, 10)).toBe('2026-10-09'); expect(iso(future(summer, iv('1h')).time(1), 16)).toBe('2026-10-13T13:30'); expect(iso(future(summer.filter(b => iso(b.t, 10) !== '2026-06-19' && iso(b.t, 10) !== '2026-07-03'&& iso(b.t, 10) !== '2026-09-07'), iv('1h')).time(1), 16)).toBe('2026-10-12T13:30')
     expect(early(Date.UTC(2026, 11, 24), true)).toBe(true); expect(early(Date.UTC(2026, 10, 27), true)).toBe(false); expect(early(Date.UTC(2025, 6, 3), true)).toBe(false)
     expect([1, 5].map(k => iso(future(us, iv('1h')).time(k), 16))).toEqual(['2026-11-27T14:30', '2026-11-30T14:30'])
   })
