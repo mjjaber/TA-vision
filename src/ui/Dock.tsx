@@ -6,7 +6,7 @@ import { iv } from '../engine/intervals'
 import { runScript } from '../engine/script/run'
 import { compile, errorOf } from '../state/scripts'
 import { runtimes, type CellRuntime } from '../state/runtime'
-import { activeCell, uid, useStore, type Dock as DockId } from '../state/store'
+import { activeCell, uid, useStore, type Dock as DockId, NOSAVE } from '../state/store'
 import { csv, download } from '../state/share'
 import { exportCsv, tableOf } from './ChartCell'
 import { CondList } from './conds'
@@ -130,7 +130,7 @@ function Trades({ ts, go }: { ts: Trade[]; go: (t: Trade) => void }) {
   const [n, setN] = useState(150), tm = (t: number) => new Date(t).toISOString().slice(0, 16).replace('T', ' ')
   return <><table className="tb hov"><thead><tr><th>#</th><th>Side</th><th>Entry (UTC)</th><th className="r">Price</th><th>Exit (UTC)</th><th className="r">Price</th><th className="r">Result</th><th className="r">%</th><th className="r" title="Best open profit during the trade">Best</th><th className="r" title="Worst open loss during the trade">Worst</th><th>Reason</th></tr></thead>
     <tbody>{[...ts].reverse().slice(0, n).map((t, k) => <tr key={k} onClick={() => go(t)}><td><button type="button" className="lnk" aria-label={`Show trade ${ts.length - k} on the chart`}>{ts.length - k}</button></td><td>{t.dir === 1 ? 'Long' : 'Short'}</td><td>{tm(t.t1)}</td><td className="r">{px(t.p1)}</td><td>{t.open ? 'Open' : tm(t.t2)}</td><td className="r">{px(t.p2)}</td><td className={cx('r', tone(t.pnl))}>{money(t.pnl)}</td><td className={cx('r', tone(t.pnl))}>{pct(t.pnlPct)}</td><td className="r mut">{pct(t.mfe)}</td><td className="r mut">{pct(t.mae)}</td><td className="mut">{t.why}</td></tr>)}</tbody></table>
-    <div className="row pad">{ts.length > n && <button type="button" className="btn small" onClick={() => setN(n + 500)}>Show more</button>}<button type="button" className="btn small" onClick={() => download('backtest-trades.csv', csv([['Side', 'Quantity', 'Entry time', 'Entry price', 'Exit time', 'Exit price', 'Result', 'Result %', 'Best %', 'Worst %', 'Fees', 'Reason'], ...ts.map(t => [t.dir === 1 ? 'Long' : 'Short', t.qty, new Date(t.t1).toISOString(), t.p1, new Date(t.t2).toISOString(), t.p2, t.pnl, t.pnlPct, t.mfe, t.mae, t.fees, t.why])]), 'text/csv')}>Download CSV</button></div></>
+    <div className="row pad">{ts.length > n && <button type="button" className="btn small" onClick={() => setN(n + 500)}>Show more</button>}<button type="button" className="btn small" hidden={NOSAVE} onClick={() => download('backtest-trades.csv', csv([['Side', 'Quantity', 'Entry time', 'Entry price', 'Exit time', 'Exit price', 'Result', 'Result %', 'Best %', 'Worst %', 'Fees', 'Reason'], ...ts.map(t => [t.dir === 1 ? 'Long' : 'Short', t.qty, new Date(t.t1).toISOString(), t.p1, new Date(t.t2).toISOString(), t.p2, t.pnl, t.pnlPct, t.mfe, t.mae, t.fees, t.why])]), 'text/csv')}>Download CSV</button></div></>
 }
 function Optimiser({ r, bars, defId }: { r: CellRuntime | null; bars: CellRuntime['raw']; defId: string }) {
   const def = STRATEGIES.find(x => x.id === defId)!, t = useStore(s => s.tester), S = useStore.getState(), ps = def.params.filter(p => p.type === 'int' || p.type === 'float')

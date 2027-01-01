@@ -3,10 +3,13 @@ import { createPortal } from 'react-dom'
 import { SOURCES } from '../engine/indicators'
 import type { ParamDef, Params, ParamValue } from '../engine/types'
 import { Icon } from './icons'
+import { NOSAVE } from '../state/store'
 
 export const cx = (...a: (string | false | null | undefined)[]) => a.filter(Boolean).join(' ')
 
+const SAVES = new Set(['download', 'camera'])
 export function IconBtn({ n, label, on, onClick, size, className, disabled, kbd, badge }: { n: string; label: string; on?: boolean; onClick?: (e: React.MouseEvent) => void; size?: number; className?: string; disabled?: boolean; kbd?: string; badge?: number }) {
+  if (NOSAVE && SAVES.has(n)) return null
   return <button type="button" className={cx('ib', on && 'on', className)} aria-label={label} aria-pressed={on} title={kbd ? `${label} (${kbd})` : label} onClick={onClick} disabled={disabled}><Icon n={n} size={size} />{!!badge && <span className="badge">{badge > 99 ? '99+' : badge}</span>}</button>
 }
 
@@ -75,6 +78,7 @@ export function Float({ at, align = 'left', onClose, children, skip, className, 
 }
 export function Item({ icon, children, onClick, on, kbd, danger, keep, disabled }: { icon?: string; children: ReactNode; onClick?: () => void; on?: boolean; kbd?: string; danger?: boolean; keep?: boolean; disabled?: boolean }) {
   const close = useClose()
+  if (NOSAVE && icon && SAVES.has(icon)) return null
   return <button type="button" className={cx('item', on && 'on', danger && 'danger')} disabled={disabled} onClick={() => { if (!keep) close(); onClick?.() }}>{icon !== undefined && <span className="ii">{icon && <Icon n={icon} size={16} />}</span>}<span className="il">{children}</span>{on && <Icon n="check" size={14} />}{kbd && <kbd>{kbd}</kbd>}</button>
 }
 export const Group = ({ children }: { children: ReactNode }) => <div className="grp">{children}</div>

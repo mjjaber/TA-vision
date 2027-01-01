@@ -8,7 +8,7 @@ import { alertText, beep, sendWebhook } from '../state/alerts'
 import { priceOf } from '../state/engine'
 import { runtimes } from '../state/runtime'
 import { scriptError } from '../state/scripts'
-import { cleanLayout, activeCell, DEMO, GRIDS, layoutOf, newCell, newLayout, PERSIST, restore, setGrid, uid, useStore, type Alert, type IndInst, type Layout, type Modal } from '../state/store'
+import { cleanLayout, activeCell, DEMO, GRIDS, layoutOf, newCell, newLayout, NOSAVE, PERSIST, restore, setGrid, uid, useStore, type Alert, type IndInst, type Layout, type Modal } from '../state/store'
 import { decodeLayout, download, shareUrl } from '../state/share'
 import { CondList, defCond } from './conds'
 import { Icon } from './icons'
@@ -213,8 +213,8 @@ function SettingsDlg() {
     <Field label="Stock proxy address" hint="Leave empty when this page is served by npm start."><input className="in" value={s.proxy} placeholder="https://your-proxy.workers.dev" onChange={e => set({ proxy: e.target.value.trim() })} /></Field>
     <Field label="Twelve Data key" hint="Optional second source for stocks and FX. The key stays in this browser."><input className="in" type="password" autoComplete="off" value={s.tdKey} onChange={e => set({ tdKey: e.target.value.trim() })} /></Field>
     <h3>Your data</h3>
-    <p className="note">Everything is saved in this browser only. Keep a backup if it matters to you.</p>
-    <div className="row wrap"><button type="button" className="btn" onClick={backup}><Icon n="download" size={16} />Save backup</button><button type="button" className="btn" onClick={() => file.current?.click()}>Restore backup</button><input ref={file} type="file" accept="application/json,.json" hidden onChange={e => { void load(e.target.files?.[0]); e.target.value = '' }} />
+    <p className="note">{NOSAVE ? 'This demo may forget your changes. Everything stays in this browser.' : 'Everything is saved in this browser only. Keep a backup if it matters to you.'}</p>
+    <div className="row wrap"><button type="button" className="btn" hidden={NOSAVE} onClick={backup}><Icon n="download" size={16} />Save backup</button><button type="button" className="btn" onClick={() => file.current?.click()}>Restore backup</button><input ref={file} type="file" accept="application/json,.json" hidden onChange={e => { void load(e.target.files?.[0]); e.target.value = '' }} />
       {wipe ? <><button type="button" className="btn danger" onClick={() => { S.set({ ...restore(null), undo: [], redo: [], modal: null }); S.toast('Everything was reset.') }}>Yes, erase it all</button><button type="button" className="btn" onClick={() => setWipe(false)}>Keep it</button></> : <button type="button" className="btn danger" onClick={() => setWipe(true)}>Erase everything</button>}</div>
   </Dialog>
 }

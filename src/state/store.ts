@@ -93,6 +93,8 @@ export const newLayout = (name: string, cells: Cell[], grid = '1'): Layout => ({
 
 /** The preview build has no network, so it starts on the simulated market. */
 export const DEMO = import.meta.env.MODE === 'single'
+/** The demo inside another page, where the browser drops downloads without a word. Buttons that save files are left out. */
+export const NOSAVE = DEMO && typeof window !== 'undefined' && window.self !== window.top
 const SEED = DEMO ? ['SIM:ORBIT', 'SIM:QUARTZ', 'SIM:EMBER', 'SIM:MESA', 'SIM:NORTH', 'SIM:TIDAL', 'SIM:HARBOR', 'SIM:ATLAS'] : ['BINANCE:BTCUSDT', 'BINANCE:ETHUSDT', 'BINANCE:SOLUSDT', 'BINANCE:BNBUSDT', 'BINANCE:XRPUSDT', 'BINANCE:DOGEUSDT', 'COINBASE:BTC-USD', 'KRAKEN:EURUSD', 'KRAKEN:GBPUSD']
 
 function initial(): Persisted {

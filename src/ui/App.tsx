@@ -78,7 +78,7 @@ function Top() {
     <div className="tend">
       {guest && <button type="button" className="btn primary" onClick={() => { keepShared(); S.toast('Layout added to yours.') }}>Keep this layout</button>}
       {chart && <><IconBtn n="camera" label="Save a picture" kbd="Alt + S" onClick={() => void picture()} className="hide-s" />{!DEMO && <IconBtn n="popout" label="Open this chart in its own window" onClick={popOut} className="hide-s" />}<IconBtn n="share" label="Share layout" onClick={() => S.set({ modal: { k: 'share' } })} className="hide-s" /></>}
-      <IconBtn n="help" label="Shortcuts" onClick={() => S.set({ modal: { k: 'help' } })} className="hide-s" /><IconBtn n="gear" label="Settings" onClick={() => S.set({ modal: { k: 'settings' } })} />
+      <IconBtn n="help" label="Shortcuts" onClick={() => S.set({ modal: { k: 'help' } })} className="hide-s" /><Pop label="More" className="ib only-s" align="right" trigger={<Icon n="more" />} width={230}>{chart && <><Item icon="camera" onClick={() => void picture()}>Save a picture</Item>{!DEMO && <Item icon="popout" onClick={popOut}>Open in its own window</Item>}<Item icon="share" onClick={() => S.set({ modal: { k: 'share' } })}>Share layout</Item></>}<Item icon="help" onClick={() => S.set({ modal: { k: 'help' } })}>Shortcuts</Item></Pop><IconBtn n="gear" label="Settings" onClick={() => S.set({ modal: { k: 'settings' } })} />
     </div>
   </header>
 }

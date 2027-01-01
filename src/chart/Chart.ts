@@ -730,7 +730,7 @@ export class Chart {
       g.font = `${m.shape === 'label' ? '500 ' : ''}10.5px ${FONT}`; g.textAlign = 'center'
       const w = g.measureText(m.text).width
       if (m.shape === 'label') {
-        const ly = Math.max(p.top + 10, y - 20), X = clamp(x, w / 2 + 8, this.plotW - w / 2 - 8)
+        const ly = Math.max(p.top + (p.id === 'main' ? 32 : 10), y - 20), X = clamp(x, w / 2 + 8, this.plotW - w / 2 - 8)
         g.fillStyle = alpha2(m.color, 0.92); g.beginPath(); g.roundRect(X - w / 2 - 6, ly - 8, w + 12, 16, 3); g.fill()
         g.fillStyle = '#fff'; g.textBaseline = 'middle'; g.fillText(m.text, X, ly + 0.5)
         continue
