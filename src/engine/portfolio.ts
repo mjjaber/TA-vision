@@ -193,7 +193,7 @@ export const amount = (s: string): number => { const x = s.trim().replace(/^[$�
 /** Headings and words of brokers in Germany, the Netherlands, France and Spain. */
 const ABROAD: Record<string, string> = {
   datum: 'date', kaufdatum: 'purchase date', handelsdatum: 'trade date', aankoopdatum: 'purchase date', fecha: 'date', 'date d’achat': 'purchase date', "date d'achat": 'purchase date', anzahl: 'quantity', stück: 'quantity', stückzahl: 'quantity', aantal: 'quantity', quantité: 'quantity', cantidad: 'quantity', 'número': 'quantity',
-  kurs: 'price', kaufkurs: 'purchase price', einstandskurs: 'purchase price', ausführungskurs: 'execution price', koers: 'price', cours: 'price', prix: 'price', precio: 'price', typ: 'type', transaktion: 'transaction', produkt: 'product', producto: 'product', produit: 'product', bezeichnung: 'name', wertpapier: 'name', naam: 'name', nom: 'name', währung: 'currency', valuta: 'currency', devise: 'currency', divisa: 'currency',
+  kurs: 'price', kaufkurs: 'purchase price', einstandskurs: 'purchase price', ausführungskurs: 'execution price', koers: 'price', cours: 'price', prix: 'price', precio: 'price', typ: 'type', transaktion: 'transaction', produkt: 'product', producto: 'product', produit: 'product', bezeichnung: 'name', wertpapier: 'name', titel: 'name', naam: 'name', nom: 'name', libellé: 'name', währung: 'currency', valuta: 'currency', devise: 'currency', divisa: 'currency',
   kauf: 'buy', gekauft: 'buy', verkauf: 'sell', verkauft: 'sell', koop: 'buy', aankoop: 'buy', verkoop: 'sell', achat: 'buy', vente: 'sell', compra: 'buy', venta: 'sell',
 }
 /** What a column of a broker file holds, and how well its name fits. A price of today or the day of payment is not what was paid. */
@@ -215,6 +215,9 @@ function column(name: string): [string, number] {
   if (/^(?:data ?discriminator|level ?of ?detail)$/i.test(c)) return ['l', 1]
   return /^(?:type|transaction)$/i.test(c) ? ['a', 1] : ['', 0]
 }
+/** Words of a typed line that say nothing about the stock. “ON” is one. */
+const FILL = /^(?:[Bb]uy|BUY|[Bb]ought|BOUGHT|shares?|of|at|on|for|@|each|USD|)$/
+const NAME = /^(?!(?:buy|bought|sell|sold|sale|kauf|gekauft|verkauf|verkauft|koop|aankoop|verkoop|achat|vente|compra|venta|i|my|have|own|had|shares?|of|at|on|for|each|usd)(?: |$))(?:[a-z][a-z0-9&.'’-]*|&)(?: (?:[a-z][a-z0-9.'’-]*|&))*$/i
 const KIND = /\b(?:(buy|bought|purchased?|reinvest\w*)|sell|sold|sale)\b|^(?:(b|bot)|s|sld)$/i
 /** Rows that are no purchase and no sale. Dividends and splits are known here anyway. */
 const ASIDE = /split|dividend|\bdiv\b|interest|\bfees?\b|\btax|withh|in lieu|deposit|withdraw|\bwire\b|\bach\b|^(?:spl|slip|cdiv|int|cash)$/i, MOVED = /spin|merge|transfer|journal|exchange|acat/i
@@ -239,9 +242,12 @@ export function readDeals(source: string, was?: Way): Read {
   // A statement in parts names the part at the beginning of each row.
   const inParts = /^[^,\n]+,Header,/m.test(text)
   // One file writes all its days and prices in one way, so one that is certain tells how to read the others.
-  const undated = text.replace(/\b\d{1,2}\.\d{1,2}\.\d{4}\b/g, ''), swap = was?.swap || /(?:^|[\s,;"])(?:1[3-9]|2\d|3[01])([/-])(?:0?[1-9]|1[0-2])\1(?:\d{4}|\d{2})(?!\d)/m.test(text)
+  const undated = text.replace(/\b\d{1,2}\.\d{1,2}\.\d{4}\b/g, '')
   // A comma before the decimals: “255,12” as a cell. “255,125” can be both, but not in a file that writes 22.04.2024 and no other point.
   const euro = was?.euro || (/[;\t]/.test(text) && /(?:^|[;\t])\s*"?[-+]?(?:\d{1,3}(?:\.\d{3})+|\d+),\d{1,2}\s*[€$£]?"?\s*(?:[;\t]|$)/m.test(text)) || /"[-+]?(?:\d{1,3}(?:\.\d{3})+|\d+),(?:\d{1,2}|\d{4,})(?: ?[€$£])?"/.test(text) || (undated !== text && /(?:^|[;\t"])\d{1,3},\d{3}(?:[";\t]|\r?$)/m.test(text) && !/\d\.\d/.test(undated))
+  // Without a day after the 12th, the decimals, the language or a number that only European files have tell it.
+  const abroad = lines.some(l => { const c = l.toLowerCase().split(/[,;\t]/).map(x => x.replace(/"/g, '').trim()); return c.filter(x => ABROAD[x]).length > 1 || (c.includes('isin') && !c.some(x => /^(?:cusip|conid)$/.test(x))) })
+  const swap = was?.swap || /(?:^|[\s,;"])(?:1[3-9]|2\d|3[01])([/-])(?:0?[1-9]|1[0-2])\1(?:\d{4}|\d{2})(?!\d)/m.test(text) || ((euro || abroad) && !/(?:^|[\s,;"])(?:0?[1-9]|1[0-2])([/-])(?:1[3-9]|2\d|3[01])\1(?:\d{4}|\d{2})(?!\d)/m.test(text))
   const day = (s: string) => dayOf(swap ? s.trim().replace(/^(\d{1,2})([/-])(\d{1,2})(?=\2\d)/, '$3$2$1') : s), solid = (s: string) => s.replace(/^((?:19|20)\d\d)(\d\d)(\d\d)(?:[; ]\d{4,6})?$/, '$1-$2-$3')
   const num = (s: string) => { let x = s.replace(/^(?:usd |@)(?=[\d$])/i, '').replace(/ ?(?:shares?|usd|each)$/i, '').replace(/[$€£\s]/g, ''); x = euro ? x.replace(/\.(?=\d{3}(?:\D|$))/g, '').replace(',', '.') : x.replace(/,(?=\d{3}(?:\D|$))/g, ''); return /^[-+]?(?!0\d)\d*\.?\d+$/.test(x) ? +x : null }
   const split = (line: string, sep: string) => (sep ? [...line.matchAll(sep === ',' ? /"([^"]*)"|([^,]+)|(?<=,)(?=,|$)|^(?=,)/g : sep === ';' ? /"([^"]*)"|([^;]+)|(?<=;)(?=;|$)|^(?=;)/g : /"([^"]*)"|([^\t]+)|(?<=\t)(?=\t|$)|^(?=\t)/g)].map(m => (m[1] ?? m[2] ?? '').trim()) : line.split(/\s+/))
@@ -297,9 +303,11 @@ export function readDeals(source: string, was?: Way): Read {
       if (!order.includes('p') && g('c')) { const all = num(g('c')); if (all === null || !qty) { no(); continue } price = +Math.abs(all / qty).toPrecision(8) }
     } else {
       let n = 0
+      // “Home Depot 5 300”: words that stand together are one name.
+      if (!sep) for (let i = 0; i < cells.length - 1;) { if (NAME.test(cells[i]) && NAME.test(cells[i + 1]) && !(MONTHS.includes(cells[i + 1].slice(0, 3).toLowerCase()) && /^\d/.test(cells[i + 2] ?? ''))) cells.splice(i, 2, `${cells[i]} ${cells[i + 1]}`); else if (NAME.test(cells[i]) && cells[i + 1] === 'of' && NAME.test(cells[i + 2] ?? '')) cells.splice(i, 3, cells.slice(i, i + 3).join(' ')); else i++ }
       for (let i = 0; i < cells.length; i++) {
         const c = qty === null ? cells[i] : solid(cells[i]), three = cells.slice(i, i + 3).join(' '), d = day(c) ?? (sep ? null : day(three)), v = num(c)
-        if (d !== null) { t ??= d; if (day(c) === null) i += 2 } else if (v !== null) { n++; if (qty === null) qty = v; else price ??= v } else if (/^(?:sell|sold|sale)$/i.test(c)) sold = true; else if (!/^(?:[Bb]uy|BUY|[Bb]ought|BOUGHT|shares?|of|at|on|for|@|each|USD|)$/.test(c)) { if (!ticker && /^\^?[a-z][a-z0-9.^/-]{0,11}$/i.test(c)) { ticker = c; if (/[a-z]/.test(c)) name = c } else if (!ticker && sep && /^[a-z][a-z0-9&.'’-]*(?: [a-z0-9&.'’-]+){1,5}$/i.test(c)) ticker = name = c; else { ticker = ''; break } }
+        if (d !== null) { t ??= d; if (day(c) === null) i += 2 } else if (v !== null) { n++; if (qty === null) qty = v; else price ??= v } else if (/^(?:sell|sold|sale)$/i.test(english(c))) sold = true; else if (!FILL.test(english(c))) { if (!ticker && /^\^?[a-z][a-z0-9.^/-]{0,11}$/i.test(c)) { ticker = c; if (/[a-z]/.test(c)) name = c } else if (!ticker && /^[a-z][a-z0-9&.'’-]*(?: [a-z0-9&.'’-]+){1,5}$/i.test(c)) ticker = name = c; else { ticker = ''; break } }
       }
       // “AAPL,1,000,168.50” can mean one share or a thousand.
       if (n > 2 && /\d,\d{3}(?!\d)/.test(line)) ticker = ''
