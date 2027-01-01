@@ -5,10 +5,11 @@ import { loadStudy } from '../data/market'
 import { simMarket } from '../data/sim'
 import { hourly, marketList, marketMap, markets, SECTORS } from '../data/stocks'
 import { ratingLabel } from '../engine/auto'
-import { describe, type Cond } from '../engine/conditions'
+import { tell, tellAlso } from '../engine/ask'
+import type { Cond } from '../engine/conditions'
 import { ALL_INTERVALS, iv } from '../engine/intervals'
 import { grouped, heat, scan, treemap, type ScanRow } from '../state/scan'
-import { DEMO, useStore } from '../state/store'
+import { DEMO, useStore, type Screen } from '../state/store'
 import { csv, download } from '../state/share'
 import { CondList } from './conds'
 import { useIssue, useQuotes } from './hooks'
@@ -53,7 +54,9 @@ const COLS: { k: Key; t: string; tip?: string; r: (r: ScanRow) => React.ReactNod
 /** Only the collected prices cover enough companies to rank them. */
 const ranked = (src: string) => !DEMO && hourly() && src !== 'SIM'
 export function Screener() {
-  const [src, setSrc] = useState(DEMO ? 'SIM' : 'large_cap_stocks'), [n, setN] = useState(50), [i, setI] = useState('1D'), [conds, setConds] = useState<Cond[]>([]), [pre, setPre] = useState(0), [sort, setSort] = useState<{ k: Key; d: 1 | -1 }>({ k: 'cap', d: -1 }), [auto, setAuto] = useState(0), [q, setQ] = useState('')
+  const { src, n, i, conds, also, pre, sort } = useStore(s => s.screen), put = (p: Partial<Screen>) => useStore.setState(s => ({ screen: { ...s.screen, ...p } }))
+  const setSrc = (src: string) => put({ src }), setN = (n: number) => put({ n }), setI = (i: string) => put({ i }), setConds = (conds: Cond[]) => put({ conds }), setPre = (pre: number) => put({ pre }), setSort = (sort: Screen['sort']) => put({ sort })
+  const [auto, setAuto] = useState(0), [q, setQ] = useState('')
   const [rows, setRows] = useState<ScanRow[]>([]), [st, setSt] = useState<{ done: number; total: number; fail: number; err?: FeedError; why?: string; at?: number } | null>(null), run = useRef(0)
   const newest = useRef(''), working = useRef(false)
   /** `quiet` is the automatic refresh. It does nothing while no price has changed, so that a closed market costs no requests. */
@@ -84,18 +87,18 @@ export function Screener() {
     if (id === run.current) working.current = false
     if (!list.length && id === run.current) { setRows([]); setSt({ done: 0, total: 0, fail: 0, at: Date.now() }) }
   }
-  const ck = JSON.stringify(conds), cols = COLS.filter(c => c.k !== 'strength' || ranked(src)), fits = (p: (typeof PRE)[number]) => ranked(src) || !/^(Strong|Weak) stocks$/.test(p.name)
+  const ck = JSON.stringify(conds), rules = conds.length + also.length, cols = COLS.filter(c => c.k !== 'strength' || ranked(src)), fits = (p: (typeof PRE)[number]) => ranked(src) || !/^(Strong|Weak) stocks$/.test(p.name)
   useEffect(() => { if (!fits(PRE[pre])) setPre(0) }, [src])
   useEffect(() => { const t = setTimeout(() => void go(), 250); return () => { clearTimeout(t); run.current++ } }, [src, n, i, ck])
   useEffect(() => { if (!auto) return; const t = setInterval(() => { if (!document.hidden && !working.current) void go(true) }, auto * 1000); return () => clearInterval(t) }, [auto, src, n, i, ck])
   const busy = !!st && !st.err && st.at === undefined
-  const view = useMemo(() => rows.filter(r => r.hit && (PRE[pre].f?.(r) ?? true) && (!q || `${label(r.symbol)} ${r.name}`.toUpperCase().includes(q.toUpperCase()))).sort((a, b) => { const x = a[sort.k], y = b[sort.k]; return typeof x === 'string' ? (!x || !y ? +!x - +!y : x === y ? 0 : (x < (y as string) ? 1 : -1) * sort.d) : Number.isNaN(x) || Number.isNaN(y) ? +Number.isNaN(x) - +Number.isNaN(y as number) : ((x as number) - (y as number)) * sort.d }), [rows, pre, sort, q])
+  const view = useMemo(() => rows.filter(r => r.hit && (PRE[pre].f?.(r) ?? true) && also.every(a => (a.op === '>' ? r[a.k] > a.v : r[a.k] < a.v)) && (!q || `${label(r.symbol)} ${r.name}`.toUpperCase().includes(q.toUpperCase()))).sort((a, b) => { const k = sort.k as Key, x = a[k], y = b[k]; return typeof x === 'string' ? (!x || !y ? +!x - +!y : x === y ? 0 : (x < (y as string) ? 1 : -1) * sort.d) : Number.isNaN(x) || Number.isNaN(y) ? +Number.isNaN(x) - +Number.isNaN(y as number) : ((x as number) - (y as number)) * sort.d }), [rows, pre, sort, q, also])
   return <main className="view">
     <div className="vbar">
       <Source v={src} set={setSrc} />
       {!fixed(src) && <select className="in" aria-label="How many" value={n} onChange={e => setN(+e.target.value)}>{[25, 50, 100, 200, ...(hourly() ? [500] : [])].map(x => <option key={x} value={x}>First {x}</option>)}</select>}
       <select className="in" aria-label="Interval" value={i} onChange={e => setI(e.target.value)}>{ALL_INTERVALS.slice(1).flatMap(g => g.items).filter(k => available(src === 'SIM' ? 'SIM:QUARTZ' : 'STOCK:AAPL', k)).map(k => <option key={k} value={k}>{iv(k).label}</option>)}</select>
-      <Pop label="Custom filter" className={cx('btn', conds.length > 0 && 'on')} trigger={<><Icon n="filter" size={15} />{conds.length ? `${conds.length} ${conds.length === 1 ? 'rule' : 'rules'}` : 'Add rules'}</>} cls="pad wide"><h3>Show symbols where</h3><CondList value={conds} onChange={setConds} price={0} /></Pop>
+      <Pop label="Custom filter" className={cx('btn', rules > 0 && 'on')} trigger={<><Icon n="filter" size={15} />{rules ? `${rules} ${rules === 1 ? 'rule' : 'rules'}` : 'Add rules'}</>} cls="pad wide"><h3>Show symbols where</h3><CondList value={conds} onChange={setConds} price={0} /></Pop>
       <input className="in" type="search" value={q} placeholder="Filter by name" aria-label="Filter by name or ticker" onChange={e => setQ(e.target.value)} />
       <span className="grow" />
       <select className="in" aria-label="Refresh" value={auto} onChange={e => setAuto(+e.target.value)}><option value={0}>Refresh by hand</option><option value={30}>Every 30 seconds</option><option value={60}>Every minute</option><option value={300}>Every 5 minutes</option></select>
@@ -104,7 +107,7 @@ export function Screener() {
       <button type="button" className="btn" disabled={!view.length} onClick={() => { const S = useStore.getState(), id = Math.random().toString(36).slice(2); S.set({ lists: [...S.lists, { id, name: `${PRE[pre].name === 'All' ? 'Screener' : PRE[pre].name} ${iv(i).key}`, symbols: view.slice(0, 100).map(r => r.symbol) }], list: id }); S.toast('Saved as a watchlist.') }}>Save as list</button>
     </div>
     <div className="chips" role="group" aria-label="Quick filters">{PRE.map((p, k) => fits(p) && <button type="button" key={p.name} className={cx(k === pre && 'on')} aria-pressed={k === pre} onClick={() => setPre(k)}>{p.name}</button>)}<span className="grow" /><span className="note" role="status">{busy ? `Scanning ${st!.done} of ${st!.total || '…'}` : st?.at ? `${view.length} of ${rows.length} symbols${st.fail ? `, ${st.fail} without enough data` : ''}, ${new Date(st.at).toLocaleTimeString()}` : ''}</span></div>
-    {conds.length > 0 && <p className="note pad0">{conds.map(describe).join(', and ')}</p>}
+    {rules > 0 && <div className="chips" role="group" aria-label="Rules">{conds.map((c, k) => <button type="button" key={`c${k}`} className="on" title="Remove this rule" onClick={() => setConds(conds.filter((_, x) => x !== k))}>{tell(c)}<Icon n="x" size={12} /></button>)}{also.map((a, k) => <button type="button" key={`a${k}`} className="on" title="Remove this rule" onClick={() => put({ also: also.filter((_, x) => x !== k) })}>{tellAlso(a)}<Icon n="x" size={12} /></button>)}{rules > 1 && <button type="button" onClick={() => put({ conds: [], also: [] })}>Remove all</button>}</div>}
     {st?.err ? <Problem err={st.err} retry={() => void go()} sim={() => setSrc('SIM')} />
     : <div className="scroll"><table className="tb hov scr"><thead><tr><th>Symbol</th>{cols.map(c => <th key={c.k} className={cx(!['signal', 'pattern', 'candle'].includes(c.k) && 'r')} aria-sort={sort.k === c.k ? (sort.d === 1 ? 'ascending' : 'descending') : undefined}><button type="button" title={c.tip} className={cx(sort.k === c.k && 'on')} onClick={() => setSort({ k: c.k, d: sort.k === c.k ? (-sort.d as 1 | -1) : -1 })}>{c.t}{sort.k === c.k && <Icon n={sort.d === 1 ? 'up' : 'down'} size={12} />}</button></th>)}</tr></thead>
       <tbody>{view.map(r => <tr key={r.symbol} onClick={() => open(r.symbol)}><td><button type="button" className="lnk"><b>{label(r.symbol)}</b>{r.name && <small>{r.name}</small>}</button></td>{cols.map(c => <td key={c.k} className={cx(!['signal', 'pattern', 'candle'].includes(c.k) && 'r', c.c?.(r))}>{c.r(r)}</td>)}</tr>)}</tbody></table>

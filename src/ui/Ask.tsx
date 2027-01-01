@@ -1,0 +1,86 @@
+import { useEffect, useState } from 'react'
+import { available, label, searchSymbols } from '../data/feed'
+import { nameOf } from '../data/names'
+import { hourly, markets, SECTORS } from '../data/stocks'
+import { ask, tell, tellAlso, tellStudy, type Ask, type Study } from '../engine/ask'
+import { iv } from '../engine/intervals'
+import { activeCell, DEMO, inst, setGrid, useStore, type Cell } from '../state/store'
+
+/** A request in words, ready to be carried out. `go` is missing if something needed is not there. */
+export interface Ready { title: string; lines: string[]; /** what was left out, or is still needed */ note: string; go?: () => void }
+
+export const EXAMPLES = DEMO ? ['Stocks above the 50-day average with RSI below 60', 'Weekly chart with RSI and Bollinger Bands', 'Buy the golden cross, sell the death cross'] : ['Tech stocks above the 200-day average with RSI below 40', 'Alert me when Apple closes above 350', 'NVDA weekly with RSI and Bollinger Bands', 'Compare Apple and Microsoft', 'Buy the golden cross and sell the death cross on SPY']
+
+const list = (a: string[]) => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} and ${a.at(-1)}`)
+const same = (i: { id: string; params: Record<string, unknown> }, s: Study) => i.id === s.id && Object.entries(s.p).every(([k, v]) => i.params[k] === v)
+
+/** Adds indicators to a chart, without doubling one that is already there. */
+function study(c: Cell, inds: Study[]): Cell['inds'] {
+  const out = c.inds.map(i => (inds.some(s => same(i, s)) ? { ...i, hidden: false } : i))
+  for (const s of inds) if (!out.some(i => same(i, s))) out.push(inst(s.id, s.p))
+  return out
+}
+
+const size = (k: string) => `On ${{ '1D': 'daily', '1W': 'weekly', '1M': 'monthly', '1h': 'hourly' }[k] ?? iv(k).label} bars`
+
+async function prepare(a: Ask, src: string): Promise<Ready> {
+  const S = useStore.getState(), cur = activeCell(S), notes: string[] = [], said = a.k === 'screen' ? [] : a.names.slice(0, a.k === 'chart' ? 4 : 6)
+  const found = await Promise.all(said.map(async n => ({ n, id: (await searchSymbols(n, src)).results[0]?.id }))), ids = [...new Set(found.flatMap(f => f.id ?? []))], lost = found.filter(f => !f.id).map(f => `“${f.n}”`)
+  if (lost.length) notes.push(`No symbol found for ${list(lost)}.`)
+  if (a.k !== 'screen' && a.names.length > said.length) notes.push(`Only the first ${said.length} are used.`)
+  if (a.unread.length) notes.push(`Not understood and left out: ${list(a.unread.map(u => `“${u}”`))}.`)
+  const sym = ids[0] ?? cur.symbol, here = a.k !== 'screen' && !a.names.length, blocked = lost.length > 0 && !ids.length
+  let bars = a.interval
+  if (bars && !available(a.k === 'screen' ? (DEMO ? 'SIM:QUARTZ' : 'STOCK:AAPL') : sym, bars)) { notes.push(`There are no prices for ${iv(bars).label} here.`); bars = undefined }
+  const who = (id: string) => (blocked ? list(lost) : nameOf(id) ? `${label(id)}, ${nameOf(id)}` : label(id)), on = bars ? [size(bars)] : [], charts = () => S.set({ view: 'charts' })
+  const done = (title: string, lines: string[], go: (() => void) | undefined): Ready => ({ title, lines, note: notes.join(' '), go: blocked ? undefined : go })
+  switch (a.k) {
+    case 'screen': {
+      const sector = SECTORS.find(s => s.label === a.src), market = markets().find(m => m.id === a.src), named = DEMO ? undefined : sector ?? market
+      if (a.src && !named) notes.push(DEMO ? 'The practice market has no such list.' : 'That list is not available here.')
+      if (!DEMO && !hourly() && a.also.some(x => x.k === 'strength')) notes.push('Strength needs the collected prices of all companies.')
+      const some = a.conds.length || a.also.length || named
+      if (!some) notes.push('Say what to look for, such as “RSI below 30” or “above the 200-day average”.')
+      return done(sector && named ? `Find ${sector.label.toLowerCase()} stocks` : named ? `Find stocks: ${named.label.toLowerCase()}` : 'Find stocks', [...a.conds.map(tell), ...a.also.map(tellAlso), ...(some ? [size(bars ?? '1D')] : [])], some ? () => S.set({ view: 'screener', screen: { ...S.screen, src: DEMO ? 'SIM' : named?.id ?? 'all', n: hourly() ? 500 : 100, i: bars ?? '1D', conds: a.conds, also: a.also, pre: 0 } }) : undefined)
+    }
+    case 'alert': {
+      if (!a.conds.length) notes.push('Say when, such as “closes above 350” or “RSI falls below 30”.')
+      const many = ids.length > 1 ? `${ids.length} symbols` : label(sym)
+      return done(`Set an alert on ${ids.length > 1 ? list(ids.map(label)) : who(sym)}`, [...a.conds.map(tell), size(bars ?? (here ? cur.interval : '1D'))], a.conds.length ? () => S.set({ modal: { k: 'alert', preset: { symbols: ids.length ? ids : [sym], ...(bars ? { interval: bars } : here ? {} : { interval: '1D' }), name: `${many}: ${a.conds.map(tell).join(', ')}`.slice(0, 120), conds: a.conds, freq: a.close ? 'close' : 'once' } } }) : undefined)
+    }
+    case 'chart': {
+      const n = Math.max(1, ids.length)
+      return done(n > 1 ? `Open charts of ${list(ids.map(label))}` : here ? `Change the chart of ${label(sym)}` : `Open ${who(sym)}`, [...on, ...a.inds.map(tellStudy)], () => {
+        charts()
+        if (n > 1) setGrid({ 2: '2h', 3: '3l', 4: '4' }[n]!)
+        const at = n > 1 ? 0 : useStore.getState().active
+        S.edit(l => ({ ...l, sync: n > 1 ? { ...l.sync, symbol: false } : l.sync, cells: l.cells.map((c, k) => (n > 1 || k === at || (l.sync.symbol && ids.length > 0) ? { ...c, symbol: ids.length ? ids[n > 1 ? k : 0] : c.symbol, interval: bars ?? c.interval, inds: n > 1 || k === at ? study(c, a.inds) : c.inds, ...(n > 1 && c.compares.length ? { compares: [], mode: 'linear' as const } : {}) } : c)) }))
+      })
+    }
+    case 'compare': {
+      const [first, ...rest] = ids.length > 1 ? ids : [cur.symbol, ...ids]
+      if (!rest.length || rest[0] === first) { notes.push('Name at least two symbols.'); return done('Compare symbols', [], undefined) }
+      const colors = ['#ff9800', '#2962ff', '#ab47bc', '#26a69a', '#ec407a']
+      return done(`Compare ${list([first, ...rest].map(label))}`, ['In percent, in one chart', ...on], () => { charts(); S.cell(cur.id, { symbol: first, ...(bars ? { interval: bars } : {}), mode: 'pct', compares: rest.map((symbol, k) => ({ symbol, color: colors[k % colors.length] })) }) })
+    }
+    case 'test': {
+      if (!a.buy.length) notes.push('Say when to enter, such as “buy when RSI crosses above 30”.')
+      else if (!a.sell.length && !a.stop && !a.target) notes.push('Without a rule for leaving, the trade stays open until the end.')
+      const [enter, leave] = a.short ? ['Sell short', 'Buy back'] : ['Buy', 'Sell']
+      return done(`Test a strategy on ${who(sym)}`, [...(a.buy.length ? [`${enter} when: ${a.buy.map(tell).join(' and ')}`] : []), ...(a.sell.length ? [`${leave} when: ${a.sell.map(tell).join(' and ')}`] : []), ...(a.stop ? [`Stop loss ${a.stop}%`] : []), ...(a.target ? [`Profit target ${a.target}%`] : []), size(bars ?? cur.interval)], a.buy.length ? () => {
+        charts()
+        if (sym !== cur.symbol) S.setSymbol(sym)
+        if (bars) S.setInterval(bars)
+        const t = useStore.getState().tester
+        S.set({ dock: 'tester', tester: { ...t, mode: 'rules', rules: a.short ? { long: [], exitLong: [], short: a.buy, exitShort: a.sell } : { long: a.buy, exitLong: a.sell, short: [], exitShort: [] }, settings: { ...t.settings, side: a.short ? 'short' : 'long', sl: a.stop ?? 0, tp: a.target ?? 0 } } })
+      } : undefined)
+    }
+  }
+}
+
+/** What the text asks for. `null`: nothing, so it is a plain search. `undefined`: symbols are still being looked up. */
+export function useAsk(q: string, on: boolean, src: string): Ready | null | undefined {
+  const a = on ? ask(q) : null, key = a ? `${src}|${JSON.stringify(a)}` : '', [r, set] = useState<{ key: string; r: Ready } | null>(null)
+  useEffect(() => { if (!a) return; let off = false; const t = setTimeout(() => void prepare(a, src).then(r => { if (!off) set({ key, r }) }), 120); return () => { off = true; clearTimeout(t) } }, [key])
+  return a ? (r?.key === key ? r.r : undefined) : null
+}

@@ -22,8 +22,11 @@ Open <http://localhost:8080>. For development, run `npm run dev` and `npm start 
 
 | Usually paid for | Here |
 |---|---|
-| More indicators per chart | 105 built in, as many at once as you like, also on a higher timeframe or on another indicator |
-| Automatic analysis | Support and resistance, trendlines, chart patterns with targets, candlestick patterns, divergences, market structure, Fibonacci, anchored VWAP, signals, ratings and regime |
+| More indicators per chart | 107 built in, as many at once as you like, also on a higher timeframe or on another indicator |
+| Automatic analysis | Support and resistance, trendlines, chart patterns with targets, candlestick patterns, divergences, market structure, Fibonacci, anchored VWAP, signals, ratings, regime and the expected range |
+| Tested signals | 48 chart signals, each tested on the past prices of 500 companies against the average company, with the result shown even when it is “no better than chance” |
+| Market page | A written briefing for the day, breadth, sectors, unusual moves, strength ranks, and every signal of the day with its record |
+| Requests in plain English | `tech stocks above the 200-day average with RSI below 40`, `alert me when Apple closes above 350`, `buy the golden cross and sell the death cross on SPY`. Press Ctrl + K. No AI service is involved, and words it does not know are named |
 | Multi-chart layouts | 14 grids, 1 to 16 charts, with linked symbol, interval, crosshair and time |
 | Custom intervals | Such as `7m` or `3h`. The site on GitHub Pages starts at 5 minutes, your own server at 1 |
 | Advanced chart types | Renko, Kagi, line break, point and figure, range bars, volume footprint, Heikin Ashi and more |
@@ -59,6 +62,7 @@ If a source fails, the chart says so. It never swaps in simulated prices.
 - **There is no order book and no list of single trades.** Exchanges charge for both.
 - **Your data stays in your browser.** Clearing site data removes it, so use Settings to save a backup.
 - **There is no live trading**, and no social network, news or company accounts.
+- **Most signals do not help.** The signal test measures it. Companies that failed are missing from it, because the list holds today’s largest, and costs and dividends are left out.
 - Patterns, ratings and signals are calculations on past prices. They are not financial advice.
 
 ## Put it online
@@ -87,5 +91,5 @@ If a source fails, the chart says so. It never swaps in simulated prices.
 | `src/state` | Saved state, alerts, paper trading, replay and sharing |
 | `src/ui` | The screens |
 | `server` | The small server for stock prices, for Node.js and for Cloudflare |
-| `tools` | Collects prices into files for GitHub Pages. `npm run prices` runs it by hand |
+| `tools` | Collects prices into files for GitHub Pages and runs the signal test on them. `npm run prices` does both by hand |
 | `tests` | `npm test`. Core indicators are compared with TA-Lib results |

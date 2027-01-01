@@ -59,7 +59,7 @@ function Top() {
     <div className="brand"><Logo /><span>TA Vision</span></div>
     <nav className="tabs" aria-label="Views">{VIEWS.map(v => <button type="button" key={v.v} className={cx(view === v.v && 'on')} aria-current={view === v.v ? 'page' : undefined} onClick={() => S.set({ view: v.v })}>{v.label}</button>)}</nav>
     {chart && <div className="tools">
-      <button type="button" className="btn sym1" onClick={() => S.set({ modal: { k: 'search', for: 'symbol' } })} title="Change symbol"><Icon n="search" size={15} />{label(cell.symbol)}</button>
+      <button type="button" className="btn sym1" onClick={() => S.set({ modal: { k: 'search', for: 'symbol' } })} title="Change symbol, or say what you want (Ctrl + K)"><Icon n="search" size={15} />{label(cell.symbol)}</button>
       <IconBtn n="compare" label="Compare symbols" onClick={() => S.set({ modal: { k: 'search', for: 'compare' } })} />
       <span className="sep" />
       <div className="ivs" role="group" aria-label="Interval">{shown.map(k => <button type="button" key={k} className={cx(k === cell.interval && 'on')} aria-pressed={k === cell.interval} title={iv(k).label} onClick={() => S.setInterval(k)}>{k}</button>)}</div>
@@ -76,6 +76,7 @@ function Top() {
       <IconBtn n="replay" label={replay.on ? 'Leave replay' : 'Bar replay'} on={replay.on || replay.picking} onClick={() => { if (replay.on || replay.picking) stopReplay(); else S.set({ replay: { ...replay, picking: true } }) }} />
       <IconBtn n="undo" label="Undo" kbd="Ctrl + Z" disabled={!undo} onClick={() => S.step('undo')} /><IconBtn n="redo" label="Redo" kbd="Ctrl + Y" disabled={!redo} onClick={() => S.step('redo')} />
     </div>}
+    {!chart && <button type="button" className="btn askb" title="Search or ask (Ctrl + K)" onClick={() => S.set({ modal: { k: 'search', for: 'symbol' } })}><Icon n="search" size={15} /><span className="lbl">Search or ask</span></button>}
     <span className="grow" />
     <div className="tend">
       {guest && <button type="button" className="btn primary" onClick={() => { keepShared(); S.toast('Layout added to yours.') }}>Keep this layout</button>}
@@ -164,6 +165,7 @@ function Keys() {
       const S = useStore.getState(), el = e.target as HTMLElement
       if (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable || S.modal || document.querySelector('.pop')) return
       const mod = e.ctrlKey || e.metaKey, k = e.key, c = activeRt()?.chart, go = (f: () => void) => { e.preventDefault(); f() }
+      if (mod && k.toLowerCase() === 'k') return go(() => S.set({ modal: { k: 'search', for: 'symbol' } }))
       if (S.view !== 'charts') return
       if (mod && k.toLowerCase() === 'z') return go(() => S.step(e.shiftKey ? 'redo' : 'undo'))
       if (mod && k.toLowerCase() === 'y') return go(() => S.step('redo'))

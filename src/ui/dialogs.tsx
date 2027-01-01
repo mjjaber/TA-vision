@@ -13,6 +13,7 @@ import { FORMULA, symbol as symbolOk } from '../state/clean'
 import { scriptError } from '../state/scripts'
 import { cleanLayout, activeCell, DEMO, GRIDS, layoutOf, newCell, newLayout, NOSAVE, replaceAll, restore, setGrid, uid, useStore, type Alert, type IndInst, type Layout, type Modal, type Persisted } from '../state/store'
 import { decodeLayout, download, shareUrl } from '../state/share'
+import { EXAMPLES, useAsk } from './Ask'
 import { CondList, defCond } from './conds'
 import { backup } from './Crash'
 import { Icon } from './icons'
@@ -46,6 +47,10 @@ function Search({ m }: { m: Extract<NonNullable<Modal>, { k: 'search' }> }) {
   const recent = useStore(s => s.recent), S = useStore.getState(), ref = useRef<HTMLInputElement>(null), list = useRef<HTMLDivElement>(null)
   const formula = isFormula(q) ? parseFormula(q) : null
   const direct = /^[A-Za-z]+:[^\s]+$/.test(q.trim()) && PROVIDERS.some(p => p.id === q.split(':')[0].trim().toUpperCase()) ? q.trim().toUpperCase() : null
+  // A request in words takes the first place in the list.
+  const req = useAsk(q, m.for === 'symbol' && !formula && !direct, src || 'STOCK'), off = req !== null ? 1 : 0, due = useRef(false)
+  const act = () => { if (!req?.go) return; const go = req.go; close(); go() }
+  useEffect(() => { if (due.current && req?.go && !req.note) { due.current = false; act() } else if (req) due.current = false }, [req])
   useEffect(() => { ref.current?.focus(); const n = ref.current?.value.length ?? 0; ref.current?.setSelectionRange(n, n) }, [])
   useEffect(() => {
     let off = false
@@ -57,7 +62,7 @@ function Search({ m }: { m: Extract<NonNullable<Modal>, { k: 'search' }> }) {
     return () => { off = true; clearTimeout(t) }
   }, [q, src])
   const pick = (id: string) => {
-    if (m.for === 'symbol') S.setSymbol(id)
+    if (m.for === 'symbol') { S.setSymbol(id); if (S.view !== 'charts') S.set({ view: 'charts' }) }
     else if (m.for === 'watch') S.set({ lists: S.lists.map(l => (l.id === S.list && !l.symbols.includes(id) ? { ...l, symbols: [...l.symbols, id] } : l)) })
     else { const c = activeCell(S); if (id !== c.symbol && !c.compares.some(x => x.symbol === id)) S.cell(c.id, { compares: [...c.compares, { symbol: id, color: COLORS.find(x => !c.compares.some(y => y.color === x)) ?? COLORS[0] }], mode: 'pct' }) }
     if (m.for === 'watch') setQ('')
@@ -68,23 +73,26 @@ function Search({ m }: { m: Extract<NonNullable<Modal>, { k: 'search' }> }) {
   const long = !!formula && !symbolOk(q)
   const rows = formula || direct ? [] : res.length || q || src === 'SIM' ? res : recent.map(r => ({ id: r, name: nameOf(r) || 'Recent', kind: '', exchange: r.startsWith('SIM:') ? 'Practice' : '' }))
   const key = (e: React.KeyboardEvent) => {
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const n = Math.max(0, Math.min(rows.length - 1, hi + (e.key === 'ArrowDown' ? 1 : -1))); setHi(n); list.current?.children[n]?.scrollIntoView({ block: 'nearest' }) }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const n = Math.max(0, Math.min(rows.length - 1 + off, hi + (e.key === 'ArrowDown' ? 1 : -1))); setHi(n); list.current?.children[n - off]?.scrollIntoView({ block: 'nearest' }) }
     // Without preventDefault the same key press would also click the button that gets focus back.
     if (e.key === 'Enter') { e.preventDefault(); if (long) return
+      if (off && hi === 0) { if (req === undefined) due.current = true; else act(); return }
       // The list may still be the one for the text before. Then the first match is opened as soon as it arrives.
       if (!formula && !direct && made !== `${src}|${q}`) { enter.current = true; return }
-      const id = formula ? q.trim().toUpperCase() : direct ?? rows[hi]?.id; if (id) pick(id) }
+      const id = formula ? q.trim().toUpperCase() : direct ?? rows[hi - off]?.id; if (id) pick(id) }
   }
-  return <Dialog title={m.for === 'compare' ? 'Compare with' : m.for === 'watch' ? 'Add to watchlist' : 'Find a symbol'} onClose={close} width={600} className="search">
-    <div className="sbox"><Icon n="search" /><input ref={ref} data-autofocus className="in" value={q} placeholder="Name, ticker or formula" aria-label="Search symbols" onChange={e => setQ(e.target.value)} onKeyDown={key} autoComplete="off" spellCheck={false} />{busy && <span className="spin" />}</div>
+  return <Dialog title={m.for === 'compare' ? 'Compare with' : m.for === 'watch' ? 'Add to watchlist' : 'Search or ask'} onClose={close} width={600} className="search">
+    <div className="sbox"><Icon n="search" /><input ref={ref} data-autofocus className="in" value={q} placeholder={m.for === 'symbol' ? 'Name, ticker, or what you want to do' : 'Name, ticker or formula'} aria-label={m.for === 'symbol' ? 'Search or ask' : 'Search symbols'} onChange={e => { setQ(e.target.value); setHi(0); due.current = false }} onKeyDown={key} autoComplete="off" spellCheck={false} />{busy && <span className="spin" />}</div>
     <div className="chips" role="group" aria-label="Source">{PROVIDERS.filter(p => !DEMO || p.id === 'SIM').map(p => <button type="button" key={p.id} className={cx(src === p.id && 'on')} aria-pressed={src === p.id} title={p.note} onClick={() => setSrc(p.id)}>{p.name}</button>)}</div>
     <p className="note">{PROVIDERS.find(p => p.id === src)!.note}.</p>
     {long && <p className="note warn">This formula is too long. It can have up to {FORMULA.symbols} symbols.</p>}
     {formula && !long && <button type="button" className="sres on" onClick={() => pick(q.trim().toUpperCase())}><Icon n="fx" /><span><b>{label(q.toUpperCase())}</b><small>Formula chart of {formula.syms.length} {formula.syms.length === 1 ? 'symbol' : 'symbols'}</small></span></button>}
     {direct && <button type="button" className="sres on" onClick={() => pick(direct)}><Icon n="candles" /><span><b>{label(direct)}</b><small>Open {direct}</small></span></button>}
-    <div className="sl" ref={list} role="listbox" aria-label="Results">{rows.map((r, k) => <button type="button" role="option" aria-selected={k === hi} key={r.id} className={cx('sres', k === hi && 'on')} onPointerMove={() => { if (hi !== k) setHi(k) }} onClick={() => pick(r.id)}><span><b>{label(r.id)}</b><small>{r.name}</small></span><em>{r.kind}{r.kind && r.exchange ? ', ' : ''}{r.exchange}</em></button>)}</div>
-    {!busy && !rows.length && !formula && !direct && (q || src === 'SIM') && !failed.length && <Empty title="No match">{failed.length ? null : hourly() && src === 'STOCK' ? 'This site collects the 500 largest US companies and the main funds and indices.' : 'Try fewer letters, or choose another source.'}</Empty>}
+    {req && <div className="askr"><button type="button" className={cx('sres', hi === 0 && 'on')} disabled={!req.go} onPointerMove={() => { if (hi) setHi(0) }} onClick={act}><Icon n="spark" /><span><b>{req.title}</b>{req.lines.map((l, k) => <small key={k}>{l}</small>)}</span>{req.go && <em>Enter</em>}</button>{req.note && <p className="note warn" role="status">{req.note}</p>}</div>}
+    <div className="sl" ref={list} role="listbox" aria-label="Results">{rows.map((r, k) => <button type="button" role="option" aria-selected={k + off === hi} key={r.id} className={cx('sres', k + off === hi && 'on')} onPointerMove={() => { if (hi !== k + off) setHi(k + off) }} onClick={() => pick(r.id)}><span><b>{label(r.id)}</b><small>{r.name}</small></span><em>{r.kind}{r.kind && r.exchange ? ', ' : ''}{r.exchange}</em></button>)}</div>
+    {!busy && !rows.length && !formula && !direct && !off && (q || src === 'SIM') && !failed.length && <Empty title="No match">{failed.length ? null : hourly() && src === 'STOCK' ? 'This site collects the 500 largest US companies and the main funds and indices.' : 'Try fewer letters, or choose another source.'}</Empty>}
     {failed.length > 0 && <p className="note warn">{failed[0]}</p>}
+    {!q && m.for === 'symbol' && <div className="exs"><h3>Or say what you want</h3>{EXAMPLES.map(x => <button type="button" key={x} className="sres" onClick={() => { setQ(x); setHi(0); ref.current?.focus() }}><Icon n="spark" size={15} /><span>{x}</span></button>)}</div>}
     {!q && !DEMO && <p className="note">Formulas work too: <code>STOCK:AAPL / STOCK:MSFT</code>. Put spaces around a minus sign.</p>}
   </Dialog>
 }
@@ -340,7 +348,7 @@ function IntervalDlg({ seed }: { seed?: string }) {
     <p className="note" role="status">{p ? p.label : v ? 'Not an interval. Try 7m, 2h or D.' : 'A plain number means minutes. Use capital M for months.'}</p>
   </form></Dialog>
 }
-const KEYS: [string, string][] = [['Any letter', 'Find a symbol'], ['Any digit', 'Change interval'], ['/', 'Indicators'], ['← →', 'Move through time (Shift for faster)'], ['+ −', 'Zoom'], ['Home', 'Go to the latest bar'], ['Tab', 'Next chart'], ['Shift + F', 'Maximise the active chart'], ['Alt + T', 'Trend line'], ['Alt + H', 'Horizontal line'], ['Alt + V', 'Vertical line'], ['Alt + F', 'Fib retracement'], ['Alt + R', 'Rectangle'], ['Alt + A', 'New alert'], ['Alt + G', 'Go to date'], ['Alt + S', 'Save a picture'], ['Ctrl + Z', 'Undo'], ['Ctrl + Y', 'Redo'], ['Delete', 'Delete the selected drawing'], ['Esc', 'Cancel'], ['Space', 'Play or pause replay'], ['Shift + →', 'Next bar in replay']]
+const KEYS: [string, string][] = [['Ctrl + K', 'Search, or say what you want'], ['Any letter', 'Find a symbol'], ['Any digit', 'Change interval'], ['/', 'Indicators'], ['← →', 'Move through time (Shift for faster)'], ['+ −', 'Zoom'], ['Home', 'Go to the latest bar'], ['Tab', 'Next chart'], ['Shift + F', 'Maximise the active chart'], ['Alt + T', 'Trend line'], ['Alt + H', 'Horizontal line'], ['Alt + V', 'Vertical line'], ['Alt + F', 'Fib retracement'], ['Alt + R', 'Rectangle'], ['Alt + A', 'New alert'], ['Alt + G', 'Go to date'], ['Alt + S', 'Save a picture'], ['Ctrl + Z', 'Undo'], ['Ctrl + Y', 'Redo'], ['Delete', 'Delete the selected drawing'], ['Esc', 'Cancel'], ['Space', 'Play or pause replay'], ['Shift + →', 'Next bar in replay']]
 function Help() {
   return <Dialog title="Shortcuts" onClose={close} width={520}><dl className="keys">{KEYS.map(([k, v]) => <div key={k}><dt><kbd>{k}</kbd></dt><dd>{v}</dd></div>)}</dl>
     <p className="note">Hold Shift while drawing for straight lines. Drag the time or price axis to stretch it, and double-click it to reset. Right-click the chart for alerts and orders at a price.</p></Dialog>

@@ -56,8 +56,8 @@ function Days({ t, rows, max, unit = '', kind, title }: { t: number[]; rows: { n
   </figure>
 }
 /** Average result with its margin of error. If the line crosses the middle, luck explains it. */
-function Margin({ r }: { r: Tested }) {
-  const W = 132, M = 1.2, x = (v: number) => W / 2 + (Math.max(-M, Math.min(M, v)) / M) * (W / 2 - 5)
+function Margin({ r, M }: { r: Tested; /** the largest value of the scale, the same for every row */ M: number }) {
+  const W = 132, x = (v: number) => W / 2 + (Math.max(-M, Math.min(M, v)) / M) * (W / 2 - 5)
   if (!Number.isFinite(r.x[1]) || r.n < 100) return null
   return <svg className="mg" width={W} height={18} role="img" aria-label={`Between ${pct(r.x[1] - 2 * r.se)} and ${pct(r.x[1] + 2 * r.se)}`}><line x1={W / 2} x2={W / 2} y1={0} y2={18} className="gl" /><line x1={x(r.x[1] - 2 * r.se)} x2={x(r.x[1] + 2 * r.se)} y1={9} y2={9} className={cx('ci', r.ok !== 0 && 'on')} /><circle cx={x(r.x[1])} cy={9} r={4} className={cx('ci', r.ok !== 0 && 'on')} /></svg>
 }
@@ -120,15 +120,15 @@ function Signals({ d, rule, setRule }: { d: Study; rule: string; setRule: (r: st
 /* ------------------------------------------------------------ the test */
 
 function Test({ d, pick }: { d: Study; pick: (r: string) => void }) {
-  const { trial: t, held } = d.m, rows = t.rules.map(r => ({ r, u: ruleById.get(r.id)! })).filter(x => x.u).sort((a, b) => Math.abs(b.r.ok) - Math.abs(a.r.ok) || Math.abs(b.r.t[1]) - Math.abs(a.r.t[1])), good = rows.filter(x => x.r.ok === 1).length, y = (x: number) => new Date(x).getUTCFullYear()
+  const { trial: t, held } = d.m, rows = t.rules.map(r => ({ r, u: ruleById.get(r.id)! })).filter(x => x.u).sort((a, b) => Math.abs(b.r.ok) - Math.abs(a.r.ok) || Math.abs(b.r.t[1]) - Math.abs(a.r.t[1])), most = Math.max(0.5, ...rows.filter(x => x.r.n >= 100 && Number.isFinite(x.r.x[1])).map(x => Math.abs(x.r.x[1]) + 2 * x.r.se)), good = rows.filter(x => x.r.ok === 1).length, y = (x: number) => new Date(x).getUTCFullYear()
   return <div className="scroll mkt">
-    <section className="lede"><h2>{good ? `${good} of ${rows.length} signals did what they promise` : `None of ${rows.length} signals did better than chance`}</h2>
+    <section className="lede"><h2>{good ? `${good} of ${rows.length} signals did what they promise` : `None of ${rows.length} signals did what they promise`}</h2>
       <p>Every signal was looked up on the daily prices of {t.stocks} companies from {y(t.from)} to {y(t.to)}. Each time, the stock was bought at the next open and sold 20 days later. What counts is the difference from the average company over the same days, because in a rising market every signal looks good.</p>
       <p>Most signals made no difference. That is worth knowing before you trade on one. Of those marked as held up, about one in ten may still be luck.</p>
       {!d.sim && <p>The size of moves is easier to judge than their direction. Since 2015 the expected range held {held.map(x => `${Math.round(x)}%`).join(', ').replace(/, ([^,]*)$/, ' and $1')} of moves after 1, 5, 20 and 60 days. The aim is 80%.</p>}
     </section>
     <div className="wide"><table className="tb hov scr"><thead><tr><th>Signal</th><th>Result</th><th title="Average difference after 20 days, with its margin of error. The upright line means no difference.">Against the average, 20 days</th><th className="r">5 days</th><th className="r">20 days</th><th className="r">60 days</th><th className="r" title="How often the price was higher after 20 days. In brackets: the average company on the same days">Price higher</th><th className="r" title="Difference after 20 days in the first and in the second half of the years">Early, late years</th><th className="r">Times seen</th></tr></thead>
-      <tbody>{rows.map(({ r, u }) => <tr key={r.id} onClick={() => pick(r.id)}><td className="sg"><span className={u.dir > 0 ? 'up' : 'dn'} aria-label={u.dir > 0 ? 'Bullish' : 'Bearish'}>{u.dir > 0 ? '▲' : '▼'}</span> <button type="button" className="lnk">{u.name}</button><small>{u.text}</small></td><td><span className={cx('vd', r.ok !== 0 && 'on')}>{verdict(r)}</span></td><td><Margin r={r} /></td>{r.x.map((v, i) => <td key={i} className="r">{pct(v)}</td>)}<td className="r">{Number.isFinite(r.up) ? <>{r.up.toFixed(1)}% <span className="mut">({r.all.toFixed(1)}%)</span></> : 'n/a'}</td><td className="r mut">{pct(r.half[0])}, {pct(r.half[1])}</td><td className="r">{r.n.toLocaleString('en-US')}</td></tr>)}</tbody></table></div>
+      <tbody>{rows.map(({ r, u }) => <tr key={r.id} onClick={() => pick(r.id)}><td className="sg"><span className={u.dir > 0 ? 'up' : 'dn'} aria-label={u.dir > 0 ? 'Bullish' : 'Bearish'}>{u.dir > 0 ? '▲' : '▼'}</span> <button type="button" className="lnk">{u.name}</button><small>{u.text}</small></td><td><span className={cx('vd', r.ok !== 0 && 'on')}>{verdict(r)}</span></td><td><Margin r={r} M={most} /></td>{r.x.map((v, i) => <td key={i} className="r">{pct(v)}</td>)}<td className="r">{Number.isFinite(r.up) ? <>{r.up.toFixed(1)}% <span className="mut">({r.all.toFixed(1)}%)</span></> : 'n/a'}</td><td className="r mut">{pct(r.half[0])}, {pct(r.half[1])}</td><td className="r">{r.n.toLocaleString('en-US')}</td></tr>)}</tbody></table></div>
     <p className="note end">What this test cannot see: companies that failed or shrank are missing, because the list holds today’s largest. That flatters signals that buy after a fall. Trading costs, taxes and dividends are left out. A bearish signal that held up means the stock did worse than the average company, not that it fell. Past prices do not promise anything. Not financial advice.</p>
   </div>
 }

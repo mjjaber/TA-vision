@@ -80,9 +80,11 @@ export function describeOperand(o: Operand): string {
   if (o.k === 'line') return 'trendline'
   const d = indicatorById.get(o.id)
   if (!d) return o.id
-  const args = d.params.filter(p => p.type === 'int' || p.type === 'float').map(p => o.p[p.k] ?? p.def)
+  // The length always, the other settings only up to the last one that was changed.
+  const nums = d.params.filter(p => p.type === 'int' || p.type === 'float'), last = nums.findLastIndex(p => (o.p[p.k] ?? p.def) !== p.def)
+  const args = nums.slice(0, Math.max(last + 1, nums.length === 1 || nums[0]?.k === 'len' ? 1 : 0)).map(p => o.p[p.k] ?? p.def)
   const plot = d.plots.find(p => p.k === o.plot)
-  return `${d.short}${args.length ? ` ${args.join(' ')}` : ''}${d.plots.length > 1 && plot ? ` ${plot.label}` : ''}`
+  return `${d.short}${args.length ? ` ${args.join(' ')}` : ''}${d.plots.length > 1 && plot && plot.label !== d.short ? ` ${plot.label}` : ''}`
 }
 export function describe(c: Cond): string {
   if (c.k === 'signal') {

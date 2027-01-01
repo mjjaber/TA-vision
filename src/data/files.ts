@@ -83,6 +83,13 @@ function bars(q: Row, part: Part): Promise<Bar[]> {
   return p
 }
 let study: { u: string; p: Promise<Market> } | null = null
+/** "The Coca-Cola Company" and "coca cola" are the same to someone who searches. */
+const plain = (s: string) => s.toUpperCase().replace(/['’.]/g, '').replace(/[^A-Z0-9&]+/g, ' ').trim().replace(/^THE /, '')
+/** Names people use that are not the official ones. */
+const ALSO: Record<string, string[]> = {
+  '^GSPC': ['S&P', 'SPX'], '^IXIC': ['NASDAQ'], '^NDX': ['NASDAQ 100'], '^DJI': ['DOW', 'DOW JONES'], '^RUT': ['RUSSELL', 'RUSSELL 2000'], '^VIX': ['VIX', 'FEAR INDEX'], '^TNX': ['TREASURY YIELD', 'INTEREST RATE'],
+  GOOGL: ['GOOGLE', 'YOUTUBE'], META: ['FACEBOOK', 'INSTAGRAM', 'WHATSAPP'], GLD: ['GOLD'], SLV: ['SILVER'], USO: ['OIL'], TLT: ['BONDS', 'TREASURY BONDS'], QQQ: ['NASDAQ 100 ETF'],
+}
 const quote = (q: Row): Ticker => ({ symbol: `STOCK:${q.s}`, name: q.n, price: q.p, chg: q.g, vol: q.v, high: q.h, low: q.l, t: q.t, cap: q.m, sector: q.c })
 
 export const collected: Omit<Provider, 'id' | 'name'> & { list(id: string, n: number): Promise<Ticker[]>; map(n: number): Promise<Ticker[]>; everything(): Promise<Ticker[]>; market(): Promise<Market> } = {
@@ -109,9 +116,15 @@ export const collected: Omit<Provider, 'id' | 'name'> & { list(id: string, n: nu
   asOf: sym => got?.by.get(sym)?.t,
   whole: (sym, t) => { const q = got?.by.get(sym); return !!q && (q.t >= t || !!q.z) },
   async search(text) {
-    const q = text.trim().toUpperCase(), { index: x } = await index()
+    const q = text.trim().toUpperCase(), w = plain(text), ws = w.split(' '), { index: x } = await index()
     if (!q) return []
-    const score = (r: Row) => { const n = r.n.toUpperCase(); return r.s === q ? 5 : r.s.replace('^', '').startsWith(q) ? 4 : n.startsWith(q) ? 3 : n.includes(` ${q}`) ? 2 : n.includes(q) ? 1 : 0 }
+    const score = (r: Row) => {
+      const s = r.s.replace('^', ''), names = [plain(r.n), ...(ALSO[r.s] ?? [])]
+      if (r.s === q || s === q) return 8
+      if (!w) return 0
+      const k = Math.max(...names.map(n => (n === w ? 7 : n.startsWith(`${w} `) ? 5 : n.startsWith(w) ? 4 : n.includes(` ${w}`) ? 3 : ws.length > 1 && ws.every(y => n.split(' ').some(v => v.startsWith(y))) ? 2 : n.includes(w) ? 1 : 0)))
+      return Math.max(k, s.startsWith(q) ? 6 : 0)
+    }
     return x.rows.map(r => ({ r, k: score(r) })).filter(z => z.k).sort((a, b) => b.k - a.k || (b.r.m ?? 0) - (a.r.m ?? 0)).slice(0, 20).map(({ r }): SymbolInfo => ({ id: `STOCK:${r.s}`, name: r.n, kind: r.k, exchange: r.c ?? '' }))
   },
   async list(id, n) {
