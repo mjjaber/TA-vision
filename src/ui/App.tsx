@@ -38,7 +38,7 @@ export async function picture() {
   const w = g.measureText(t).width
   g.fillStyle = c.th.muted; g.font = `${12 * k}px 'IBM Plex Sans', sans-serif`
   g.fillText(`${c.fmt(b.c)}   ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC${r.cell.symbol.includes('SIM:') ? '   Simulated data' : ''}`, 24 * k + w, H / 2)
-  out.toBlob(x => { if (x) { download(`${label(r.cell.symbol).replace(/[^\w.-]+/g, '_')}-${r.cell.interval}.png`, x); s.toast('Picture saved.') } })
+  out.toBlob(x => { if (x && download(`${label(r.cell.symbol).replace(/[^\w.-]+/g, '_')}-${r.cell.interval}.png`, x)) s.toast('Picture saved.') })
 }
 function popOut() {
   const s = useStore.getState(), c = activeCell(s), l = layoutOf(s)

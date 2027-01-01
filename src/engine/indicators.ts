@@ -114,7 +114,7 @@ add({
       if (dir[i] === 1 && dir[i - 1] === -1) { up.push(i); markers.push({ i, pos: 'at', price: line[i], shape: 'up', color: x.up, text: 'Buy' }) }
       if (dir[i] === -1 && dir[i - 1] === 1) { dn.push(i); markers.push({ i, pos: 'at', price: line[i], shape: 'down', color: x.down, text: 'Sell' }) }
     }
-    return { plots: [{ k: 'v', v: line, colors: Array.from(dir, d => (d === 1 ? x.up : x.down)) }], fills: [{ a: 'close', b: 'v', color: alpha(x.up, 0.07), color2: alpha(x.down, 0.07) }], markers, signals: [{ k: 'up', label: 'Flips to uptrend', at: at(x.n, up) }, { k: 'dn', label: 'Flips to downtrend', at: at(x.n, dn) }] }
+    return { plots: [{ k: 'v', v: line, colors: Array.from(dir, d => (d === 1 ? x.up : x.down)), split: true }], fills: [{ a: 'close', b: 'v', color: alpha(x.up, 0.07), color2: alpha(x.down, 0.07) }], markers, signals: [{ k: 'up', label: 'Flips to uptrend', at: at(x.n, up) }, { k: 'dn', label: 'Flips to downtrend', at: at(x.n, dn) }] }
   },
 })
 add({
@@ -227,7 +227,7 @@ add({
       v[i] = d === 1 ? ls : ss
       col.push(d === 1 ? x.up : x.down)
     }
-    return { plots: [{ k: 'v', v, colors: col }], signals: [{ k: 'up', label: 'Flips long', at: at(x.n, up) }, { k: 'dn', label: 'Flips short', at: at(x.n, dn) }] }
+    return { plots: [{ k: 'v', v, colors: col, split: true }], signals: [{ k: 'up', label: 'Flips long', at: at(x.n, up) }, { k: 'dn', label: 'Flips short', at: at(x.n, dn) }] }
   },
 })
 add({
@@ -582,7 +582,7 @@ add({
     const up = tl.filter(t => t.broken !== null && t.kind === 'resistance'), dn = tl.filter(t => t.broken !== null && t.kind === 'support')
     return {
       plots: [],
-      segs: tl.map(t => ({ i1: t.i1, p1: t.p1, i2: t.i2, p2: t.p2, color: t.kind === 'support' ? x.up : x.down, width: 1.5, dash: t.broken !== null ? [5, 4] : undefined, extend: 'right' as const, text: `${t.touches} touches`, textAt: 0.5 })),
+      segs: tl.map((t, j) => ({ i1: t.i1, p1: t.p1, i2: t.i2, p2: t.p2, color: t.kind === 'support' ? x.up : x.down, width: 1.5, dash: t.broken !== null ? [5, 4] : undefined, extend: 'right' as const, text: `${t.touches} touches`, textAt: 0.35 + (j % 4) * 0.1 })),
       markers: tl.filter(t => t.broken !== null).map(t => ({ i: t.broken!, pos: 'at' as const, price: lineAt(t, t.broken!), shape: 'circle' as const, color: t.kind === 'resistance' ? x.up : x.down, text: 'Break' })),
       signals: [{ k: 'up', label: 'Breaks above trendline', at: at(x.n, up.map(t => t.broken!)) }, { k: 'dn', label: 'Breaks below trendline', at: at(x.n, dn.map(t => t.broken!)) }],
     }

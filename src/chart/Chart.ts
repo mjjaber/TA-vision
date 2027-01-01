@@ -456,7 +456,9 @@ export class Chart {
       L.sort((a, b) => a.y - b.y)
       for (const q of L) {
         let y = q.y
-        for (let k = 0; k < 20 && taken.some(z => Math.abs(z - y) < 15); k++) y += q.y >= (taken[0] ?? 0) ? 3 : -3
+        for (let k = 0; k < 8 && taken.some(z => Math.abs(z - y) < 15); k++) y += q.y >= (taken[0] ?? 0) ? 3 : -3
+        // No room close to the real value: the legend still shows it.
+        if (taken.some(z => Math.abs(z - y) < 15)) continue
         taken.push(y)
         this.tag(g, y, q.s, q.c, '#fff')
       }
@@ -575,7 +577,7 @@ export class Chart {
     if (v.underlay && p.id === 'main') { const h = Math.min(p.h * 0.2, 140), b = p.top + p.h; return (x: number) => b - (x / (this.underMax || 1)) * h }
     return (x: number) => this.y(x, p)
   }
-  private line(g: CanvasRenderingContext2D, v: Arr, p: Pane, color: string, w: number, colors?: (string | null)[], dash?: number[], k = 1, yf = (x: number) => this.y(x, p), step = false) {
+  private line(g: CanvasRenderingContext2D, v: Arr, p: Pane, color: string, w: number, colors?: (string | null)[], dash?: number[], k = 1, yf = (x: number) => this.y(x, p), step = false, split = false) {
     const [a, b] = this.visible
     g.lineWidth = w; g.setLineDash(dash ?? []); g.lineJoin = 'round'
     let on = false, cur = ''
@@ -588,10 +590,10 @@ export class Chart {
         g.strokeStyle = cur = col
         g.beginPath()
         // Start from the previous point so that colour changes leave no gap, unless the line jumps.
-        if (on && colors) g.moveTo(this.xi(i - 1), yf(v[i - 1] * k)); else g.moveTo(x, y)
+        if (on && colors && !split) g.moveTo(this.xi(i - 1), yf(v[i - 1] * k)); else g.moveTo(x, y)
         on = true
       }
-      if (step) g.lineTo(x, yf(v[i - 1] * k))
+      if (step && !(split && i > 0 && colors?.[i] !== colors?.[i - 1])) g.lineTo(x, yf(v[i - 1] * k))
       g.lineTo(x, y)
     }
     if (on) g.stroke()
@@ -673,10 +675,10 @@ export class Chart {
           let x0 = NaN, xe = NaN
           for (let i = Math.max(0, a - 1); i <= b; i++) { if (d.v[i] !== d.v[i]) continue; xe = this.xi(i); if (x0 !== x0) { x0 = xe; g.moveTo(xe, yf(d.v[i])) } else g.lineTo(xe, yf(d.v[i])) }
           if (x0 === x0) { g.lineTo(xe, bot); g.lineTo(x0, bot); g.closePath(); g.fillStyle = alpha2(s.color, 0.18); g.fill() }
-          this.line(g, d.v, p, s.color, s.width, s.custom ? undefined : d.colors, s.dash, 1, yf)
+          this.line(g, d.v, p, s.color, s.width, s.custom ? undefined : d.colors, s.dash, 1, yf, false, d.split)
           break
         }
-        default: this.line(g, d.v, p, s.color, s.width, s.custom ? undefined : d.colors, s.dash, 1, yf, s.type === 'step')
+        default: this.line(g, d.v, p, s.color, s.width, s.custom ? undefined : d.colors, s.dash, 1, yf, s.type === 'step', d.split)
       }
     }
   }

@@ -42,6 +42,8 @@ export interface PlotData {
   v: Arr
   /** Optional per-bar colour override. */
   colors?: (string | null)[]
+  /** Break the line where the colour changes, for lines that jump to the other side of price. */
+  split?: boolean
 }
 
 export interface Marker {

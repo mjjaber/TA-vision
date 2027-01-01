@@ -160,26 +160,28 @@ function moveLine(id: string, price: number, c: Chart) {
 const val = (x: number | undefined, dp: number, main: boolean) => (x === undefined || Number.isNaN(x) ? 'n/a' : main ? x.toFixed(dp) : Math.abs(x) >= 1e4 ? big(x) : px(x, Math.abs(x) >= 100 ? 1 : Math.abs(x) < 0.01 && x !== 0 ? Math.min(8, 2 - Math.floor(Math.log10(Math.abs(x)))) : 2))
 
 function Legend({ cell, r, panes, hover }: { cell: Cell; r: CellRuntime; panes: PaneBox[]; hover: { i: number | null; subs: Set<() => void> } }) {
-  const [, tick] = useTick(), [shut, setShut] = useState(() => innerWidth < 700)
+  const [, tick] = useTick(), [pick, setPick] = useState<boolean | null>(null)
   useEffect(() => { hover.subs.add(tick); return () => { hover.subs.delete(tick) } }, [hover])
   const b = r.bars, n = b.length, i = hover.i !== null && hover.i >= 0 && hover.i < n ? hover.i : n - 1, q = b[i], dp = r.chart?.dp ?? 2
   const prev = b[i - 1]?.c ?? q?.o, chg = q ? (q.c / prev - 1) * 100 : 0
   const S = useStore.getState(), live = r.series?.live, replaying = useStore(s => s.replay.on)
   const p = isFormula(cell.symbol) ? null : providerOf(cell.symbol)
   const main = [...r.results.values()].filter(x => x.pane === 'main')
+  // Keep the candles visible: in small charts, and when the list is long, it starts folded.
+  const room = panes[0]?.h ?? 400, tiny = room < 170, shut = pick ?? (innerWidth < 700 || 48 + 20 * (main.length + cell.compares.length) > room * 0.55)
   return <>
-    <div className="legend">
+    <div className="legend" style={{ maxHeight: room - 6 }}>
       <div className="sym">
         <button type="button" className="lsym" onClick={() => S.set({ active: layoutOf(S).cells.findIndex(c => c.id === cell.id), modal: { k: 'search', for: 'symbol' } })} title="Change symbol">{label(cell.symbol)}</button>
         <span className="liv">{iv(cell.interval).key}</span>
         {p && p.id !== 'SIM' && <span className="lsrc">{p.name}</span>}
         {cell.symbol.includes('SIM:') ? <span className="tag sim">Simulated</span> : replaying ? <span className="tag">Replay</span> : r.series?.status === 'ready' && <span className={cx('dot', live ? 'live' : 'off')} title={live ? (p?.session ? 'Updating, prices may be delayed by the source' : 'Live') : 'Not connected. Reconnecting.'} />}
-        {q && <span className="ohlc"><i>O</i>{q.o.toFixed(dp)} <i>H</i>{q.h.toFixed(dp)} <i>L</i>{q.l.toFixed(dp)} <i>C</i>{q.c.toFixed(dp)} <em className={tone(chg)}>{chg >= 0 ? '+' : '−'}{Math.abs(chg).toFixed(2)}%</em></span>}
+        {q && <span className="ohlc">{!tiny && <><i>O</i>{q.o.toFixed(dp)} <i>H</i>{q.h.toFixed(dp)} <i>L</i>{q.l.toFixed(dp)} </>}<i>C</i>{q.c.toFixed(dp)} <em className={tone(chg)}>{chg >= 0 ? '+' : '−'}{Math.abs(chg).toFixed(2)}%</em></span>}
         {r.boxSize > 0 && <span className="lsrc">Box {px(r.boxSize)}</span>}
       </div>
       {!shut && cell.compares.map(c => { const e = r.compareState(c.symbol), k = r.chart?.compares.find(x => x.symbol === c.symbol)?.v[i]; return <div className="lrow" key={c.symbol}><i className="mk" style={{ background: c.color }} /><span className="ln">{label(c.symbol)}</span><span className="lv">{e?.status === 'error' ? 'Not available' : val(k, 2, false)}</span><span className="la"><IconBtn n="x" size={14} label={`Remove ${label(c.symbol)}`} onClick={() => S.cell(cell.id, { compares: cell.compares.filter(x => x !== c) })} /></span></div> })}
       {!shut && main.map(x => <Row key={x.inst.uid} x={x} i={i} dp={dp} />)}
-      {main.length + cell.compares.length > 0 && <button type="button" className="lshut" onClick={() => setShut(!shut)} aria-expanded={!shut} aria-label={shut ? 'Show indicator list' : 'Hide indicator list'}><Icon n={shut ? 'down' : 'up'} size={14} />{shut && main.length + cell.compares.length}</button>}
+      {main.length + cell.compares.length > 0 && <button type="button" className="lshut" onClick={() => setPick(!shut)} aria-expanded={!shut} aria-label={shut ? 'Show indicator list' : 'Hide indicator list'}><Icon n={shut ? 'down' : 'up'} size={14} />{shut && main.length + cell.compares.length}</button>}
     </div>
     {panes.slice(1).map(pn => <div className="legend sub" key={pn.id} style={{ top: pn.top + 2 }}>{[...r.results.values()].filter(x => x.pane === pn.id).map(x => <Row key={x.inst.uid} x={x} i={i} dp={dp} />)}</div>)}
   </>
