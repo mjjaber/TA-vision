@@ -1,5 +1,5 @@
-import { bucketStart, type Interval } from '../engine/intervals'
-import type { Bar } from '../engine/types'
+import { bucketStart, iv, type Interval } from '../engine/intervals'
+import type { Bar, Events } from '../engine/types'
 import { collected } from './files'
 import { learn } from './names'
 import { FeedError, getJson, jitter, loop, type Provider, type Quote, type Ticker } from './provider'
@@ -65,6 +65,14 @@ export function yahooBars(x: any, i: Interval): Bar[] {
   })
   return out
 }
+/** Dividends and share splits of a Yahoo chart answer, on the exchange's own dates. */
+export function yahooEvents(x: any): Events {
+  const date = (t: number) => bucketStart((t + (x?.meta?.gmtoffset ?? 0) + 7200) * 1000, iv('1D')), all = (o: unknown) => Object.values((o ?? {}) as Record<string, any>).filter(e => e?.date > 0).sort((a, b) => a.date - b.date)
+  return {
+    div: all(x?.events?.dividends).filter(e => e.amount > 0).map(e => [date(e.date), +(+e.amount).toPrecision(6)]),
+    split: all(x?.events?.splits).filter(e => e.numerator > 0 && e.denominator > 0 && e.numerator !== e.denominator).map(e => [date(e.date), +(e.numerator / e.denominator).toPrecision(6)]),
+  }
+}
 /** Times are rounded to the minute, so that viewers of the same chart can share one answer from the proxy. */
 const MIN = 6e4, down = (t: number) => Math.floor(t / MIN) * MIN, soon = () => down(Date.now()) + 2 * MIN
 async function yChart(sym: string, i: Interval, from: number, to: number): Promise<{ bars: Bar[]; meta: any }> {
@@ -87,6 +95,8 @@ const times = new Map<string, number>()
 const live: Omit<Provider, 'id' | 'name'> = {
   note: 'Stocks, funds and indices worldwide. Some exchanges are delayed by 15 minutes or more', intervals: ['1m', '5m', '15m', '30m', '1h', '1D', '1W', '1M'], session: true, every: 30000,
   asOf: sym => times.get(sym),
+  // Monthly bars make the smallest answer that goes back to the beginning.
+  async events(sym) { const r = await yahoo(`/api/yahoo/chart?symbol=${encodeURIComponent(sym)}&interval=1mo&period1=0&period2=${soon() / 1000}`); return yahooEvents(r.chart?.result?.[0]) },
   async history(sym, i, { end, limit }) {
     const now = Date.now(), to = end ?? soon(), span = Y_SPAN[i.key], floor = span ? now - span * 864e5 : 0
     if (to <= floor) return []
@@ -138,7 +148,7 @@ const now = () => (hourly() ? collected : live)
 export const yahooProvider: Provider = {
   id: 'STOCK', name: 'Yahoo Finance', session: true,
   get note() { return now().note }, get intervals() { return now().intervals }, get every() { return now().every },
-  history: (...a) => now().history(...a), stream: (...a) => now().stream(...a), quotes: (...a) => now().quotes(...a), search: (...a) => now().search(...a), asOf: s => now().asOf!(s), whole: (s, t) => now().whole?.(s, t) ?? true, over: (...a) => now().over?.(...a) ?? false,
+  history: (...a) => now().history(...a), stream: (...a) => now().stream(...a), quotes: (...a) => now().quotes(...a), search: (...a) => now().search(...a), events: s => now().events!(s), asOf: s => now().asOf!(s), whole: (s, t) => now().whole?.(s, t) ?? true, over: (...a) => now().over?.(...a) ?? false,
 }
 
 /* ------------------------------------------------------------ market lists */

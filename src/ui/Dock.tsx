@@ -40,7 +40,7 @@ function Tester() {
   const strats = useMemo(() => scripts.flatMap(s => { try { return compile(s).kind === 'strategy' ? [s] : [] } catch { return [] } }), [scripts])
   const def = STRATEGIES.find(x => x.id === t.strategy) ?? STRATEGIES[0], params = { ...defaults(def), ...t.params[def.id] }
   const script = strats.find(s => s.id === t.scriptId) ?? strats[0]
-  const key = r?.raw.length ? `${r.cell.symbol}|${r.cell.interval}|${r.raw.length}|${r.raw[r.raw.length - 1].t}|${r.raw[0].t}` : ''
+  const key = r?.raw.length ? `${r.cell.symbol}|${r.cell.interval}|${r.raw.length}|${r.raw[r.raw.length - 1].t}|${r.raw[0].t}|${r.raw[0].c}` : ''
   // The forming bar is left out: its close is not final.
   const all = useMemo(() => { const a = r?.raw.slice(0, -1) ?? [], end = t.to ? Date.parse(t.to) + 864e5 : Infinity; return a.length && a[a.length - 1].t >= end ? a.filter(b => b.t < end) : a }, [key, t.to])
   // Bars before the period only warm the rules up.
@@ -86,7 +86,7 @@ function Tester() {
     </div>
     <div className="tres">
       <div className="tbar one"><Seg label="Report" value={tab} onChange={setTab} options={[{ v: 'over', label: 'Overview' }, { v: 'trades', label: `Trades ${s?.trades ?? ''}` }, { v: 'opt', label: 'Optimise' }]} />
-        <span className="note">{bars.length ? `${label(cell.symbol)}, ${iv(cell.interval).label}, ${bars.length.toLocaleString('en-US')} bars from ${day(bars[0].t)} to ${day(bars[bars.length - 1].t)}` : ''}</span><span className="grow" />
+        <span className="note">{bars.length ? `${label(cell.symbol)}, ${iv(cell.interval).label}, ${bars.length.toLocaleString('en-US')} bars from ${day(bars[0].t)} to ${day(bars[bars.length - 1].t)}${r?.adj ? ', adjusted for dividends' : ''}` : ''}</span><span className="grow" />
         <button type="button" className="btn small" disabled={busy || !r?.series || r.series.done} onClick={() => void more()}>{busy ? `Loading ${deep.toLocaleString('en-US')} bars` : r?.series?.done ? 'All history loaded' : 'Load more history'}</button>
         <button type="button" className={cx('btn small', t.show && 'on')} aria-pressed={t.show} onClick={() => set({ show: !t.show })}>Trades on chart</button>
         <IconBtn n="x" size={16} label="Close" onClick={() => S.set({ dock: null })} /></div>

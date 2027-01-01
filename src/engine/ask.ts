@@ -9,15 +9,16 @@ import { RULES } from './rules'
 import type { Params } from './types'
 
 /** A limit on a column of the screener that is not part of a chart. */
-export type Column = 'chg' | 'cap' | 'rating' | 'hi' | 'strength' | 'sup' | 'res'
+export type Column = 'chg' | 'cap' | 'rating' | 'hi' | 'strength' | 'yield' | 'sup' | 'res'
 export type Also = { k: Column; op: '>' | '<'; v: number } | { k: 'pattern' | 'candle'; /** any of these names, or any at all */ is: string[] }
 export interface Study { id: string; p: Params }
+export type Part = 'dividends' | 'months' | 'falls' | 'like'
 export type Ask = { /** words that were not understood */ unread: string[]; interval?: string; /** days, weeks or intervals were named that do not fit one bar size */ mixed?: true; /** a word such as "not" or "or" was left out, so the rest may mean the opposite */ turned?: true; /** no bar can ever pass all of it */ never?: true; /** the time it is about */ period?: Period; /** to be read before it is run */ notes?: string[]; /** how a word was counted */ info?: string[] } & (
   | { k: 'screen'; /** sector or ready-made list */ src?: string; conds: Cond[]; also: Also[]; rank?: Rank }
-  | { k: 'go'; names: string[]; view: 'market' | 'heatmap' }
+  | { k: 'go'; names: string[]; view: 'market' | 'heatmap' | 'report'; /** the part of the report that was asked for */ part?: Part }
   | { k: 'alert'; names: string[]; conds: Cond[]; /** judged on closed bars only */ close: boolean; /** two symbols have a condition each, which one alert cannot hold */ apart?: true; /** again and again */ every?: true }
-  | { k: 'chart'; names: string[]; inds: Study[] }
-  | { k: 'compare'; names: string[] }
+  | { k: 'chart'; names: string[]; inds: Study[]; adj?: true }
+  | { k: 'compare'; names: string[]; /** with dividends put into the prices */ adj?: true }
   | { k: 'test'; names: string[]; /** sells short first */ short: boolean; buy: Cond[]; sell: Cond[]; stop?: number; target?: number; /** trailing stop */ trail?: number; /** leaves after so many bars */ hold?: number; /** sells short on rules of its own, besides buying */ turn?: { buy: Cond[]; sell: Cond[] } })
 
 const LISTS: [RegExp, string][] = [
@@ -78,6 +79,10 @@ const limits = (lo = 0, hi = 0) => lo > 0 && lo < 50 && hi > 50 && lo % 5 === 0 
 /** The patterns as whole words at the front, made once. */
 const WHOLE = new Map<string, RegExp>()
 
+/** A number to compare with follows. */
+const LIMIT = ' ?(?:(?:is |are |of |that is )?(?:(?:above|over|below|under|at least|at most|between|from|(?:more|less|greater|higher|lower) than) )?\\$? ?\\d|[<>=])'
+/** How a dividend went on over the years, which the screener does not know. */
+const LASTING = 'growth|growers?|growing|raisers?|aristocrats?|kings?|champions?|achievers?|contenders?|safety|coverage|cover|dates?|calendar|history|payout ratios?|increases?'
 class Reader {
   conds: Cond[] = []; also: Also[] = []; inds: Study[] = []; names: string[][] = [[]]; unread: string[] = []; notes: string[] = []; info: string[] = []; /** the time it is about */ period?: Period; interval?: string; src?: string; close = false; mixed = false; /** two symbols, each with a condition of its own */ apart = false
   private s: string; /** the text from its beginning */ private whole: string; private held = 0; private split = false; private last: Left | null = null; private hint?: string; /** an unknown word was just read */ private odd = false; /** the right side of what was just read, for "price > SMA 50 > SMA 200" */ private chain: { at: number; o: Operand; /** of averages, which also go on in words */ op?: string } | null = null; /** what to order by */ rank?: Rank; private best = ''; /** a time named before what it belongs to, "this week's best" */ private ago?: [number, string]; private first = 0; /** "strategy" was said, which is also a company */ private plan = false; /** conditions read before a further name */ private told = 0; /** how many rules there were when "recently" was said before the one it belongs to */ private soon = -1; private when: [c: Cond, n: number, unit: string, words: string, all?: true][] = []; /** the rules that the last phrase made: "above its 50 and 200-day averages" are two */ private newest: Cond[] = []; /** what the other half compared, for "sell when it is below again" */ private was: Cond | null = null
@@ -165,6 +170,7 @@ class Reader {
     if (a) return a
     if (this.eat(/market (?:cap(?:itali[sz]ation)?|value)|company value/)) return { k: 'col', c: 'cap' }
     if (this.eat(/(?:relative )?strength(?: rank)?(?! index)/)) return { k: 'col', c: 'strength' }
+    if (this.eat(this.want === 'screen' ? new RegExp(`(?:(?:that|which) )?(?:(?:pays?|paying|have|has|having|offers?|offering|with) )?(?:(?:a|an|the|any|high|good) )*(?:dividends?(?: (?:yields?|yielding|payouts?))?|yield(?:s|ing)?)(?=${LIMIT})|(?:(?:that|which) )?pay(?:s|ing)?(?: out)?(?= (?:over|above|at least|more than|under|below|less than) \\d[\\d.]* ?(?:%|percent))`) : /(?:the )?dividend yields?/)) return { k: 'col', c: 'yield' }
     if (this.eat(/(?:daily |day )?change(?: today)?/)) return { k: 'col', c: 'chg' }
     if (this.eat(/volume(?! (?:profile|delta|weighted|oscillator|price))/)) return price('volume')
     if (this.eat(/(?:the )?(?:closing )?price|(?:the )?close/)) return price()
@@ -281,6 +287,7 @@ class Reader {
     else if (out && l.k === 'ind') this.notes.push(`${indicatorById.get(l.id)!.short} only goes from ${ends![0]} to ${ends![1]}.`)
     // "or lower" after "below 30" adds nothing.
     this.eat(op === '<' || op === 'xdn' ? /or (?:lower|less|below|under)/ : /or (?:higher|more|above|over|better)/)
+    if (n.money && l.k === 'col' && l.c === 'yield') { this.unread.push(back[0].slice(0, back[0].length - this.raw.length).trim()); this.notes.push('Dividends are compared in percent of the price, such as “dividend above 3%”.'); return true }
     if (n.pct && l.k === 'price' && l.f === 'close') { undo(); return alone() }
     if (n.pct && l.k === 'ind' && l.id === 'atr') l = ind('natr', 'v', l.p)
     if (l.k === 'ind' && !l.plot) { undo(); return alone() }
@@ -297,7 +304,7 @@ class Reader {
       // "EMA 20, 50 and 200"
       if (/^(sma|ema|wma|hma|vwma)$/.test(o.id) && o.p.len) for (let m; (m = /^(?:, ?(?:and )?|and |\/ ?)(\d{1,4})(?![\d.%]| ?(?:min|hour|day|week|average|avg|[sewh]ma|[dwhm]\b))/.exec(this.s));) { this.skip(m[0].length); this.inds.push({ id: o.id, p: { len: +m[1] } }) }
     } else if (o.k === 'price' && o.f === 'volume') this.inds.push({ id: 'vol', p: {} })
-    else if (o.k === 'col') this.unread.push({ cap: 'market value', strength: 'strength', chg: 'change', rating: 'rating', hi: 'high', sup: 'support', res: 'resistance' }[o.c])
+    else if (o.k === 'col') this.unread.push({ cap: 'market value', strength: 'strength', yield: 'dividend yield', chg: 'change', rating: 'rating', hi: 'high', sup: 'support', res: 'resistance' }[o.c])
   }
   /** "up more than 5% this week" */
   private change(): boolean {
@@ -335,6 +342,8 @@ class Reader {
     const put = (k: string, d: 1 | -1, over?: number) => { if (this.rank && !/^(?:sup|res)$/.test(this.rank.k)) this.notes.push('The list can only be in one order, so the last one counts.'); this.rank = { k, d, ...(over ? { over } : {}) }; return true }
     const col = `(${COLUMN.map(c => c[0].source).join('|')})`, which = (w: string) => COLUMN.find(([re]) => re.test(w))![1], many = (n?: string) => { if (n) this.first = +n }
     const ahead = `(?=(?: [a-z]+){0,3} (?:${WORDS}|etfs|funds)(?![a-z]))`, back = [this.raw, this.s, this.hint] as const
+    const pays = this.want === 'screen' ? this.eat(/(?:(?:pays?|paying|with|offer(?:s|ing)?|have|has) )?(?:the )?(?:(\d{1,3}) )?(best|top|highest|biggest|largest|most|lowest|smallest)(?: (\d{1,3}))?(?: paying| yielding)?(?= (?:dividends?|yield(?:s|ing|ers?)?)(?! (?:growth|growers?|raisers?|aristocrats?|kings?|champions?|achievers?|safety|cover)))/) : null
+    if (pays) { many(pays[1] ?? pays[3]); this.eat(/(?:dividends?(?: yields?)?|yield(?:s|ing|ers?)?)(?: (?:paying|payers?|payouts?))?/); const low = /^(?:lo|sm)/.test(pays[2]); this.also.push({ k: 'yield', op: '>', v: 0 }); return put('yield', low ? 1 : -1) }
     let m = this.eat(/(today|this week|this month|this quarter|this year|last week|last month|last quarter|last year)'s(?= (?:\d+ |top |best |worst |biggest |largest )*(?:stocks|gain|los|ris|fall|winn|perform|mover|top|best|worst|biggest|largest))/) ?? this.eat(/(daily|weekly|monthly|yearly|annual)(?= (?:top |best |worst |biggest )?(?:gainers?|losers?|risers?|fallers?|winners?|performers?|movers?|gains?|losses))/)
     if (m) { const u = /day|dai/.test(m[1]) ? 'day' : /(week|month|quarter|year|annual)/.exec(m[1])![1].replace('annual', 'year'); this.ago = [1, u]; return true }
     if (this.rank?.k === 'over' && !this.rank.over && !this.ago && (m = this.eat(/(today|on the day)|(?:(?:in|over|for|of|during|within|from)(?: the)? )?(?:(?:last|past|previous|this|a|one) )?(?:(\d{1,3}) )?(day|week|month|quarter|year)s?(?! to date)/))) { this.ago = m[1] ? [1, 'day'] : [+(m[2] ?? 1), m[3]]; return true }
@@ -378,6 +387,17 @@ class Reader {
     if (bars < 2 && this.best === 'top') this.info.push('You gave no time, so the largest companies come first')
     if (bars < 2) this.rank = this.best === 'top' ? { k: 'cap', d: -1 } : { k: 'chg', d: r.d }
     else { r.over = bars; this.size('1D') }
+  }
+  /** "Dividend stocks", "stocks that pay nothing": what a stock pays, in words. */
+  private pays(): boolean {
+    if (this.want !== 'screen') return false
+    const word = 'dividends?(?:[ -](?:yields?|yielding|payers?|payors?|paying|payments?|payouts?|income))?', end = `(?![a-z]| (?:${LASTING}|yield|payout|pay))(?!${LIMIT})`, add = (op: '>' | '<', v: number) => !!this.also.push({ k: 'yield', op, v })
+    if (this.eat(new RegExp(`(?:(?:with|has|have|having|pay(?:s|ing)?) )?(?:(?:no|zero)|without(?: (?:a|any))?|(?:(?:that|which|who) )?(?:do(?:es)?(?:n't| not)|never|not) (?:pay(?:ing|s)?|have|offer)(?: (?:a|any|out))*|non)[ -]${word}${end}`))) return add('<', 0.01)
+    let m = this.eat(new RegExp(`(?:(?:that|which|with|a|an|pay(?:s|ing)?) )*(?:monthly|quarterly|weekly) ${word}${end}`)) ?? this.eat(new RegExp(`${word.replace('dividends?', 'dividends?')} (?:monthly|quarterly|every (?:month|quarter))`))
+    if (m) { this.unread.push(m[0]); this.notes.push('How often a stock pays is on its report page.'); return true }
+    if ((m = this.eat(new RegExp(`(?:(?:with|a|an|the|good|best|top|high) )*(?:dividends? )(?:${LASTING})(?![a-z])`)))) { this.unread.push(m[0]); this.notes.push('How a dividend grew is on the report page of each stock.'); return true }
+    if (this.eat(new RegExp(`(?:(?:with|pay(?:s|ing)?|that|which|have|has|having|offer(?:s|ing)?|a|an|the) )*(?:high|higher|good|big|large|great|decent|strong|juicy)[ -](?:${word}|yield(?:s|ing|ers?)?)${end}`))) { this.info.push('High dividends are counted as more than 3% of the price in a year'); return add('>', 3) }
+    return !!this.eat(new RegExp(`(?:(?:that|which|who|are|with|pay|pays|paying|have|has|having|offer|offers|offering|a|an|the|any|regular|some|out) )*${word}${end}`)) && add('>', 0)
   }
   /** Chart patterns, candles, gaps, and support and resistance. */
   private shape(): boolean {
@@ -459,7 +479,7 @@ class Reader {
       if (scr && this.eat(/(?:(?:the )?(?:strong(?:est)?|high(?:est)?|good|best|most) )?(?:price )?momentum(?= (?:stocks|companies|shares)|$)/)) { this.info.push('Momentum is counted as the rise over the last year against the other companies'); return !!this.also.push({ k: 'strength', op: '>', v: 89 }) }
       if (scr && this.eat(/(?:(?:are|is|that|moving|trading|going) )*(?:consolidating|in consolidation|range ?bound|sideways|ranging|in a (?:tight )?range)(?= |$|[,;.])/)) { this.info.push('Going sideways is counted as an ADX below 20'); return !!this.conds.push(cmp(ind('adx', 'adx'), '<', num(20))) }
       const books = scr ? this.eat(BOOKS) : null
-      if (books) { this.unread.push(books[0]); this.notes.push('Only prices and volume are known here, not earnings, dividends or debt.'); return true }
+      if (books) { this.unread.push(books[0]); this.notes.push('Only prices, volume and dividends are known here, not earnings or debt.'); return true }
       if (this.eat(/(?:rated )?(?:a )?strong buys?/)) return !!this.also.push({ k: 'rating', op: '>', v: 0.5 })
       if (this.eat(/(?:rated )?(?:a )?strong sells?/)) return !!this.also.push({ k: 'rating', op: '<', v: -0.5 })
       const high = '(?:(?:its|their|the|a)(?: own)? )?(?:(?:52 week|1 year|one year|yearly|year\'s) )?highs?'
@@ -519,7 +539,7 @@ class Reader {
       const off = this.sign(/^(?:(?:is |are |has |have )?(?:down|up|falls?|fallen|drops?|dropped)(?: by)? )?(?:(?:within |more than |less than |over |under |at least )?\d+(?:\.\d+)? ?(?:%|percent) (?:of|from|below|above|off|under|over)|near|close to|from|off) (?:(?:the|its|their|an?) )?(?:new )?all time (?:high|low)s?(?![\w'])/)
       if (off) { this.unread.push(off[0]); this.notes.push('The highest price of all time is only known in the screener and in strategy tests. Say “52-week high” instead.'); continue }
       // How near a price is to a high or low is only known for the high of a year, and only in the screener.
-      if (this.order() || this.shape() || this.gap() || this.slope()) { this.odd = false; continue }
+      if (this.order() || this.pays() || this.shape() || this.gap() || this.slope()) { this.odd = false; continue }
       const far = this.sign(this.want === 'screen' || !this.want ? NEAR : NEAR_ANY)
       if (far) { this.unread.push(far[0]); continue }
       const index = this.want === 'screen' ? null : this.eat(/s&p ?500|s&p|nasdaq(?:[ -]?100| composite)?|russell ?2000|dow(?: jones)?/)
@@ -635,7 +655,7 @@ const TEST = /^(?:please )?(?:(?:back ?)?test(?: (?:a |the )?strategy)?:?(?: (?:
 /** "Buy golden cross", without the "when" */
 const ORDER = /^((?:please )?(?:(?:my |a |the )?(?:strategy|idea|rules?|plan|system)(?: is)? ?[:,]? ?)?(?:back ?test:? (?:[a-z.$]{1,12} )?)?)((?:buy|go long|short)(?: (?!(?:signals?|new|golden|death|the|an?|squeeze|interest|term|float|ratio)\b)[a-z.$]{1,12})?) (?:(?:every|each|any) )?(?=(?:golden|death) cross|new \d|\d{1,3}[ -](?:day|week|month) (?:high|low)|hammer|shooting star|(?:bullish|bearish) engulfing)/i
 const SELL = /[,;]? ?(?:\b(?:and|then) )*\b(?:sell(?:ing|s)?|exit(?:ing|s)?|cover(?:ing)?|buy(?:ing)?(?: it| them)? back|buy to cover|get out|clos(?:e|ing) (?:it|(?:the |my )?(?:trade|position|long|short)))(?: (?:it|when|if|on|at|after|the|a|an|long|position|everything|all))* /i
-const SCREEN = new RegExp(`^(?:please )?(?:screen|scan)\\b|\\b(?:${WORDS}|etfs|gainers|losers|risers|fallers|large ?caps?|performers?|movers?|decliners?)\\b|^(?:which|what)\\b`, 'i')
+const SCREEN = new RegExp(`^(?:please )?(?:screen|scan)\\b|\\b(?:${WORDS}|etfs|gainers|losers|risers|fallers|large ?caps?|performers?|movers?|decliners?|dividend (?:payers?|${LASTING.split('|safety')[0]})|(?:high(?:est)?|best|top|good|monthly)[ -](?:dividends?|yield(?:s|ers?)?)(?! (?:yield )?(?:index|bonds?|corporate|etfs?|funds?|equity|muni)))\\b|^(?:which|what)\\b|^dividends?$`, 'i')
 const COMPARE = /^(?:please )?compare\b|\b(?:vs\.?|versus|against|compared (?:with|to))\b/i
 
 /** Words that turn the meaning round. Without them a request would do something else. */
@@ -802,6 +822,7 @@ function tidy(text: string): string {
   for (const [re, w] of TYPOS) t = t.replace(re, w)
   // "When it's above 300" is no company, and "above it's 200-day average" means "its".
   t = t.replace(/\bit['’]s (?=\d{1,4}[ -]?(?:day|week|month|year|bar|[sewd]?ma)|(?:upper|lower|average|moving)\b)/g, 'its ').replace(/\b([Ii]t|[Tt]hey|[Tt]hat)['’](?:s|re)\b/g, (_, w) => `${w} ${/^they/i.test(w) ? 'are' : 'is'}`)
+  t = t.replace(/\b(?:(?:us|u\.s\.) )?(?:10|ten)[ -]?(?:year|yr)s? (?:(?:us )?(?:treasury|government|bond) )?(?:yields?|rates?|treasur(?:y|ies)|notes?)\b/gi, 'treasury yield')
   t = t.replace(/\bjohnson ?(?:and|&|\+) ?johnson\b/gi, 'JNJ').replace(/\bprocter ?(?:and|&|\+) ?gamble\b/gi, 'PG').replace(/ ?@ ?(?=\$? ?\d)/g, ' at ').replace(/\ball-?time\b/gi, 'all time').replace(/\b(?:aths?|all time highs)\b/gi, 'all time high')
     .replace(/\b(?:m(?:ar)?ke?t ?cap|mcap)(?:itali[sz]ation)?\b/gi, 'market cap').replace(/\b52 ?-?w(?:(?:ee)?ks?)?(?: |-)?(?:hi|h|high)(s?)\b/gi, '52 week high$1').replace(/\b52 ?-?w(?:(?:ee)?ks?)?(?: |-)?(?:lo|l|low)(s?)\b/gi, '52 week low$1')
     .replace(/\b(up|down|gained|lost|rose|fell)(?: by)? (?:between |from )?(\d+(?:\.\d+)?) ?%? ?(?:and|to|-|–) ?(\d+(?:\.\d+)?) ?(?:%|percent)(?! (?:from|above|below|over|under|off|of)\b)((?: (?:today|this (?:week|month|year)|(?:in|over) (?:the )?(?:last |past )?(?:\d+ )?(?:day|week|month|year)s?))?)/gi, (_, w, a, b, when) => `${w} more than ${a}%${when} and ${w} less than ${b}%${when}`)
@@ -855,6 +876,36 @@ const DID = /^(?:show(?: me)? )?(?:how(?:'s| is| has| have| did| does) (.{1,40}?
 /** "What should I buy?" Nothing can answer that, so what the list is and what it is not is said with it. */
 const ADVICE = /^(?:(?:what|which)(?: (?:are|is))?(?: the| some)? |(?:show|give|find|tell)(?: me)?(?: the| some)? |the |some )?(?:(?:best|good|top|hot|great|right) )?((?:[a-z]+ ){0,2}?)(?:(?:stocks?|shares|companies) )?(?:(?:that )?(?:should|can|do|could|would) i (?:buy|invest in|trade)|to (?:buy|invest in|own|trade|watch)|(?:are|is) (?:good|best|worth|right|the best)(?: (?:to buy|buys?|buying|to invest in)))(?: (?:right now|now|today)| ((?:tomorrow|next|this|in|for|under|below|above|over|with|near|at|that|which|from) .{2,80}?))?[?.! ]*$/i
 
+/** "Report on Apple", "does Coca-Cola pay a dividend", "stocks like Nvidia": one page tells what the past says about a stock. */
+const TOPIC = '(report|analysis|deep dive|profile|seasonality|seasonals?|(?:best|worst|strongest|weakest|good|bad) months?|drawdowns?|(?:max(?:imum)?|biggest|worst|largest|deepest) (?:drawdowns?|falls?|drops?|crash(?:es)?)|dividends?(?: (?:history|yields?|payments?|growth|dates?))?)'
+const REPORT: RegExp[] = [
+  new RegExp(`^(?:(?:show|open|see|view|give|get|make|write|create|run|pull up|go to)(?: me)?(?: (?:the|a|an))? )?(?:the |what (?:is|are|were) (?:the )?|what's the )?(?:(?:full|complete|detailed|stock|company|risk) )?${TOPIC} (?:on|of|for|about|from) (?:the )?(.{1,40}?)(?: stock| shares?)?[?.! ]*$`, 'i'),
+  new RegExp(`^(?:(?:show|open|see|view|give|get|what (?:is|are|were)|what's)(?: me)? )?(?:the )?(.{1,40}?)(?:['’]s?)? (?:(?:full|stock|risk|share|company) )?${TOPIC}[?.! ]*$`, 'i'),
+  /^(?:does|do|did|has|is|will|when (?:does|did|do|will)|how (?:much|often|many)(?: (?:in )?(dividends?))? (?:does|did|do|has|is)) (.{1,40}?)(?: stock| shares?)? (?:(?:ever|last|still|even) )?(?:pay|paying|paid)(?: (?:any|a|its|the|out|in|next|of|as))*(?: (dividends?))?(?: (?:next|now|today|every (?:month|quarter|year)|a year|per (?:year|share)))*[?.! ]*$/i,
+]
+const LIKE = /^(?:(?:show|find|list|give|get|see)(?: me)? |(?:what|which)(?: (?:are|other))? )?(?:(?:the )?(?:(?:other|some|all|most) )?(?:stocks|companies|shares|tickers|names) )?(?:(?:that|which) )?(?:(?:are|is) )?(?:(?:the )?(?:most )?(?:like|similar to|comparable to|correlated (?:with|to))|(?:moves?|moving|trades?|trading|behaves?|behaving) (?:the )?(?:most )?(?:like|(?:together |the same )?(?:with|as)|similar(?:ly)? to)|peers of|alternatives to) (?:the )?(.{1,40}?)(?: stock| shares?)?[?.! ]*$/i
+const TELL = /^(?:please )?(?:analy[sz]e|(?:can you )?tell me (?:(?:all|everything|more|something) )?about|(?:everything|all|info|information|facts) (?:about|on)|research|look into|how (?:risky|volatile|safe|dangerous) (?:is|are)) (?:the )?(.{1,40}?)(?: stock| shares?)?[?.! ]*$/i
+/** Words that no name of a company is made of. */
+const NONAME = new RegExp(`\\b(?:${WORDS}|market|sectors?|industry|earnings|when|if|whenever|which|what|that|above|below|over|under|with|without|no|my|this|these|those|high|highest|low|lowest|best|worst|top|biggest|largest|good|monthly|weekly|daily|quarterly|yearly|annual|all|any|every|today|tomorrow|alerts?|strategy|backtest|chart|crossover|rsi|macd|[es]ma|average|ex|next|upcoming|patterns?|it|pay|pays|paying)\\b|^(?:an?$|does|do|did|is|are|was|has|how|why|who|whose)\\b`, 'i')
+function report(t: string): Ask | null {
+  // One name and nothing else: no time, no indicator, no sector.
+  const named = (n?: string) => { if (!n || n.split(' ').length > 5 || !/[a-z]/i.test(n) || NONAME.test(n)) return false; const r = new Reader(n, ''); return !r.inds.length && !r.conds.length && !r.interval && !r.period && !new Reader(`${n} stocks`, 'screen').src }
+  const go = (name: string, part?: Part): Ask => ({ k: 'go', names: [name], view: 'report', ...(part ? { part } : {}), unread: [] })
+  const like = LIKE.exec(t), on = TELL.exec(t)
+  if (like && named(like[1])) return go(like[1], 'like')
+  if (on && named(on[1])) return go(on[1])
+  const bare = t.replace(/ (?:(?:since|from|after) \d{4}|(?:over|in|for|during) the (?:last|past) [\w ]{1,20})[?.! ]*$/i, '')
+  for (const [i, re] of REPORT.entries()) {
+    const m = re.exec(bare), name = m?.[i ? i : 2]
+    if (!m || !named(name) || (i === 2 && !m[1] && !m[3])) continue
+    const topic = i === 2 ? 'dividend' : m[i ? 2 : 1].toLowerCase()
+    return go(name!, /dividend/.test(topic) ? 'dividends' : /season|month/.test(topic) ? 'months' : /draw|fall|drop|crash/.test(topic) ? 'falls' : undefined)
+  }
+  return null
+}
+/** "With dividends": the prices before each payment are lowered by it. For a list of stocks it means those that pay. */
+const WITHDIV = /(?:,? ?(?:\band |\bbut )?\b(?:(?:adjust(?:ed|ing)?(?: (?:it|them|prices?|the prices?))? for|with|including|includes?|incl\.?|counting|reinvest(?:ed|ing)?) (?:the |all |re ?invested )?dividends?(?: (?:included|reinvested|adjust(?:ed|ment)))?|dividends? (?:included|reinvested|adjusted)|dividend-adjusted|total return)\b)/i
+
 /** What a request asks for, or null if it is no request but, say, the name of a company. */
 export function ask(text: string): Ask | null {
   const t = tidy(text)
@@ -862,6 +913,17 @@ export function ask(text: string): Ask | null {
   // A whole sentence in capitals says nothing about which words are tickers.
   if (!/[a-z]/.test(t) && /\b(?:WHEN|IF|ME|THE|ABOVE|BELOW|STOCKS|WITH|SHOW|BUY|SELL|CROSS|[A-Z]+ ON [A-Z]+)\b/.test(t)) return ask(t.replace(/\b[A-Z']+\b/g, w => w.toLowerCase()))
   if (MARKET.test(t) || HEAT.test(t)) return { k: 'go', names: [], view: HEAT.test(t) ? 'heatmap' : 'market', unread: [] }
+  if (/^(?:(?:show|open|see|view|go to)(?: me)?(?: the)? )?(?:stock )?report[?.! ]*$/i.test(t)) return { k: 'go', names: [], view: 'report', unread: [] }
+  const bare = WITHDIV.test(t) && !new RegExp(`\\b(?:${WORDS})\\b`, 'i').test(t) ? t.replace(WITHDIV, ' ').replace(/ {2,}/g, ' ').trim() : ''
+  if (bare) {
+    const r = ask(bare), one = r ? null : new Reader(bare.replace(/^(?:please )?(?:show|open|chart|plot|draw)(?: me)?\b/i, '').trim(), '')
+    if (r?.k === 'chart' || r?.k === 'compare') return { ...r, adj: true }
+    if (one && one.said.length === 1 && !one.unread.length) return { k: 'chart', names: one.said, inds: [], adj: true, unread: [] }
+  }
+  // The full name of a fund, not a question about shares.
+  if (/\b(?:fund|trust|etf)(?: (?:etf|class [a-z]|investor|admiral))* shares$/i.test(t)) return null
+  const page = report(t)
+  if (page) return page
   const tip = ADVICE.exec(t)
   if (tip && /\b(?:what|which|best|good|top|hot|great|right|stocks?|shares|companies)\b/i.test(t)) {
     const r = screen(new Reader(`${tip[1]}stocks rated strong buy ${tip[2] ?? ''}`, 'screen'))
@@ -898,7 +960,7 @@ function request(t: string): Ask | null {
       // To touch a line, a bar only has to reach it.
       .replace(new RegExp(`${AT} (upper|lower) (?=(?:bollinger |keltner |bb )?bands?\\b)`, 'i'), (_, s) => (/u/i.test(s) ? 'with high above the upper ' : 'with low below the lower '))
       .replace(new RegExp(`${AT} (\\d{1,3}[ -]?(?:(?:day|week)s? (?:(?:simple|exponential) )?(?:(?:moving )?average|[se]?ma)|[sed]?ma)|[se]ma ?\\d{1,3})(?![\\d\\p{L}])`, 'iu'), 'with low below the $1 and high above the $1'), 'screen')
-    if (r.conds.length || r.also.length || r.src || r.rank || /^(?:please )?(?:screen|scan|which|find|list)\b/i.test(t) || (/\bstocks\b/i.test(t) && (r.inds.length || r.unread.length || r.interval)) || r.unread.some(u => / \d/.test(u))) return screen(r)
+    if (r.conds.length || r.also.length || r.src || r.rank || /^(?:please )?(?:screen|scan|which|find|list)\b/i.test(t) || (/\bstocks\b/i.test(t) && (r.inds.length || r.unread.length || r.interval)) || r.unread.some(u => / \d/.test(u) || /\bdividend/i.test(u))) return screen(r)
   }
   const r = new Reader(t, '')
   if (r.rank) return r.said.length ? null : screen(new Reader(t, 'screen'))
@@ -934,7 +996,7 @@ export function tellAlso(a: Also): string {
   if ('is' in a) return `${a.k === 'pattern' ? 'Chart pattern' : 'Candle in the last 3 bars'}: ${a.is.length ? a.is.join(' or ') : 'any'}`
   if (a.k === 'sup' || a.k === 'res') return `Within ${a.v}% of ${a.k === 'sup' ? 'support' : 'resistance'}`
   const w = a.op === '>' ? 'above' : 'below'
-  return a.k === 'cap' ? `Market value ${w} ${short(a.v)}` : a.k === 'chg' ? `Change today ${w} ${a.v}%` : a.k === 'hi' ? (a.op === '>' ? `Within ${-a.v}% of the 250-bar high` : `More than ${-a.v}% below the 250-bar high`) : a.k === 'strength' ? `Strength ${w} ${a.v}` : Math.abs(a.v) < 0.5 ? `Rated ${a.op === '>' ? 'Buy or Strong buy' : 'Sell or Strong sell'}` : a.op === '>' ? 'Rated Strong buy' : 'Rated Strong sell'
+  return a.k === 'cap' ? `Market value ${w} ${short(a.v)}` : a.k === 'chg' ? `Change today ${w} ${a.v}%` : a.k === 'hi' ? (a.op === '>' ? `Within ${-a.v}% of the 250-bar high` : `More than ${-a.v}% below the 250-bar high`) : a.k === 'strength' ? `Strength ${w} ${a.v}` : a.k === 'yield' ? (a.op === '>' && a.v <= 0 ? 'Pays a dividend' : a.op === '<' && a.v <= 0.01 ? 'Pays no dividend' : `Dividends of a year ${w} ${a.v}% of the price`) : Math.abs(a.v) < 0.5 ? `Rated ${a.op === '>' ? 'Buy or Strong buy' : 'Sell or Strong sell'}` : a.op === '>' ? 'Rated Strong buy' : 'Rated Strong sell'
 }
 /** How an indicator is called with its settings. */
 export const tellStudy = (s: Study): string => { const d = indicatorById.get(s.id)!, v = d.params.filter(p => p.k in s.p).map(p => s.p[p.k]); return v.length ? `${d.short} ${v.join(' ')}` : d.name }

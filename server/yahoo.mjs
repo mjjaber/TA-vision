@@ -19,7 +19,7 @@ export function plan(path, q) {
     if (!SYMBOL.test(s)) return { status: 400, error: 'Invalid symbol' }
     if (!INTERVALS.has(i)) return { status: 400, error: 'Invalid interval' }
     if (!/^\d{1,11}$/.test(a) || !/^\d{1,11}$/.test(b)) return { status: 400, error: 'Invalid period' }
-    return { url: `/v8/finance/chart/${encodeURIComponent(s)}?interval=${i}&period1=${a}&period2=${b}&includePrePost=false`, ttl: 10 }
+    return { url: `/v8/finance/chart/${encodeURIComponent(s)}?interval=${i}&period1=${a}&period2=${b}&includePrePost=false&events=div%2Csplits`, ttl: 10 }
   }
   if (path === '/api/yahoo/quotes') {
     const s = (q.get('symbols') ?? '').split(',')

@@ -95,6 +95,8 @@ export class Chart {
   box = 0
   inds: IndView[] = []
   compares: Compare[] = []
+  /** Dividends and splits, in the order of their bars. */
+  events: { i: number; k: 'D' | 'S'; text: string }[] = []
   drawings: Drawing[] = []
   priceLines: PriceLine[] = []
   prints = new Map<number, Footprint>()
@@ -430,6 +432,7 @@ export class Chart {
       }
       for (const v of mine) if (!(v.underlay && p.id === 'main')) this.paintPlots(g, v, p)
       for (const v of mine) this.paintFront(g, v, p)
+      if (p.id === 'main') this.paintEvents(g, p)
       if (!this.hideDrawings) for (const d of this.drawings) if (!d.hidden && d.pane === p.id && d.id !== this.selected) paint(g, this.prims(d, p), FONT)
       g.restore()
     }
@@ -451,6 +454,30 @@ export class Chart {
     g.textAlign = 'center'
     for (const t of tt) { g.fillStyle = t.major ? th.text : th.muted; g.font = `${t.major ? '500 ' : ''}11px ${FONT}`; g.fillText(t.s, t.x, this.H - AXIS_H / 2 + 1) }
     this.axisValues(g)
+  }
+
+  /** Small badges at the foot of the prices. Where they would touch each other they become dots, and then nothing. */
+  private paintEvents(g: CanvasRenderingContext2D, p: Pane) {
+    const [a, b] = this.visible, { th } = this, on = this.events.filter(e => e.i >= a && e.i <= b), y = p.top + p.h - 11
+    if (!on.length || p.h < 90) return
+    const room = on.length > 1 ? ((on[on.length - 1].i - on[0].i) / (on.length - 1)) * this.bw : 99
+    for (const k of ['D', 'S'] as const) for (const e of on) {
+      if (e.k !== k || (k === 'D' && room < 5)) continue
+      const x = this.xi(e.i), c = k === 'S' ? th.accent : th.muted, big = k === 'S' || room >= 17
+      g.beginPath(); g.arc(x, y, big ? 7 : 2, 0, 7)
+      if (!big) { g.fillStyle = c; g.fill(); continue }
+      g.fillStyle = th.bg; g.fill(); g.strokeStyle = c; g.lineWidth = 1; g.setLineDash([]); g.stroke()
+      g.fillStyle = k === 'S' ? th.accent : th.text; g.font = `600 9px ${FONT}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(k, x, y + 0.5)
+    }
+  }
+  /** What was paid on the bar under the pointer. */
+  private tellEvents(g: CanvasRenderingContext2D, i: number, p: Pane) {
+    const s = this.events.filter(e => e.i === i).map(e => e.text)
+    if (!s.length || p.h < 90) return
+    g.font = `500 11px ${FONT}`
+    const w = Math.max(...s.map(t => g.measureText(t).width)) + 14, h = s.length * 15 + 6, x = clamp(this.xi(i) - w / 2, 2, this.plotW - w - 2), y = p.top + p.h - 24 - h
+    g.fillStyle = this.th.label; g.beginPath(); g.roundRect(x, y, w, h, 3); g.fill()
+    g.fillStyle = this.th.labelText; g.textAlign = 'left'; g.textBaseline = 'middle'; s.forEach((t, k) => g.fillText(t, x + 7, y + 11 + k * 15))
   }
 
   /** Latest indicator values on the price axis, nudged apart so that they never overlap. */
@@ -833,6 +860,7 @@ export class Chart {
       const v = this.price(y, p)
       this.tag(g, y, p.id === 'main' && this.mode === 'pct' ? `${((v / this.pctBase() - 1) * 100).toFixed(2)}%` : this.fmtPane(v, p), th.label, th.labelText)
       this.timeTag(g, x, this.timeAt(i))
+      if (p.id === 'main') this.tellEvents(g, i, p)
       if (this.picking) { g.fillStyle = alpha(th.accent, 0.08); g.fillRect(x, 0, plotW - x, this.H - AXIS_H) }
     } else if (this.ghostCross !== null) {
       const x = Math.round(this.xi(Math.round(this.indexAt(this.ghostCross)))) + 0.5

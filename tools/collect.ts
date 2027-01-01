@@ -3,12 +3,12 @@
  * see .github/workflows/pages.yml. It keeps what it has: each run only asks for the last days again, and a stock
  * that fails keeps its older file.
  */
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { fileOf, FILES, pack, RECENT, unpack, type Index, type Part, type Row } from '../src/data/files'
-import { KINDS, quoteOf, SECTORS, tidy, yahooBars } from '../src/data/stocks'
+import { fileOf, FILES, pack, packEvents, RECENT, unpack, unpackEvents, type Index, type Part, type Row } from '../src/data/files'
+import { KINDS, quoteOf, SECTORS, tidy, yahooBars, yahooEvents } from '../src/data/stocks'
 import { iv } from '../src/engine/intervals'
-import type { Bar } from '../src/engine/types'
+import type { Bar, Events } from '../src/engine/types'
 // @ts-expect-error plain JavaScript module
 import { ask, plan } from '../server/yahoo.mjs'
 
@@ -39,6 +39,14 @@ export function join2(old: Bar[], fresh: Bar[]): Bar[] | null {
   if (!both.length || both.some(b => Math.abs(was.get(b.t)!.c / b.c - 1) > 0.02)) return null
   for (const b of fresh) was.set(b.t, b)
   return [...was.values()].sort((a, b) => a.t - b.t)
+}
+
+/** New dividends and splits over the known ones. After a split `whole` replaces them, because every older amount is for a different share. */
+export function joinEvents(old: Events | null, fresh: Events, whole: boolean): Events {
+  // An answer without any is more likely a gap at Yahoo than the end of decades of dividends.
+  if (!old || (whole && (fresh.div.length || fresh.split.length))) return fresh
+  const put = (a: [number, number][], b: [number, number][]) => [...new Map([...a, ...b])].sort((x, y) => x[0] - y[0])
+  return { div: put(old.div, fresh.div), split: put(old.split, fresh.split) }
 }
 
 export async function collect(o: Options): Promise<Result> {
@@ -101,8 +109,11 @@ export async function collect(o: Options): Promise<Result> {
     // Some exchanges report the closing price again up to an hour after the close. Then the bars have that price already.
     return !was?.length || !e || q.t - e.t < 45 * 6e4 || e.t > was[was.length - 1].t || Math.abs(e.c / q.p - 1) < 5e-4
   }
+  /** Dividends and splits come with the daily bars. `whole` after a question for all years. */
+  const news = new Map<string, { e: Events; whole: boolean }>()
   const load = async (s: string, i: keyof typeof SPAN, days: number): Promise<Bar[] | null> => {
     const x = (await yahoo('/api/yahoo/chart', { symbol: s, interval: SPAN[i].wire, period1: Math.max(0, Math.floor((now - days * DAY) / 1000)), period2: Math.floor(now / 1000) + 60 }))?.chart?.result?.[0]
+    if (x && i === '1D') news.set(s, { e: yahooEvents(x), whole: days === SPAN[i].full })
     return x ? yahooBars(x, iv(i as string)) : null
   }
   const kept = (s: string, p: Part) => read(fileOf(s, p), b => unpack(new Uint8Array(b))) ?? []
@@ -116,14 +127,16 @@ export async function collect(o: Options): Promise<Result> {
   }
   // Indices first: everything else is compared with them.
   await lanes([...want].sort((a, b) => +b.startsWith('^') - +a.startsWith('^')), async s => {
-    const q = fresh.get(s), was = had.get(s), anew = was?.e !== EDITION
+    const q = fresh.get(s), was = had.get(s), anew = was?.e !== EDITION, bare = !existsSync(join(o.out, fileOf(s, 'events')))
     // After the close everything is read once more, because the closing auction comes a little later.
-    if (!q || (was && !anew && was.t === q.t && (was.z || !q.z))) { if (was) rows.set(s, { ...was, u: undefined, ...big.get(s) }); if (!was || !q) failed.push(s); return }
-    const full = !was || anew || now - was.f > 7 * DAY, d = await bars(s, '1D', full, anew), h = d && (await bars(s, '1h', full, anew)), m = h && (await bars(s, '5m', full, anew))
+    if (!q || (was && !anew && !bare && was.t === q.t && (was.z || !q.z))) { if (was) rows.set(s, { ...was, u: undefined, ...big.get(s) }); if (!was || !q) failed.push(s); return }
+    const full = !was || anew || now - was.f > 7 * DAY, d = await bars(s, '1D', full || bare, anew), h = d && (await bars(s, '1h', full, anew)), m = h && (await bars(s, '5m', full, anew))
     if (!d?.length || !h || !m || !reaches(q, d, m, kept(s, '5m'))) { failed.push(s); if (was) rows.set(s, { ...was, u: undefined, ...big.get(s) }); return }
     write(fileOf(s, '1D'), pack(d.slice(-RECENT), now))
     write(fileOf(s, 'old'), pack(d.slice(0, -RECENT), now))
     write(fileOf(s, '1h'), pack(h, now)); write(fileOf(s, '5m'), pack(m, now))
+    const n = news.get(s)
+    if (n) write(fileOf(s, 'events'), packEvents(joinEvents(read(fileOf(s, 'events'), b => unpackEvents(new Uint8Array(b))), n.e, n.whole)))
     // On the day of a dividend Yahoo lowers the previous close by it. The chart does not, and both have to agree.
     const prev = d[d.length - 2]
     rows.set(s, { ...q, ...(prev && q.k !== 'Index' ? { g: +((q.p / prev.c - 1) * 100).toFixed(3) } : {}), f: full ? now : was!.f, w: now, e: EDITION }); updated++

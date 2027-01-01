@@ -1,5 +1,5 @@
 import { aggregate, baseInterval, bucketStart, iv, type Interval } from '../engine/intervals'
-import type { Bar } from '../engine/types'
+import type { Bar, Events } from '../engine/types'
 import { learn } from './names'
 import { FeedError, jitter, loop, type Provider, type Quote, type Stop, type SymbolInfo } from './provider'
 import { sim } from './sim'
@@ -30,6 +30,18 @@ export function tokens(s: string): Tok[] | null {
   return out
 }
 export const isFormula = (s: string) => { const t = tokens(s); return !!t && t.length > 1 }
+/**
+ * “aapl/msft” with the source in front of each ticker, or null if it is no formula of known tickers. Without spaces, a
+ * minus sign belongs to the ticker, as in BRK-B.
+ */
+export function shortFormula(q: string, src: string, known: (id: string) => boolean): string | null {
+  const t = q.trim().toUpperCase()
+  if (t.includes(':') || t === 'S/R' || !/[A-Z^]/.test(t) || !/[/*+(]| - /.test(t)) return null
+  const w = t.match(/\^?[A-Z][A-Z0-9.^=-]*/g) ?? []
+  if (!w.every(x => known(`${src}:${x}`))) return null
+  const s = t.replace(/\^?[A-Z][A-Z0-9.^=-]*/g, x => `${src}:${x}`).replace(/\s*([/*+])\s*/g, ' $1 ')
+  return isFormula(s) && parseFormula(s) ? s : null
+}
 export type Formula = { syms: string[]; f: (v: number[]) => number }
 export function parseFormula(s: string): Formula | null {
   const t = tokens(s)
@@ -286,6 +298,20 @@ export async function fetchBars(symbol: string, interval: string, limit: number)
 
 /** Every daily bar there is, apart from the charts, which only hold the recent ones. */
 export const allDays = (symbol: string): Promise<Bar[]> => { const p = isFormula(symbol) ? null : providerOf(symbol); return p ? p.history(ticker(symbol), iv('1D'), { limit: 1e5 }) : Promise.reject(new FeedError(`No data for ${symbol}`, 'symbol')) }
+
+/* ------------------------------------------------------------ dividends and splits */
+
+const paid = new Map<string, { at: number; p: Promise<Events> }>()
+/** Dividends and splits of a stock. Empty for what has none, such as formulas and practice data. They change a few times a year, so one answer is good for hours. */
+export function eventsOf(symbol: string): Promise<Events> {
+  const hit = paid.get(symbol), p = isFormula(symbol) ? null : providerOf(symbol)
+  if (hit && Date.now() - hit.at < 4 * 36e5) return hit.p
+  if (!p?.events) return Promise.resolve({ div: [], split: [] })
+  const e = p.events(ticker(symbol))
+  paid.set(symbol, { at: Date.now(), p: e })
+  e.catch(() => { if (paid.get(symbol)?.p === e) paid.delete(symbol) })
+  return e
+}
 
 /* ------------------------------------------------------------ quotes */
 

@@ -5,14 +5,16 @@ import { hourly, markets, SECTORS } from '../data/stocks'
 import { ask, tell, tellAlso, tellStudy, type Ask, type Study } from '../engine/ask'
 import { bounds, sizeFor, tellPeriod, tellRank, type Period } from '../engine/lexicon'
 import { iv } from '../engine/intervals'
+import { stopReplay } from '../state/engine'
 import { runtimes } from '../state/runtime'
 import { activeCell, DEMO, inst, layoutOf, setGrid, useStore, type Cell } from '../state/store'
 import { wanted } from './ChartCell'
+import { section } from './Report'
 
 /** A request in words, ready to be carried out. `go` is missing if something needed is not there. */
 export interface Ready { title: string; lines: string[]; /** what was left out, or is still needed */ note: string; go?: () => void }
 
-export const EXAMPLES = DEMO ? ['Stocks above the 50-day average with RSI below 60', 'Best performing stocks this month', 'Weekly chart with RSI and Bollinger Bands', 'Buy the golden cross, sell the death cross'] : ['Tech stocks above the 200-day average with RSI below 40', 'Best performing stocks this month', 'Alert me when Apple closes above 350', 'NVDA weekly with RSI and Bollinger Bands', 'Compare Apple and Microsoft since 2020', 'Test the golden cross on SPY over the last 10 years']
+export const EXAMPLES = DEMO ? ['Stocks above the 50-day average with RSI below 60', 'Best performing stocks this month', 'Weekly chart with RSI and Bollinger Bands', 'Buy the golden cross, sell the death cross'] : ['Tech stocks above the 200-day average with RSI below 40', 'Best performing stocks this month', 'High dividend stocks in an uptrend', 'Alert me when Apple closes above 350', 'NVDA weekly with RSI and Bollinger Bands', 'Compare Apple and Microsoft since 2020', 'Test the golden cross on SPY over the last 10 years']
 
 const date = (t: number) => new Date(t).toISOString().slice(0, 10)
 const list = (a: string[]) => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} and ${a.at(-1)}`)
@@ -89,11 +91,12 @@ async function prepare(a: Ask, src: string): Promise<Ready> {
   if (apart) notes.push('One alert has the same rule for all its symbols, so please ask for them one at a time.')
   const done = (title: string, body: string[], go: (() => void) | undefined): Ready => ({ title, lines: [...body, ...(a.info ?? [])], note: notes.join(' '), go: blocked || a.turned || a.never || apart || two ? undefined : go })
   switch (a.k) {
-    case 'go': return done(a.view === 'market' ? 'Open the Market page' : 'Open the heatmap', [a.view === 'market' ? 'How many stocks rise, which sectors are strong, and the signals of the day' : 'Every company as a tile, coloured by its change'], () => S.set({ view: a.view }))
+    case 'go': if (a.view === 'report') return done(`Open the report on ${who(sym)}`, [a.part ? { dividends: 'What it has paid, and how that grew', months: 'How each month of the year went', falls: 'How deep it fell, and how long it took to come back', like: 'The stocks that moved most like it over the last year' }[a.part] : 'Returns, dividends, falls, months of the year, and the stocks that move like it'], () => { if (S.replay.on || S.replay.picking) stopReplay(); if (sym !== cur.symbol) S.setSymbol(sym); section.part = a.part ?? 'top'; S.set({ view: 'report' }) })
+      return done(a.view === 'market' ? 'Open the Market page' : 'Open the heatmap', [a.view === 'market' ? 'How many stocks rise, which sectors are strong, and the signals of the day' : 'Every company as a tile, coloured by its change'], () => S.set({ view: a.view }))
     case 'screen': {
       const sector = SECTORS.find(s => s.label === a.src), market = markets().find(m => m.id === a.src), named = DEMO ? undefined : sector ?? market
       if (a.src && !named) notes.push(DEMO ? 'The practice market has no such list.' : 'That list is not available here.')
-      if (!DEMO && !hourly() && (a.also.some(x => x.k === 'strength') || a.rank?.k === 'strength')) notes.push('Strength needs the collected prices of all companies.')
+      if (!DEMO && !hourly() && [...a.also, a.rank].some(x => x?.k === 'strength' || x?.k === 'yield')) notes.push('Strength and dividends need the collected prices of all companies.')
       const some = a.conds.length || a.also.length || named || a.rank, daily = (bars ?? '1D') === '1D'
       if (!some) notes.push('Say what to look for, such as “RSI below 30” or “above the 200-day average”.')
       return done(sector && named ? `Find ${sector.label.toLowerCase()} stocks` : named ? `Find stocks: ${named.label.toLowerCase()}` : 'Find stocks', [...a.conds.map(tell), ...a.also.map(tellAlso), ...(a.rank ? [tellRank(a.rank, daily ? 'trading days' : 'bars')] : []), ...(some ? [size(bars ?? '1D')] : [])], some ? () => S.set({ view: 'screener', screen: { ...S.screen, src: DEMO || src === 'SIM' ? 'SIM' : named?.id ?? 'all', n: hourly() ? 500 : 100, i: bars ?? '1D', conds: a.conds, also: a.also, pre: 0, over: a.rank?.over ?? 0, sort: a.rank ? { k: a.rank.k, d: a.rank.d } : S.screen.sort.k === 'over' ? { k: 'cap', d: -1 } : S.screen.sort } }) : undefined)
@@ -105,11 +108,11 @@ async function prepare(a: Ask, src: string): Promise<Ready> {
     }
     case 'chart': {
       const n = Math.max(1, ids.length)
-      return done(n > 1 ? `Open charts of ${list(ids.map(label))}` : here ? `Change the chart of ${label(sym)}` : `Open ${who(sym)}`, [...when, ...on, ...a.inds.map(tellStudy)], () => showing(a.period, () => {
+      return done(n > 1 ? `Open charts of ${list(ids.map(label))}` : here ? `Change the chart of ${label(sym)}` : `Open ${who(sym)}`, [...when, ...on, ...a.inds.map(tellStudy), ...(a.adj ? ['Prices adjusted for dividends'] : [])], () => showing(a.period, () => {
         charts()
         if (n > 1) setGrid({ 2: '2h', 3: '3l', 4: '4' }[n]!)
         const at = n > 1 ? 0 : useStore.getState().active
-        S.edit(l => ({ ...l, sync: n > 1 ? { ...l.sync, symbol: false } : l.sync, cells: l.cells.map((c, k) => (n > 1 || k === at || (l.sync.symbol && ids.length > 0) || (l.sync.interval && bars) ? { ...c, symbol: ids.length && (n > 1 || k === at || l.sync.symbol) ? ids[n > 1 ? k : 0] : c.symbol, interval: bars && (n > 1 || k === at || l.sync.interval) ? bars : c.interval, inds: n > 1 || k === at ? study(c, a.inds) : c.inds, ...(n > 1 && c.mode === 'pct' ? { compares: [], mode: 'linear' as const } : ids.length && k === at ? alone(c, ids[0]) : {}) } : c)) }))
+        S.edit(l => ({ ...l, sync: n > 1 ? { ...l.sync, symbol: false } : l.sync, cells: l.cells.map((c, k) => (n > 1 || k === at || (l.sync.symbol && ids.length > 0) || (l.sync.interval && bars) ? { ...c, symbol: ids.length && (n > 1 || k === at || l.sync.symbol) ? ids[n > 1 ? k : 0] : c.symbol, interval: bars && (n > 1 || k === at || l.sync.interval) ? bars : c.interval, inds: n > 1 || k === at ? study(c, a.inds) : c.inds, ...(a.adj && (n > 1 || k === at) ? { adj: true } : {}), ...(n > 1 && c.mode === 'pct' ? { compares: [], mode: 'linear' as const } : ids.length && k === at ? alone(c, ids[0]) : {}) } : c)) }))
       }))
     }
     case 'compare': {
@@ -117,7 +120,7 @@ async function prepare(a: Ask, src: string): Promise<Ready> {
       if (ids.length === 1 && a.names.length > 1 && !lost.length) { notes.push(`${list(said.map(n => `“${n}”`))} are the same stock, ${who(ids[0]).replace(/\.$/, '')}.`); return done('Compare symbols', [], undefined) }
       if (!rest.length || rest[0] === first) { notes.push('Name at least two symbols.'); return done('Compare symbols', [], undefined) }
       const colors = ['#ff9800', '#2962ff', '#ab47bc', '#26a69a', '#ec407a']
-      return done(`Compare ${list([first, ...rest].map(label))}`, [list([first, ...rest].map(s => nameOf(s) || label(s))), 'In percent, in one chart', ...when, ...on], () => showing(a.period, () => { charts(); S.cell(cur.id, { symbol: first, ...(bars ? { interval: bars } : {}), mode: 'pct', compares: rest.map((symbol, k) => ({ symbol, color: colors[k % colors.length] })) }) }))
+      return done(`Compare ${list([first, ...rest].map(label))}`, [list([first, ...rest].map(s => nameOf(s) || label(s))), a.adj ? 'In percent, in one chart, dividends included' : 'In percent, in one chart', ...when, ...on], () => showing(a.period, () => { charts(); S.cell(cur.id, { symbol: first, ...(bars ? { interval: bars } : {}), mode: 'pct', ...(a.adj ? { adj: true } : {}), compares: rest.map((symbol, k) => ({ symbol, color: colors[k % colors.length] })) }) }))
     }
     case 'test': {
       if (!a.buy.length) notes.push('Say when to enter, such as “buy when RSI crosses above 30”.')

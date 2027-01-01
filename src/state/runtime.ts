@@ -1,11 +1,12 @@
 /** Everything live behind one chart: its data, derived bars, indicator results and overlays. */
 import { decimals, type Chart, type IndView } from '../chart/Chart'
-import { fetchBars, getSeries, over, providerOf, release, type Series } from '../data/feed'
+import { eventsOf, fetchBars, getSeries, over, providerOf, release, type Series } from '../data/feed'
+import { adjusted, falling, share, splitText } from '../engine/dividends'
 import { C, defaults, indicatorById, makeCtx, projectHTF } from '../engine/indicators'
 import { baseInterval, bucketEnd, iv, type Interval } from '../engine/intervals'
 import { footprint, niceStep } from '../engine/profile'
 import * as tf from '../engine/transforms'
-import type { Arr, Bar, CalcCtx, IndicatorDef, IndicatorOutput, Marker } from '../engine/types'
+import type { Arr, Bar, CalcCtx, Events, IndicatorDef, IndicatorOutput, Marker } from '../engine/types'
 import type { Trade } from '../engine/backtest'
 import { errorOf } from './scripts'
 import type { Cell, IndInst, State } from './store'
@@ -49,6 +50,9 @@ export class CellRuntime {
   cell: Cell
   iv: Interval
   trades: Trade[] | null = null
+  /** Dividends and splits of every symbol on this chart, once they are known. */
+  private paid = new Map<string, Events>()
+  private asked = new Set<string>()
   private marks: { t: number; dir: 1 | -1 }[] = []
   private env: Src
   private subs = new Set<() => void>()
@@ -72,7 +76,33 @@ export class CellRuntime {
   on(f: () => void) { this.subs.add(f); return () => { this.subs.delete(f) } }
   private emit() { this.rev++; if (!this.raf) this.raf = requestAnimationFrame(() => { this.raf = 0; this.subs.forEach(f => f()) }) }
 
-  attach(c: Chart) { this.chart = c; if (this.bars.length) c.setBars(this.bars, this.iv, true, decimals(this.raw)); this.apply(true); this.push() }
+  attach(c: Chart) { this.chart = c; if (this.bars.length) c.setBars(this.bars, this.iv, true, this.dp); this.apply(true); this.push() }
+
+  /* ------------------------------------------------------------ dividends */
+
+  /** Does this stock pay, as far as is known? */
+  get pays() { return !!this.paid.get(this.cell.symbol)?.div.length }
+  /** Are older prices lowered by what was paid since? Footprints are built from single trades, which stay as they were. */
+  get adj() { return !!this.cell.adj && this.pays && this.cell.type !== 'footprint' }
+  private learn(symbol: string) {
+    if (this.asked.has(symbol)) return
+    this.asked.add(symbol)
+    void eventsOf(symbol).then(e => {
+      if (this.dead || (!e.div.length && !e.split.length)) return
+      this.paid.set(symbol, e)
+      if (this.cell.adj) this.history(); else this.push()
+      this.emit()
+    }, () => { this.asked.delete(symbol) })
+  }
+  private less(b: Bar[], symbol: string, ms: number): Bar[] { const e = this.cell.adj && this.cell.type !== 'footprint' ? this.paid.get(symbol) : undefined; return e ? adjusted(b, e.div, ms) : b }
+  /** Lowered prices have endless decimals, so the real ones tell how many to show. */
+  private get dp() { return decimals(this.series?.bars.length ? this.series.bars : this.raw) }
+  private events(): { i: number; k: 'D' | 'S'; text: string }[] {
+    const e = this.paid.get(this.cell.symbol), b = this.raw
+    if (!e || !this.env.settings.events || this.bars.length !== b.length || TIMELESS.has(this.cell.type)) return []
+    const plain = this.source()
+    return [...falling(b, e.div, this.iv.ms).map(([i, a]) => ({ i, k: 'D' as const, text: `Dividend ${share(a)}${i && plain[i - 1]?.c > 0 ? `, ${((a / plain[i - 1].c) * 100).toFixed(2)}%` : ''}` })), ...falling(b, e.split, this.iv.ms).map(([i, r]) => ({ i, k: 'S' as const, text: `Split ${splitText(r)}` }))].sort((x, y) => x.i - y.i)
+  }
 
   private open() {
     const key = `${this.cell.symbol}|${this.cell.interval}`
@@ -88,6 +118,7 @@ export class CellRuntime {
       else { if (this.chart) this.chart.live = s.live && !this.env.replay.on; this.emit() }
     })
     this.raw = []; this.bars = []; this.results.clear(); this.boxKey = ''; this.trades = null
+    this.learn(this.cell.symbol)
     this.chart?.setBars([], this.iv, true)
     if (s.status === 'ready') this.history(true)
     this.emit()
@@ -99,7 +130,7 @@ export class CellRuntime {
     if (`${cell.symbol}|${cell.interval}` !== this.symKey) { this.wire(); this.open(); if (cell.weights !== p.weights || cell.mode !== p.mode || cell.invert !== p.invert || cell.type !== p.type || env.settings !== e.settings) this.apply(cell.type !== p.type); return }
     const rep = env.replay.on !== e.replay.on || (env.replay.on && env.replay.now !== e.replay.now)
     const shape = cell.type !== p.type || cell.box !== p.box
-    if (rep || shape) this.history(shape && (TIMELESS.has(cell.type) || TIMELESS.has(p.type)) || env.replay.on !== e.replay.on)
+    if (rep || shape || !cell.adj !== !p.adj) this.history(shape && (TIMELESS.has(cell.type) || TIMELESS.has(p.type)) || env.replay.on !== e.replay.on)
     else if (cell.inds !== p.inds || cell.compares !== p.compares || env.settings !== e.settings) { this.wire(); this.compute(true) }
     if (cell.weights !== p.weights || cell.mode !== p.mode || cell.invert !== p.invert || shape || env.settings !== e.settings) this.apply()
   }
@@ -120,34 +151,35 @@ export class CellRuntime {
     if (t === 'heikin') return tf.heikinAshi(src)
     if (!TIMELESS.has(t) || !src.length) return src
     // The brick size is fixed when history loads; recalculating it on each tick would redraw the past.
-    const key = `${t}|${this.series?.epoch}|${this.cell.box}`
+    const key = `${t}|${this.series?.epoch}|${this.cell.box}|${this.adj}`
     if (key !== this.boxKey) { this.boxKey = key; this.box = tf.autoBox(src, this.cell.box * (t === 'kagi' ? 2 : 1)) }
     const b = this.box
     return t === 'renko' ? tf.renko(src, b) : t === 'range' ? tf.rangeBars(src, b) : t === 'linebreak' ? tf.lineBreak(src, 3) : t === 'kagi' ? tf.kagi(src, b) : tf.pointFigure(src, b)
   }
   get boxSize() { return TIMELESS.has(this.cell.type) && this.cell.type !== 'linebreak' ? this.box : 0 }
+  /** The prices as they were paid. */
   private source(): Bar[] { const b = this.series?.bars ?? []; return this.env.replay.on ? cut(b, this.iv, this.env.replay.now) : b }
   private history(reset = false) {
     if (this.series?.status !== 'ready') { this.emit(); return }
-    this.raw = this.source()
+    this.raw = this.less(this.source(), this.cell.symbol, this.iv.ms)
     this.bars = this.derive(this.raw)
     this.wire()
-    this.chart?.setBars(this.bars, this.iv, reset, decimals(this.raw))
+    this.chart?.setBars(this.bars, this.iv, reset, this.dp)
     this.compute(true)
     for (const x of this.extra.values()) this.reach(x)
     this.emit()
   }
   private tick() {
-    this.raw = this.source()
+    this.raw = this.less(this.source(), this.cell.symbol, this.iv.ms)
     const heavy = TIMELESS.has(this.cell.type)
-    if (!heavy) { this.bars = this.derive(this.raw); this.chart?.setBars(this.bars, this.iv, false, decimals(this.raw)) }
+    if (!heavy) { this.bars = this.derive(this.raw); this.chart?.setBars(this.bars, this.iv, false, this.dp) }
     this.emit()
     if (this.timer) return
     // Recalculate at a pace the device can keep up with.
     this.timer = setTimeout(() => {
       this.timer = null
       if (this.dead) return
-      if (heavy) { this.bars = this.derive(this.raw); this.chart?.setBars(this.bars, this.iv, false, decimals(this.raw)) }
+      if (heavy) { this.bars = this.derive(this.raw); this.chart?.setBars(this.bars, this.iv, false, this.dp) }
       this.compute(false)
     }, Math.min(5000, Math.max(200, this.cost * 8)))
   }
@@ -156,7 +188,7 @@ export class CellRuntime {
 
   private wire() {
     const want = new Set<string>()
-    for (const c of this.cell.compares) want.add(`${c.symbol}|${this.cell.interval}`)
+    for (const c of this.cell.compares) { want.add(`${c.symbol}|${this.cell.interval}`); this.learn(c.symbol) }
     for (const i of this.cell.inds) if (i.tf && iv(i.tf).ms > this.iv.ms) want.add(`${this.cell.symbol}|${i.tf}`)
     for (const [k, v] of this.extra) if (!want.has(k)) { v.off(); release(v.s); this.extra.delete(k) }
     for (const k of want) if (!this.extra.has(k)) { const cutAt = k.lastIndexOf('|'), s = getSeries(k.slice(0, cutAt), k.slice(cutAt + 1)); this.extra.set(k, { s, off: s.on(q => { if (q !== 'tick') { this.compute(true); this.emit(); const x = this.extra.get(k); if (x) this.reach(x) } }), busy: false }) }
@@ -208,6 +240,7 @@ export class CellRuntime {
           if (ext) {
             let hb = ext.s.bars
             if (this.env.replay.on) hb = cut(hb, iv(i.tf!), this.env.replay.now)
+            hb = this.less(hb, this.cell.symbol, iv(i.tf!).ms)
             r.out = hb.length ? projectHTF(def.calc(makeCtx(hb, { ms: iv(i.tf!).ms, up: s.up, down: s.down }), p), hb, bars, i.wait ?? true) : null
             if (ext.s.status === 'error') r.error = ext.s.error?.message
           } else r.out = def.calc(def.real && shaped ? (real ??= makeCtx(this.raw, { ms: this.iv.ms, done, up: s.up, down: s.down, view: this.view, extra })) : ctx, p)
@@ -233,7 +266,8 @@ export class CellRuntime {
     if (this.trades && this.bars === this.raw) v.push({ id: '__trades', pane: 'main', overlay: true, plots: [], out: { plots: [], ...tradeMarks(this.trades, this.env.settings.up, this.env.settings.down, this.raw) }, style: {} })
     if (this.marks.length && this.bars === this.raw) { const at = new Map(this.raw.map((b, i) => [b.t, i])); v.push({ id: '__marks', pane: 'main', overlay: true, plots: [], style: {}, out: { plots: [], markers: this.marks.flatMap((m): Marker[] => { const i = at.get(m.t); return i === undefined ? [] : [{ i, pos: m.dir === 1 ? 'below' : 'above', shape: m.dir === 1 ? 'up' : 'down', color: m.dir === 1 ? this.env.settings.up : this.env.settings.down, text: m.dir === 1 ? 'Bought' : 'Sold' }] }) } }) }
     c.setInds(v, this.cell.weights)
-    c.compares = this.cell.compares.map(q => { const e = this.extra.get(`${q.symbol}|${this.cell.interval}`); let b = e?.s.bars ?? []; if (this.env.replay.on) b = cut(b, this.iv, this.env.replay.now); return { symbol: q.symbol, color: q.color, v: align(this.bars, b) } })
+    c.compares = this.cell.compares.map(q => { const e = this.extra.get(`${q.symbol}|${this.cell.interval}`); let b = e?.s.bars ?? []; if (this.env.replay.on) b = cut(b, this.iv, this.env.replay.now); return { symbol: q.symbol, color: q.color, v: align(this.bars, this.less(b, q.symbol, this.iv.ms)) } })
+    c.events = this.events()
   }
   setTrades(t: Trade[] | null) { if (t !== this.trades) { this.trades = t; this.push() } }
   setMarks(m: { t: number; dir: 1 | -1 }[]) { if (m.length || this.marks.length) { this.marks = m; this.push() } }

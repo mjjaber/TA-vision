@@ -4,13 +4,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { asOf, over } from '../src/data/feed'
-import { collected, fileOf, pack, setFiles, unpack, type Index } from '../src/data/files'
-import { hourly, marketList, marketMap, markets, setHourly, setProxy, yahooProvider } from '../src/data/stocks'
+import { collected, fileOf, pack, setFiles, unpack, unpackEvents, type Index } from '../src/data/files'
+import { hourly, marketList, marketMap, markets, setHourly, setProxy, yahooEvents, yahooProvider } from '../src/data/stocks'
 import { iv } from '../src/engine/intervals'
 import { restore } from '../src/state/store'
 import symbols from '../tools/symbols.json'
 import type { Bar } from '../src/engine/types'
-import { collect, join2, type Options } from '../tools/collect'
+import { collect, join2, joinEvents, type Options } from '../tools/collect'
 import { publishing } from '../tools/publishing'
 
 const DAY = 864e5, H = 36e5, T = Date.UTC(2026, 11, 31, 20, 20)
@@ -34,9 +34,20 @@ describe('price files', () => {
   })
 })
 
+describe('dividends of Yahoo', () => {
+  it('are on the days of the exchange and for one share of today', () => {
+    const at = (iso: string) => Date.parse(iso) / 1000, r = yahooEvents({ meta: { gmtoffset: -18000 }, events: { dividends: { b: { amount: 0.27, date: at('2026-11-12T14:30:00Z') }, a: { amount: 0.2612345678, date: at('2026-08-11T13:30:00Z') }, x: { amount: 0, date: 5 }, y: { amount: 1 } }, splits: { s: { date: at('2020-08-31T13:30:00Z'), numerator: 4, denominator: 1 }, t: { date: at('2000-06-21T13:30:00Z'), numerator: 1, denominator: 3 }, same: { date: 9, numerator: 1, denominator: 1 } } } })
+    expect(r).toEqual({ div: [[Date.UTC(2026, 7, 11), 0.261235], [Date.UTC(2026, 10, 12), 0.27]], split: [[Date.UTC(2000, 5, 21), 0.333333], [Date.UTC(2020, 7, 31), 4]] })
+    expect(yahooEvents({})).toEqual({ div: [], split: [] }); expect(yahooEvents(undefined)).toEqual({ div: [], split: [] })
+  })
+  it('are joined with the known ones', () => {
+    const e = (...d: [number, number][]) => ({ div: d, split: [] }); expect(joinEvents(null, e([1, 1]), false)).toEqual(e([1, 1])); expect(joinEvents(e([1, 1], [2, 2]), e([2, 3], [4, 4]), false)).toEqual(e([1, 1], [2, 3], [4, 4])); expect(joinEvents(e([1, 1]), e([4, 4]), true)).toEqual(e([4, 4])); expect(joinEvents(e([1, 1]), e(), true)).toEqual(e([1, 1]))
+  })
+})
+
 /** A small Yahoo: two companies, a fund, and a switch for everything that can go wrong. */
 function yahoo() {
-  const w = { now: T, split: 1, down: new Set<string>(), status: 200, asked: [] as string[], more: [] as string[], lists: true, capless: new Set<string>(), hollow: new Set<string>(), wait: 0, close: Infinity, echo: 1 }
+  const w = { now: T, split: 1, down: new Set<string>(), status: 200, asked: [] as string[], more: [] as string[], lists: true, capless: new Set<string>(), hollow: new Set<string>(), wait: 0, close: Infinity, echo: 1, mute: false }
   const price = (t: number) => Math.round((100 + 10 * Math.sin(t / (30 * DAY))) * 100) / 100 / w.split
   const get = async (path: string) => {
     w.asked.push(path)
@@ -49,8 +60,8 @@ function yahoo() {
     if (w.down.has(sym + q.get('interval'))) return { status: 502, body: '{}' }
     if (w.hollow.has(sym)) return ok({ chart: { result: [{ meta: { instrumentType: 'EQUITY' }, indicators: { quote: [{}] } }] } })
     for (let t = Math.ceil(a / ms) * ms; t <= Math.min(w.now, w.close, +q.get('period2')! * 1000); t += ms) ts.push(t)
-    const c = ts.map(price)
-    return ok({ chart: { result: [{ meta: { instrumentType: 'EQUITY', gmtoffset: 0, priceHint: 2, regularMarketTime: w.now / 1000 }, timestamp: ts.map(t => t / 1000), indicators: { quote: [{ open: c, high: c.map(x => x + 1), low: c.map(x => x - 1), close: c, volume: c.map(() => 10) }] } }] } })
+    const c = ts.map(price), paid = Object.fromEntries([400, 300, 200, 100, 3].map(d => T - d * DAY).filter(t => t >= a && t <= w.now).map(t => [String(t / 1000), { amount: 1 / w.split, date: t / 1000 }]))
+    return ok({ chart: { result: [{ meta: { instrumentType: 'EQUITY', gmtoffset: 0, priceHint: 2, regularMarketTime: w.now / 1000 }, timestamp: ts.map(t => t / 1000), ...(q.get('events') && sym !== 'BBB' && !w.mute ? { events: { dividends: paid, ...(w.split > 1 ? { splits: { [T / 1000]: { date: T / 1000, numerator: w.split, denominator: 1 } } } : {}) } } : {}), indicators: { quote: [{ open: c, high: c.map(x => x + 1), low: c.map(x => x - 1), close: c, volume: c.map(() => 10) }] } }] } })
   }
   return { w, get }
 }
@@ -77,6 +88,18 @@ describe('collecting', () => {
     const m = file('AAA', '5m'); expect(m[0]).toEqual(was[0]); expect(m).toHaveLength(was.length + 12); for (let k = 1; k < m.length; k++) expect(m[k].t - m[k - 1].t).toBe(3e5)
     // Only the last days were asked for again.
     for (const p of y.w.asked.filter(q => q.includes('/chart/'))) expect(y.w.now / 1000 - +new URL(p, 'http://x').searchParams.get('period1')!).toBeLessThan(16 * 86400)
+  })
+  it('collects dividends and splits with the daily prices', async () => {
+    const y = yahoo(), ev = (s: string) => unpackEvents(new Uint8Array(readFileSync(join(out, fileOf(s, 'events'))))), on = (d: number) => Math.floor((T - d * DAY) / DAY) * DAY; await go(y)
+    expect(ev('AAA')).toEqual({ div: [400, 300, 200, 100, 3].map(d => [on(d), 1]), split: [] }); expect(ev('BBB')).toEqual({ div: [], split: [] })
+    // The short answer of a later run only adds to them, and an answer without any takes nothing away.
+    y.w.now += H; await go(y); expect(ev('AAA').div).toHaveLength(5); y.w.mute = true; y.w.now += 8 * DAY; await go(y); expect(ev('AAA').div).toHaveLength(5)
+    // After a split every old amount is for a different share.
+    y.w.mute = false; y.w.split = 4; y.w.now += H; await go(y); expect(ev('AAA').div.map(d => d[1])).toEqual([0.25, 0.25, 0.25, 0.25, 0.25]); expect(ev('AAA').split).toEqual([[on(0), 4]])
+    // A copy from before dividends were collected reads all years once more, even when nothing has traded.
+    rmSync(join(out, 'e'), { recursive: true }); y.w.asked.length = 0; expect(await go(y)).toMatchObject({ changed: true }); expect(ev('AAA').div).toHaveLength(5); expect(y.w.asked.filter(p => p.includes('/chart/') && p.includes('interval=1d')).every(p => +new URL(p, 'http://x').searchParams.get('period1')! === 0)).toBe(true)
+    setFiles('http://x/data/'); vi.stubGlobal('fetch', async (u: string) => { const f = join(out, new URL(u).pathname.slice(6)); try { return new Response(readFileSync(f)) } catch { return new Response('', { status: 404 }) } })
+    expect((await collected.events!('AAA')).div).toHaveLength(5); rmSync(join(out, 'e'), { recursive: true }); await expect(collected.events!('AAA')).rejects.toThrow('not collected yet')
   })
   it('reads a day once more after the close, and then calls it final', async () => {
     const y = yahoo(); await go(y); expect(index().rows[0].z).toBeUndefined(); y.w.asked.length = 0

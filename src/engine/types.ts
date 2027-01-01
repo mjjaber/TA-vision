@@ -205,3 +205,6 @@ export interface IndicatorDef {
 }
 
 export type Dir = 1 | -1 | 0
+
+/** What a company paid and how it cut its shares. Times are trading days, amounts are for one of today's shares. */
+export interface Events { /** first day without the right to the payment, and the amount */ div: [number, number][]; /** new shares for each old one */ split: [number, number][] }

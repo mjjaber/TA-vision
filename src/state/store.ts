@@ -16,7 +16,7 @@ import { newAccount, type Account } from './paper'
 export const uid = () => Math.random().toString(36).slice(2, 10)
 
 export interface IndInst { uid: string; id: string; params: Params; style: Record<string, PlotStyle>; hidden?: boolean; tf?: string; wait?: boolean; pane?: string }
-export interface Cell { id: string; symbol: string; interval: string; type: ChartType; mode: ScaleMode; invert: boolean; inds: IndInst[]; compares: { symbol: string; color: string }[]; weights: Record<string, number>; box: number }
+export interface Cell { id: string; symbol: string; interval: string; type: ChartType; mode: ScaleMode; invert: boolean; inds: IndInst[]; compares: { symbol: string; color: string }[]; weights: Record<string, number>; box: number; /** older prices are lowered by the dividends paid since */ adj?: boolean }
 export interface Sync { symbol: boolean; interval: boolean; crosshair: boolean; time: boolean; drawings: boolean }
 export interface Layout { id: string; name: string; grid: string; cells: Cell[]; sync: Sync; drawings: Drawing[] }
 export interface Watchlist { id: string; name: string; symbols: string[] }
@@ -39,10 +39,10 @@ export interface Alert {
 }
 export interface LogEntry { id: string; t: number; name: string; symbol: string; text: string; missed?: boolean }
 export interface Script { id: string; name: string; source: string }
-export interface Settings { theme: 'dark' | 'light'; up: string; down: string; tz: string; grid: boolean; countdown: boolean; watermark: boolean; magnet: boolean; stayInTool: boolean; proxy: string; tdKey: string; hideDrawings: boolean }
+export interface Settings { theme: 'dark' | 'light'; up: string; down: string; tz: string; grid: boolean; countdown: boolean; /** dividends and splits on the chart */ events: boolean; watermark: boolean; magnet: boolean; stayInTool: boolean; proxy: string; tdKey: string; hideDrawings: boolean }
 export type Panel = 'watch' | 'analysis' | 'alerts' | 'trade' | 'objects'
 export type Dock = 'tester' | 'script' | 'data'
-export type View = 'charts' | 'market' | 'screener' | 'heatmap'
+export type View = 'charts' | 'report' | 'market' | 'screener' | 'heatmap'
 export interface Tester { mode: 'preset' | 'rules' | 'script'; strategy: string; params: Record<string, Params>; rules: RuleSet; scriptId: string; settings: BacktestSettings; show: boolean; /** the period that is tested, as dates; empty for no limit */ from: string; to: string }
 
 export interface Persisted {
@@ -128,7 +128,7 @@ function initial(): Persisted {
   const market = newLayout('Six stocks', MAIN.slice(0, 6).map(s => newCell(s, '1D', [inst('vol'), inst('ribbon')])), '6')
   return {
     layouts: [first, multi, market], cur: first.id, active: 0,
-    settings: { theme: 'dark', up: '#26a69a', down: '#ef5350', tz: 'local', grid: true, countdown: true, watermark: false, magnet: false, stayInTool: false, proxy: '', tdKey: '', hideDrawings: false },
+    settings: { theme: 'dark', up: '#26a69a', down: '#ef5350', tz: 'local', grid: true, countdown: true, events: true, watermark: false, magnet: false, stayInTool: false, proxy: '', tdKey: '', hideDrawings: false },
     lists: LISTS.map(l => ({ ...l, symbols: [...l.symbols] })),
     list: 'main', alerts: [], log: [], scripts: EXAMPLES.map(e => ({ ...e, id: uid() })), templates: [], favInds: ['rsi', 'macd', 'ema', 'auto_sr', 'auto_patterns'], favIvs: ['1m', '5m', '15m', '1h', '4h', '1D', '1W'],
     panel: typeof innerWidth !== 'undefined' && innerWidth > 1000 ? 'watch' : null, dock: null, dockH: 300, view: 'charts', account: newAccount(),
@@ -176,7 +176,7 @@ function cleanTester(x: any, or: Tester): Tester {
 function cleanSettings(x: any, or: Settings): Settings {
   if (!obj(x)) return or
   const r = { ...or }
-  for (const k of ['grid', 'countdown', 'watermark', 'magnet', 'stayInTool', 'hideDrawings'] as const) if (typeof x[k] === 'boolean') r[k] = x[k]
+  for (const k of ['grid', 'countdown', 'events', 'watermark', 'magnet', 'stayInTool', 'hideDrawings'] as const) if (typeof x[k] === 'boolean') r[k] = x[k]
   let tz = or.tz
   if (typeof x.tz === 'string') try { if (x.tz !== 'local') new Intl.DateTimeFormat('en', { timeZone: x.tz }); tz = x.tz } catch { /* not a time zone */ }
   return { ...r, theme: oneOf(x.theme, ['dark', 'light'] as const, or.theme), up: clean.color(x.up, or.up), down: clean.color(x.down, or.down), tz, proxy: typeof x.proxy === 'string' && /^https?:\/\//.test(x.proxy) ? clean.text(x.proxy, 300) : '', tdKey: clean.text(x.tdKey, 100) }
@@ -196,7 +196,7 @@ export function restore(raw: string | null): Persisted {
     scripts: Array.isArray(s.scripts) ? s.scripts.filter((e: any) => obj(e) && typeof e.id === 'string' && typeof e.source === 'string').slice(0, 200).map((e: any) => ({ id: e.id.slice(0, 40), name: clean.text(e.name, 120, 'Script'), source: e.source.slice(0, 200000) })) : base.scripts,
     templates: clean.list(s.templates).filter(obj).slice(0, 200).map(t => ({ name: clean.text(t.name, 60, 'Template'), inds: clean.indicators(t.inds, uid) })), favInds: Array.isArray(s.favInds) ? strings(s.favInds, 300) : base.favInds,
     favIvs: Array.isArray(s.favIvs) ? [...new Set(strings(s.favIvs, 40).map(k => clean.interval(k, '')).filter(Boolean))] : base.favIvs, panel: s.panel === null ? null : oneOf(s.panel, ['watch', 'analysis', 'alerts', 'trade', 'objects'] as const, base.panel as 'watch'), dock: oneOf(s.dock, ['tester', 'script', 'data', null] as const, null), dockH: clean.num(s.dockH, 120, 2000, base.dockH),
-    view: oneOf(s.view, ['charts', 'market', 'screener', 'heatmap'] as const, 'charts'), account: cleanAccount(s.account, base.account), tester: cleanTester(s.tester, base.tester), recent: clean.symbols(s.recent, 12), toolFav: Object.fromEntries(Object.entries(obj(s.toolFav) ? s.toolFav : {}).filter(([, v]) => typeof v === 'string').slice(0, 40)) as Record<string, string>,
+    view: oneOf(s.view, ['charts', 'report', 'market', 'screener', 'heatmap'] as const, 'charts'), account: cleanAccount(s.account, base.account), tester: cleanTester(s.tester, base.tester), recent: clean.symbols(s.recent, 12), toolFav: Object.fromEntries(Object.entries(obj(s.toolFav) ? s.toolFav : {}).filter(([, v]) => typeof v === 'string').slice(0, 40)) as Record<string, string>,
   }
   if (!m.layouts.some(l => l.id === m.cur)) m.cur = m.layouts[0].id
   m.active = Math.min(m.active, m.layouts.find(l => l.id === m.cur)!.cells.length - 1)
@@ -213,7 +213,7 @@ export function cleanLayout(x: any): Layout | null {
     let id = clean.text(c.id, 40)
     if (!id || ids.has(id)) id = uid()
     ids.add(id)
-    return { id, symbol: clean.symbol(c.symbol) ?? MAIN[lost.indexOf(c.symbol) % MAIN.length], interval: clean.interval(c.interval, '1D'), type: clean.chartType(c.type), mode: clean.scaleMode(c.mode), invert: !!c.invert, inds: clean.indicators(c.inds, uid), compares: clean.compares(c.compares), weights: clean.weights(c.weights), box: clean.num(c.box, 0.1, 20, 1) }
+    return { id, symbol: clean.symbol(c.symbol) ?? MAIN[lost.indexOf(c.symbol) % MAIN.length], interval: clean.interval(c.interval, '1D'), type: clean.chartType(c.type), mode: clean.scaleMode(c.mode), invert: !!c.invert, inds: clean.indicators(c.inds, uid), compares: clean.compares(c.compares), weights: clean.weights(c.weights), box: clean.num(c.box, 0.1, 20, 1), ...(c.adj === true ? { adj: true } : {}) }
   })
   if (!cells.length) return null
   const g = GRIDS.find(q => q.id === x.grid) ?? GRIDS[0], s = obj(x.sync) ? x.sync : {}

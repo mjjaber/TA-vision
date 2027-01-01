@@ -152,6 +152,7 @@ export const ChartCell = memo(function ChartCell({ cell, index, many, area }: { 
         <button type="button" className={cx(auto && 'on')} aria-pressed={auto} title="Fit prices automatically" onClick={() => chart.current?.setAuto(!auto)}>A</button>
         <button type="button" className={cx(cell.mode === 'log' && 'on')} aria-pressed={cell.mode === 'log'} title="Logarithmic scale" onClick={() => S.cell(cell.id, { mode: cell.mode === 'log' ? 'linear' : 'log' })}>L</button>
         <button type="button" className={cx(cell.mode === 'pct' && 'on')} aria-pressed={cell.mode === 'pct'} title="Percent scale" onClick={() => S.cell(cell.id, { mode: cell.mode === 'pct' ? 'linear' : 'pct' })}>%</button>
+        {r?.pays && cell.type !== 'footprint' && <button type="button" className={cx(cell.adj && 'on')} aria-pressed={!!cell.adj} aria-label="Adjust prices for dividends" title="Adjust for dividends: older prices are lowered by what was paid since, so that the chart shows the whole return. Alerts keep using the plain prices." onClick={() => S.cell(cell.id, { adj: !cell.adj })}>D</button>}
       </div>
       {menu && <Float at={() => menu} onClose={() => setMenu(null)}><CellMenu cell={cell} menu={menu} chart={chart.current!} r={r!} /></Float>}
     </section>
@@ -187,6 +188,7 @@ function Legend({ cell, r, panes, hover }: { cell: Cell; r: CellRuntime; panes: 
         {name && !tiny && <span className="lsrc lname1">{name}</span>}
         {cell.symbol.includes('SIM:') ? <span className="tag sim">Simulated</span> : replaying ? <span className="tag">Replay</span> : r.series?.status === 'ready' && <span className={cx('dot', live ? 'live' : 'off')} title={!live ? 'No answer from the source. Trying again.' : age ? `Collected about once an hour while the US market is open. Newest price: ${age}` : `Updating from ${p?.name ?? 'the sources'}. Some exchanges are delayed.`} />}
         {q && <span className="ohlc">{!tiny && <><i>O</i>{q.o.toFixed(dp)} <i>H</i>{q.h.toFixed(dp)} <i>L</i>{q.l.toFixed(dp)} </>}<i>C</i>{q.c.toFixed(dp)} <em className={tone(chg)}>{chg >= 0 ? '+' : '−'}{Math.abs(chg).toFixed(2)}%</em></span>}
+        {r.adj && <span className="tag" title="Older prices are lowered by the dividends paid since. The newest price is the real one.">{tiny ? 'Adj.' : 'Dividend-adjusted'}</span>}
         {r.boxSize > 0 && <span className="lsrc">Box {px(r.boxSize)}</span>}
       </div>
       {!shut && cell.compares.map(c => { const e = r.compareState(c.symbol), k = r.chart?.compares.find(x => x.symbol === c.symbol)?.v[i]; return <div className="lrow" key={c.symbol}><i className="mk" style={{ backgroundColor: c.color }} /><span className="ln">{label(c.symbol)}</span><span className="lv">{e?.status === 'error' ? 'Not available' : val(k, 2, false)}</span><span className="la"><IconBtn n="x" size={14} label={`Remove ${label(c.symbol)}`} onClick={() => S.cell(cell.id, { compares: cell.compares.filter(x => x !== c) })} /></span></div> })}
@@ -265,7 +267,9 @@ function CellMenu({ cell, menu, chart, r }: { cell: Cell; menu: { price: number;
     <Item icon="up" onClick={() => order(1)}>Buy {price < now ? 'limit' : 'stop'} at {chart.fmt(price)}</Item>
     <Item icon="down" onClick={() => order(-1)}>Sell {price > now ? 'limit' : 'stop'} at {chart.fmt(price)}</Item>
     <Group>Chart</Group>
+    {!isFormula(cell.symbol) && <Item icon="list" onClick={() => s.set({ view: 'report' })}>Report on {label(cell.symbol)}</Item>}
     <Item icon="refresh" kbd="Home" onClick={() => chart.reset()}>Reset view</Item>
+    {r.pays && cell.type !== 'footprint' && <Item icon="wallet" on={!!cell.adj} onClick={() => s.cell(cell.id, { adj: !cell.adj })}>Adjust for dividends</Item>}
     <Item icon="flip" on={cell.invert} onClick={() => s.cell(cell.id, { invert: !cell.invert })}>Invert scale</Item>
     <Item icon="copy" onClick={() => { void navigator.clipboard?.writeText(String(price)).catch(() => {}) }}>Copy price</Item>
     <Item icon="download" onClick={() => exportCsv(r)}>Download data as CSV</Item>
@@ -280,6 +284,6 @@ export function tableOf(r: CellRuntime): { head: string[]; rows: (string | numbe
 }
 export function exportCsv(r: CellRuntime) {
   const t = tableOf(r)
-  download(`${label(r.cell.symbol).replace(/[^\w.-]+/g, '_')}-${r.cell.interval}.csv`, csv([t.head, ...t.rows]), 'text/csv')
+  download(`${label(r.cell.symbol).replace(/[^\w.-]+/g, '_')}-${r.cell.interval}${r.adj ? '-dividend-adjusted' : ''}.csv`, csv([t.head, ...t.rows]), 'text/csv')
 }
 export { fmtTime, indicatorById }

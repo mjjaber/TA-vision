@@ -7,9 +7,10 @@
  * left is what the signal added. Signals of one month share the same news, so they count as one group when judging luck.
  */
 import { american, closed, early, OPEN, SHORT } from './calendar'
+import { yieldOf } from './dividends'
 import { findRules, ruleById, RULES, type Hits } from './rules'
 import * as ta from './ta'
-import type { Arr, Bar } from './types'
+import type { Arr, Bar, Events } from './types'
 
 const DAY = 864e5
 export const HORIZONS = [5, 20, 60] as const
@@ -270,11 +271,15 @@ export interface Mark {
   a: [0 | 1 | null, 0 | 1 | null]
   /** signals of the last days, and how many bars ago */
   sig: [string, number][]
+  /** the last year's usual dividends in percent of the price, 0 for a stock that pays none. Missing where they are not known. */
+  y?: number
+  /** the companies whose days were most like its own over the last year, once the move of the whole market is taken out, and the correlation in percent */
+  like?: [string, number][]
 }
 export interface Breadth { t: number[]; a50: number[]; a200: number[]; hi: number[]; lo: number[] }
 export interface Sector { name: string; n: number; /** percent over 1, 5, 21, 63 and 252 bars, by market value */ r: (number | null)[]; a50: number }
 export interface Market { v: 2; at: number; /** the newest daily bar is still forming */ open: boolean; /** the day all this is about */ day: number; trial: Trial; ranks: Ranks; /** percent of moves since 2015 inside the expected range, after 1, 5, 20 and 60 days */ held: number[]; marks: Mark[]; breadth: Breadth; sectors: Sector[] }
-export interface Stock { s: string; bars: Bar[]; sector?: string; cap?: number; /** a company, which counts in everything about "stocks" */ company: boolean; /** percent since the previous close */ chg: number; /** the newest price and its time */ price?: number; time?: number; /** the newest bar is finished */ done: boolean; name?: string; /** value of the shares traded on a usual day, to choose between two classes of one company */ traded?: number }
+export interface Stock { s: string; bars: Bar[]; sector?: string; cap?: number; /** a company, which counts in everything about "stocks" */ company: boolean; /** percent since the previous close */ chg: number; /** its dividends, if they are known */ div?: Events['div']; /** the newest price and its time */ price?: number; time?: number; /** the newest bar is finished */ done: boolean; name?: string; /** value of the shares traded on a usual day, to choose between two classes of one company */ traded?: number }
 
 const r2 = (x: number, d = 2) => +x.toFixed(d)
 /** Signals this many bars old are still shown. */
@@ -289,6 +294,21 @@ export function doubles(list: Pick<Stock, 's' | 'name' | 'traded' | 'company'>[]
     if (!was) best.set(k, q)
     else if ((q.traded ?? 0) > (was.traded ?? 0)) { out.add(was.s); best.set(k, q) } else out.add(q.s)
   }
+  return out
+}
+/** For each company the others that moved most like it. The average of all is taken out first, because in a bad week everything falls. */
+export function alike(list: { s: string; bars: Bar[] }[], most = 6, least = 30): Map<string, [string, number][]> {
+  const count = new Map<number, number>(), out = new Map<string, [string, number][]>()
+  for (const q of list) for (const b of q.bars.slice(-253)) count.set(b.t, (count.get(b.t) ?? 0) + 1)
+  const days = [...count].filter(x => x[1] > list.length * 0.5).map(x => x[0]).sort((a, b) => a - b).slice(-253), at = new Map(days.map((t, i) => [t, i])), D = days.length - 1
+  if (D < 120 || list.length < least) return out
+  const rows = list.map(q => { const r = new Float64Array(D).fill(NaN), b = q.bars; for (let i = Math.max(1, b.length - 253); i < b.length; i++) { const k = at.get(b[i].t); if (k && at.get(b[i - 1].t) === k - 1) r[k - 1] = Math.max(-0.2, Math.min(0.2, b[i].c / b[i - 1].c - 1)) } return r })
+  for (let d = 0; d < D; d++) { let s = 0, n = 0; for (const r of rows) if (!Number.isNaN(r[d])) { s += r[d]; n++ } for (const r of rows) r[d] -= s / (n || 1) }
+  // Ready for a plain product: mean zero, length one. A company with many missing days is left out.
+  const ok = rows.map(r => { let s = 0, n = 0; for (const x of r) if (!Number.isNaN(x)) { s += x; n++ } const m = s / (n || 1); let q = 0; for (let d = 0; d < D; d++) { r[d] = Number.isNaN(r[d]) ? 0 : r[d] - m; q += r[d] ** 2 } const l = Math.sqrt(q); if (l > 0) for (let d = 0; d < D; d++) r[d] /= l; return n >= D * 0.9 && l > 0 })
+  const near = list.map((): [string, number][] => [])
+  for (let a = 0; a < list.length; a++) if (ok[a]) for (let b = a + 1; b < list.length; b++) if (ok[b]) { let s = 0; const x = rows[a], y = rows[b]; for (let d = 0; d < D; d++) s += x[d] * y[d]; if (s > 0.35) { near[a].push([list[b].s, s]); near[b].push([list[a].s, s]) } }
+  list.forEach((q, i) => { if (ok[i]) out.set(q.s, near[i].sort((a, b) => b[1] - a[1]).slice(0, most).map(([s, v]) => [s, Math.round(v * 100)])) })
   return out
 }
 export function market(stocks: Stock[], spy: string, at: number, o: { least?: number; from?: number } = {}): Market {
@@ -318,13 +338,16 @@ export function market(stocks: Stock[], spy: string, at: number, o: { least?: nu
     marks.push({
       s: q.s, ...(q.price !== undefined ? { p: q.price, g: q.chg, t: q.time } : {}), ...(counts(q) ? { c: 1 as const } : {}), ...(newest(q) === day ? {} : { late: newest(q) > day ? 2 as const : 1 as const }), r: [5, 21, 63, 252].map(k => { const x = ret(k); return x === null ? null : r2(x) }),
       u: mv[i] > 0 ? r2(mv[i] * 100, 3) : null, z: mv[i - 1] > 0 ? r2(Math.log(1 + q.chg / 100) / (mv[i - 1] * TYPICAL), 1) : null, rv: d > 0 && vol[d - 1] > 0 ? r2(b[d].v / vol[d - 1], 1) : null, b: beta,
-      hi: r2((c[i] / b.slice(-252).reduce((m, x) => Math.max(m, x.h), 0) - 1) * 100, 1), a: [side(s50), side(s200)],
+      hi: r2((c[i] / b.slice(-252).reduce((m, x) => Math.max(m, x.h), 0) - 1) * 100, 1), a: [side(s50), side(s200)], ...(q.div ? { y: r2(yieldOf(q.div, c[i], b[i].t)) } : {}),
       sig: Object.entries(hits).flatMap(([id, a]) => { const k = a.at(-1); return k !== undefined && i - k < FRESH ? [[id, i - k] as [string, number]] : [] }).sort((x, y) => x[1] - y[1]),
     })
   }
   // A second share class is placed among the companies without taking a place of its own.
   const rank = co.flatMap(q => score.get(q.s) ?? []).sort((a, b) => a - b)
   for (const m of marks) { const v = score.get(m.s); if (v === undefined || rank.length < 2) continue; const below = rank.findIndex(x => x >= v); m.k = Math.max(1, Math.min(99, Math.round((100 * (below < 0 ? rank.length : below)) / (rank.length - 1)))) }
+
+  const like = alike(co, 6, o.least)
+  for (const m of marks) { const l = like.get(m.s); if (l?.length) m.like = l }
 
   /* How many stocks take part, day by day for a year. */
   const days = [...new Set(co.flatMap(q => q.bars.slice(-260).map(b => b.t)))].sort((a, b) => a - b), cnt = new Map(days.map(t => [t, [0, 0, 0, 0, 0, 0]]))

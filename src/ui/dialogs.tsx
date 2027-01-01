@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { DEFAULT_STYLE, toolById } from '../chart/drawings'
 import { nameOf } from '../data/names'
-import { available, isFormula, label, parseFormula, PROVIDERS, searchSymbols, type SymbolInfo } from '../data/feed'
+import { available, isFormula, label, parseFormula, shortFormula, PROVIDERS, searchSymbols, type SymbolInfo } from '../data/feed'
 import { builtIn, hourly } from '../data/stocks'
 import { defaults, INDICATORS, indicatorById } from '../engine/indicators'
 import { ALL_INTERVALS, iv, parseInterval } from '../engine/intervals'
@@ -46,7 +46,7 @@ const COLORS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#9887ef'
 function Search({ m }: { m: Extract<NonNullable<Modal>, { k: 'search' }> }) {
   const [q, setQ] = useState(m.seed ?? ''), [src, setSrc] = useState(DEMO ? 'SIM' : 'STOCK'), [res, setRes] = useState<SymbolInfo[]>([]), [failed, setFailed] = useState<string[]>([]), [busy, setBusy] = useState(false), [hi, setHi] = useState(0), [made, setMade] = useState(''), enter = useRef(false)
   const recent = useStore(s => s.recent), S = useStore.getState(), ref = useRef<HTMLInputElement>(null), list = useRef<HTMLDivElement>(null)
-  const formula = isFormula(q) ? parseFormula(q) : null
+  const typed = shortFormula(q, src || 'STOCK', id => !!nameOf(id)) ?? q, formula = isFormula(typed) ? parseFormula(typed) : null
   const direct = /^[A-Za-z]+:[^\s]+$/.test(q.trim()) && PROVIDERS.some(p => p.id === q.split(':')[0].trim().toUpperCase()) ? q.trim().toUpperCase() : null
   // A request in words takes the first place in the list.
   const req = useAsk(q, m.for === 'symbol' && !formula && !direct, src || 'STOCK'), off = req !== null ? 1 : 0, due = useRef(false)
@@ -63,7 +63,7 @@ function Search({ m }: { m: Extract<NonNullable<Modal>, { k: 'search' }> }) {
     return () => { off = true; clearTimeout(t) }
   }, [q, src])
   const pick = (id: string) => {
-    if (m.for === 'symbol') { S.setSymbol(id); if (S.view !== 'charts') S.set({ view: 'charts' }) }
+    if (m.for === 'symbol') { S.setSymbol(id); if (S.view !== 'charts' && (S.view !== 'report' || isFormula(id))) S.set({ view: 'charts' }) }
     else if (m.for === 'watch') S.set({ lists: S.lists.map(l => (l.id === S.list && !l.symbols.includes(id) ? { ...l, symbols: [...l.symbols, id] } : l)) })
     else { const c = activeCell(S); if (id !== c.symbol && !c.compares.some(x => x.symbol === id)) S.cell(c.id, { compares: [...c.compares, { symbol: id, color: COLORS.find(x => !c.compares.some(y => y.color === x)) ?? COLORS[0] }], mode: 'pct' }) }
     if (m.for === 'watch') setQ('')
@@ -71,7 +71,7 @@ function Search({ m }: { m: Extract<NonNullable<Modal>, { k: 'search' }> }) {
   }
   const pickRef = useRef(pick)
   pickRef.current = pick
-  const long = !!formula && !symbolOk(q)
+  const long = !!formula && !symbolOk(typed)
   const rows = formula || direct ? [] : res.length || q || src === 'SIM' ? res : recent.map(r => ({ id: r, name: nameOf(r) || 'Recent', kind: '', exchange: r.startsWith('SIM:') ? 'Practice' : '' }))
   const key = (e: React.KeyboardEvent) => {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const n = Math.max(0, Math.min(rows.length - 1 + off, hi + (e.key === 'ArrowDown' ? 1 : -1))); setHi(n); list.current?.children[n - off]?.scrollIntoView({ block: 'nearest' }) }
@@ -80,14 +80,14 @@ function Search({ m }: { m: Extract<NonNullable<Modal>, { k: 'search' }> }) {
       if (off && hi === 0) { if (req === undefined) due.current = true; else act(); return }
       // The list may still be the one for the text before. Then the first match is opened as soon as it arrives.
       if (!formula && !direct && made !== `${src}|${q}`) { enter.current = true; return }
-      const id = formula ? q.trim().toUpperCase() : direct ?? rows[hi - off]?.id; if (id) pick(id) }
+      const id = formula ? typed.trim().toUpperCase() : direct ?? rows[hi - off]?.id; if (id) pick(id) }
   }
   return <Dialog title={m.for === 'compare' ? 'Compare with' : m.for === 'watch' ? 'Add to watchlist' : 'Search or ask'} onClose={close} width={600} className="search">
     <div className="sbox"><Icon n="search" /><input ref={ref} data-autofocus className="in" value={q} placeholder={m.for === 'symbol' ? 'Name, ticker, or what you want to do' : 'Name, ticker or formula'} aria-label={m.for === 'symbol' ? 'Search or ask' : 'Search symbols'} onChange={e => { setQ(e.target.value); setHi(0); due.current = false }} onKeyDown={key} autoComplete="off" spellCheck={false} />{busy && <span className="spin" />}</div>
     <div className="chips" role="group" aria-label="Source">{PROVIDERS.filter(p => !DEMO || p.id === 'SIM').map(p => <button type="button" key={p.id} className={cx(src === p.id && 'on')} aria-pressed={src === p.id} title={p.note} onClick={() => setSrc(p.id)}>{p.name}</button>)}</div>
     <p className="note">{PROVIDERS.find(p => p.id === src)!.note}.</p>
     {long && <p className="note warn">This formula is too long. It can have up to {FORMULA.symbols} symbols.</p>}
-    {formula && !long && <button type="button" className="sres on" onClick={() => pick(q.trim().toUpperCase())}><Icon n="fx" /><span><b>{label(q.toUpperCase())}</b><small>Formula chart of {formula.syms.length} {formula.syms.length === 1 ? 'symbol' : 'symbols'}</small></span></button>}
+    {formula && !long && <button type="button" className="sres on" onClick={() => pick(typed.trim().toUpperCase())}><Icon n="fx" /><span><b>{label(typed.toUpperCase())}</b><small>Formula chart of {formula.syms.length} {formula.syms.length === 1 ? 'symbol' : 'symbols'}</small></span></button>}
     {direct && <button type="button" className="sres on" onClick={() => pick(direct)}><Icon n="candles" /><span><b>{label(direct)}</b><small>Open {direct}</small></span></button>}
     {req && <div className="askr"><button type="button" className={cx('sres', hi === 0 && 'on')} disabled={!req.go} onPointerMove={() => { if (hi) setHi(0) }} onClick={act}><Icon n="spark" /><span><b>{req.title}</b>{req.lines.map((l, k) => <small key={k}>{l}</small>)}</span>{req.go && <em>Enter</em>}</button>{req.note && <p className="note warn" role="status">{req.note}</p>}</div>}
     <div className="sl" ref={list} role="listbox" aria-label="Results">{rows.map((r, k) => <button type="button" role="option" aria-selected={k + off === hi} key={r.id} className={cx('sres', k + off === hi && 'on')} onPointerMove={() => { if (hi !== k + off) setHi(k + off) }} onClick={() => pick(r.id)}><span><b>{label(r.id)}</b><small>{r.name}</small></span><em>{r.kind}{r.kind && r.exchange ? ', ' : ''}{r.exchange}</em></button>)}</div>
@@ -238,6 +238,7 @@ function SettingsDlg() {
     <Field label="Time zone"><select className="in" value={s.tz} onChange={e => set({ tz: e.target.value })}><option value="local">This device</option>{ZONES.map(z => <option key={z} value={z}>{z.replace(/_/g, ' ')}</option>)}</select></Field>
     <Toggle on={s.grid} onChange={grid => set({ grid })}>Grid lines</Toggle>
     <Toggle on={s.countdown} onChange={countdown => set({ countdown })}>Countdown to bar close</Toggle>
+    <Toggle on={s.events} onChange={events => set({ events })}>Dividends and splits on the chart</Toggle>
     <Toggle on={s.watermark} onChange={watermark => set({ watermark })}>Symbol watermark</Toggle>
     {!DEMO && <><h3>Market data</h3>
     <p className="note">{hourly() ? 'Prices come from Yahoo Finance and are collected about once an hour while the US market is open, for the 500 largest US companies and the main funds and indices.' : 'Stock prices come from Yahoo Finance. Web pages may not ask Yahoo directly, so the questions go through a small server.'}</p>

@@ -1,6 +1,6 @@
 /** The study of the whole market, from the collected prices or, for practice, worked out here from simulated ones. */
 import { market, type Mark, type Market } from '../engine/study'
-import { fetchBars, FeedError, type Ticker } from './feed'
+import { eventsOf, fetchBars, FeedError, type Ticker } from './feed'
 import { collected } from './files'
 import { learn } from './names'
 import { simMarket } from './sim'
@@ -20,7 +20,7 @@ function simulated(): Promise<Study> {
     for (const t of all) {
       const bars = await fetchBars(t.symbol, '1D', 3000), a = bars.at(-2)!, b = bars.at(-1)!
       Object.assign(t, { price: b.c, chg: (b.c / a.c - 1) * 100, vol: b.v })
-      list.push({ s: t.symbol, bars, sector: t.sector, cap: t.cap, company: !!t.cap, chg: t.chg, done: false })
+      list.push({ s: t.symbol, bars, sector: t.sector, cap: t.cap, company: !!t.cap, chg: t.chg, done: false, div: (await eventsOf(t.symbol).catch(() => null))?.div })
       // Leave the page room to react in between.
       await new Promise(r => setTimeout(r))
     }

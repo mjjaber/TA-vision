@@ -4,7 +4,7 @@
  * feed that fails.
  */
 import { bucketEnd, bucketStart, iv, type Interval } from '../engine/intervals'
-import type { Bar } from '../engine/types'
+import type { Bar, Events } from '../engine/types'
 import { loop, type Provider, type Quote, type Ticker } from './provider'
 
 interface Spec { name: string; seed: number; base: number; vol: number; drift: number; volume: number; dp: number; /** company value in billions; none for an index */ cap?: number; sector?: string }
@@ -77,6 +77,12 @@ export const sim: Provider = {
     st(true)
     let last = from
     return loop(() => { const now = Date.now(), t = bucketStart(now, i); for (let k = 0; last < t && k < 5000; k++) { cb(simBar(s, last, i, now)); last = bucketEnd(last, i) } last = t; cb(simBar(s, t, i, now)); return 500 }, keep)
+  },
+  // The older and calmer companies pay something every quarter.
+  async events(sym) {
+    const s = SPECS[sym], div: Events['div'] = []
+    if (s?.cap && s.vol < 0.02) for (let q = 2015 * 4 + 1; ; q++) { const t = bucketStart(Date.UTC(Math.floor(q / 4), (q % 4) * 3 + 1, 8 + (s.seed % 15)), DAY); if (t > Date.now()) break; div.push([t, +(s.base * (0.004 + (s.seed % 5) * 0.001) * 1.012 ** (q - 2015 * 4)).toFixed(2)]) }
+    return { div, split: [] }
   },
   quotes: async syms => syms.map(quote),
   async search(q) { const t = q.toUpperCase(); return Object.entries(SPECS).filter(([k, s]) => !t || k.includes(t) || s.name.toUpperCase().includes(t)).map(([k, s]) => ({ id: `SIM:${k}`, name: s.name, kind: 'Simulated', exchange: 'Practice' })) },

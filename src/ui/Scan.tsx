@@ -20,7 +20,7 @@ const open = (s: string) => { const S = useStore.getState(); S.setSymbol(s); S.s
 const ownList = (src: string) => (src.startsWith('list:') ? useStore.getState().lists.find(l => l.id === src.slice(5))?.symbols ?? [] : null)
 
 /** Stocks to look at: a ready-made market list, or one of the person's own watchlists with its latest quotes. */
-async function universe(src: string, n: number): Promise<(Partial<Ticker> & { symbol: string; strength?: number })[]> {
+async function universe(src: string, n: number): Promise<(Partial<Ticker> & { symbol: string; strength?: number; yield?: number })[]> {
   const own = ownList(src)
   if (own) { await getQuotes(own); const e = quoteIssue(own); if (e && !own.some(lastQuote)) throw e; return own.map(s => ({ symbol: s, ...lastQuote(s) })) }
   const t = src === 'SIM' ? simMarket() : src === 'all' ? await marketMap(n) : await marketList(src, n)
@@ -42,7 +42,7 @@ function Problem({ err, retry, sim }: { err: FeedError; retry: () => void; sim: 
 const PRE: { name: string; f?: (r: ScanRow) => boolean }[] = [
   { name: 'All' }, { name: 'Strong buy', f: r => r.rating > 0.5 }, { name: 'Strong sell', f: r => r.rating < -0.5 }, { name: 'Oversold', f: r => r.rsi < 30 }, { name: 'Overbought', f: r => r.rsi > 70 },
   { name: 'Unusual volume', f: r => r.rvol > 2 }, { name: 'Near the high', f: r => r.hi > -2 }, { name: 'Trending', f: r => r.adx > 30 }, { name: 'Chart pattern', f: r => !!r.pattern }, { name: 'New signal', f: r => !!r.signal },
-  { name: 'Strong stocks', f: r => r.strength >= 90 }, { name: 'Weak stocks', f: r => r.strength <= 10 },
+  { name: 'Strong stocks', f: r => r.strength >= 90 }, { name: 'Weak stocks', f: r => r.strength <= 10 }, { name: 'High dividends', f: r => r.yield >= 3 },
 ]
 type Key = keyof ScanRow
 type Col = { k: Key; t: string; tip?: string; r: (r: ScanRow) => React.ReactNode; c?: (r: ScanRow) => string }
@@ -50,10 +50,12 @@ const COLS: Col[] = [
   { k: 'price', t: 'Last', r: r => px(r.price) }, { k: 'chg', t: 'Change', tip: 'Since the previous close', r: r => pct(r.chg), c: r => tone(r.chg) }, { k: 'cap', t: 'Market value', tip: 'What the whole company is worth', r: r => (Number.isFinite(r.cap) ? big(r.cap) : '') }, { k: 'vol', t: 'Volume', tip: 'Shares traded in the latest session', r: r => big(r.vol) }, { k: 'rvol', t: 'Rel. volume', tip: 'Last finished bar against its 20-bar average', r: r => (Number.isFinite(r.rvol) ? `${r.rvol.toFixed(1)}×` : '') },
   { k: 'rating', t: 'Rating', r: r => ratingLabel(r.rating), c: r => tone(Math.abs(r.rating) <= 0.1 ? 0 : r.rating) }, { k: 'rsi', t: 'RSI', r: r => r.rsi.toFixed(0) }, { k: 'adx', t: 'ADX', tip: 'Trend strength', r: r => r.adx.toFixed(0) }, { k: 'trend', t: 'vs EMA 50', r: r => pct(r.trend, 1), c: r => tone(r.trend) }, { k: 'atr', t: 'ATR', tip: 'Average range per bar', r: r => `${r.atr.toFixed(2)}%` }, { k: 'hi', t: 'From high', tip: 'Distance from the highest of the last 250 bars', r: r => pct(r.hi, 1) },
   { k: 'strength', t: 'Strength', tip: 'Rise over the last year against the other companies, from 1 to 99', r: r => (Number.isFinite(r.strength) ? r.strength : '') },
+  { k: 'yield', t: 'Dividend', tip: 'Dividends of the last year in percent of the price, without special ones', r: r => (Number.isFinite(r.yield) ? (r.yield ? `${r.yield.toFixed(1)}%` : '0') : '') },
   { k: 'signal', t: 'Signal', tip: 'Tested signals on the latest bar. Their record is on the Market page', r: r => r.signal }, { k: 'pattern', t: 'Pattern', r: r => r.pattern }, { k: 'candle', t: 'Candle', r: r => r.candle },
 ]
-/** Only the collected prices cover enough companies to rank them. */
-const ranked = (src: string) => !DEMO && hourly() && src !== 'SIM'
+/** Strength and dividends come from the study of a whole market: the collected prices, or the practice market. */
+const ranked = (src: string) => src === 'SIM' || hourly()
+const STUDIED = ['strength', 'yield']
 type State = { done: number; total: number; fail: number; err?: FeedError; why?: string; at?: number }
 /** The last complete scan, so that coming back from a chart shows it at once. */
 let last: { cfg: string; key: string; rows: ScanRow[]; st: State } | null = null
@@ -71,9 +73,9 @@ export function Screener() {
     let list: Awaited<ReturnType<typeof universe>>
     try {
       list = await universe(src, n)
-      // Strength comes from the study of all collected prices. Without it the other columns still work.
-      const study = hourly() && src !== 'SIM' ? await loadStudy(false).catch(() => null) : undefined, marks = study?.marks
-      if (marks) list = list.map(x => ({ ...x, strength: marks.get(x.symbol)?.k }))
+      // Without the study the other columns still work.
+      const study = ranked(src) ? await loadStudy(src === 'SIM').catch(() => null) : undefined, marks = study?.marks
+      if (marks) list = list.map(x => ({ ...x, strength: marks.get(x.symbol)?.k, yield: marks.get(x.symbol)?.y }))
       // The own list can have changed, and the study may have failed to load the last time.
       const key = `${cfg}|${list.map(x => x.symbol).join()}|${study ? study.m.at : study}|${Math.max(...list.map(x => (x as Ticker).t ?? NaN))}`, same = key === newest.current && !key.endsWith('NaN')
       if (quiet && same) return
@@ -85,7 +87,7 @@ export function Screener() {
       for (let j = jobs.shift(); j !== undefined && id === run.current; j = jobs.shift()) {
         // Simulated prices are worked out on the spot, so the page needs breaks to answer.
         const sim = j.symbol.startsWith('SIM:')
-        try { const r = scan(j.symbol, await fetchBars(j.symbol, i, sim ? Math.min(far, 5000) : far), iv(i).ms, conds, j.chg === undefined ? undefined : { chg: j.chg, vol: j.vol, cap: j.cap, name: j.name, strength: j.strength }, undefined, over); if (r) out.push(r); else fail++ } catch (e) { fail++; why ||= (e as Error).message }
+        try { const r = scan(j.symbol, await fetchBars(j.symbol, i, sim ? Math.min(far, 5000) : far), iv(i).ms, conds, j.chg === undefined ? undefined : { chg: j.chg, vol: j.vol, cap: j.cap, name: j.name, strength: j.strength, yield: j.yield }, undefined, over); if (r) out.push(r); else fail++ } catch (e) { fail++; why ||= (e as Error).message }
         done++
         if (sim) await new Promise(r => setTimeout(r))
         if (id === run.current && (done % 6 === 0 || done === list.length)) { setRows([...out]); setSt({ done, total: list.length, fail, why, at: done === list.length ? Date.now() : undefined }) }
@@ -98,12 +100,12 @@ export function Screener() {
   }
   /** A stock can have several patterns. The ones asked for are shown. */
   const asked = (k: Key) => also.flatMap(a => ('is' in a && a.k === k ? a.is : []))
-  const rules = conds.length + also.length, bars = i === '1D' ? 'days' : 'bars', cols = COLS.filter(c => c.k !== 'strength' || ranked(src)).flatMap((c): Col[] => (c.k === 'chg' && over ? [c, { k: 'over', t: `${over} ${bars}`, tip: `Change over the last ${over} ${bars === 'days' ? 'trading days' : 'bars'}`, r: (r: ScanRow) => (Number.isFinite(r.over) ? pct(r.over, 1) : ''), c: (r: ScanRow) => tone(r.over) }] : c.k === 'hi' ? [c, ...(['sup', 'res'] as const).filter(k => also.some(a => a.k === k)).map(k => ({ k, t: k === 'sup' ? 'To support' : 'To resistance', tip: 'How far the price has to go to get there', r: (r: ScanRow) => (Number.isFinite(r[k]) ? `${r[k].toFixed(1)}%` : '') }))] : asked(c.k).length ? [{ ...c, r: (r: ScanRow) => { const t = asked(c.k).filter(n => r[c.k === 'pattern' ? 'patterns' : 'candles'].includes(`|${n}|`)).join(', '); return t && t[0].toUpperCase() + t.slice(1) } }] : [c])), fits = (p: (typeof PRE)[number]) => ranked(src) || !/^(Strong|Weak) stocks$/.test(p.name)
+  const rules = conds.length + also.length, bars = i === '1D' ? 'days' : 'bars', cols = COLS.filter(c => !STUDIED.includes(c.k) || ranked(src)).flatMap((c): Col[] => (c.k === 'chg' && over ? [c, { k: 'over', t: `${over} ${bars}`, tip: `Change over the last ${over} ${bars === 'days' ? 'trading days' : 'bars'}`, r: (r: ScanRow) => (Number.isFinite(r.over) ? pct(r.over, 1) : ''), c: (r: ScanRow) => tone(r.over) }] : c.k === 'hi' ? [c, ...(['sup', 'res'] as const).filter(k => also.some(a => a.k === k)).map(k => ({ k, t: k === 'sup' ? 'To support' : 'To resistance', tip: 'How far the price has to go to get there', r: (r: ScanRow) => (Number.isFinite(r[k]) ? `${r[k].toFixed(1)}%` : '') }))] : asked(c.k).length ? [{ ...c, r: (r: ScanRow) => { const t = asked(c.k).filter(n => r[c.k === 'pattern' ? 'patterns' : 'candles'].includes(`|${n}|`)).join(', '); return t && t[0].toUpperCase() + t.slice(1) } }] : [c])), fits = (p: (typeof PRE)[number]) => ranked(src) || !/^(Strong|Weak) stocks$/.test(p.name)
   useEffect(() => { if (!fits(PRE[pre])) setPre(0) }, [src])
   useEffect(() => { const t = setTimeout(() => void go(last?.cfg === cfg), 250); return () => { clearTimeout(t); run.current++ } }, [src, n, i, ck, over])
   useEffect(() => { if (!auto) return; const t = setInterval(() => { if (!document.hidden && !working.current) void go(true) }, auto * 1000); return () => clearInterval(t) }, [auto, src, n, i, ck, over])
-  // Without the market study nothing has a strength.
-  const blind = (/^(Strong|Weak) stocks$/.test(PRE[pre].name) || also.some(a => a.k === 'strength')) && rows.length > 0 && rows.every(r => Number.isNaN(r.strength))
+  // Without the market study nothing has a strength or a dividend.
+  const blind = rows.length > 0 && (([['strength', /^(Strong|Weak) stocks$/], ['yield', /dividends/]] as const).find(([k, re]) => (re.test(PRE[pre].name) || also.some(a => a.k === k)) && rows.every(r => Number.isNaN(r[k])))?.[0] ?? false)
   const busy = !!st && !st.err && st.at === undefined
   // A column that is gone cannot order the list.
   const by = cols.some(c => c.k === sort.k) ? sort : { k: 'cap', d: -1 as const }
@@ -127,7 +129,7 @@ export function Screener() {
     {st?.err ? <Problem err={st.err} retry={() => void go()} sim={() => setSrc('SIM')} />
     : <div className="scroll"><table className="tb hov scr"><thead><tr><th>Symbol</th>{cols.map(c => <th key={c.k} className={cx(!['signal', 'pattern', 'candle'].includes(c.k) && 'r')} aria-sort={by.k === c.k ? (by.d === 1 ? 'ascending' : 'descending') : undefined}><button type="button" title={c.tip} className={cx(by.k === c.k && 'on')} onClick={() => setSort({ k: c.k, d: by.k === c.k ? (-by.d as 1 | -1) : -1 })}>{c.t}{by.k === c.k && <Icon n={by.d === 1 ? 'up' : 'down'} size={12} />}</button></th>)}</tr></thead>
       <tbody>{view.map(r => <tr key={r.symbol} onClick={() => open(r.symbol)}><td><button type="button" className="lnk"><b>{label(r.symbol)}</b>{r.name && <small>{r.name}</small>}</button></td>{cols.map(c => { const words = ['signal', 'pattern', 'candle'].includes(c.k), v = c.r(r); return <td key={c.k} className={cx(words ? 'words' : 'r', c.c?.(r))} title={words ? String(v) : undefined}>{v}</td> })}</tr>)}</tbody></table>
-      {!busy && st?.at && !view.length && <Empty title="Nothing matches right now">{blind ? 'The strength of stocks is not available right now, because the market study did not load. Try again in a few minutes.' : rows.length ? 'Try another filter or interval.' : st.why || (st.total ? 'These symbols do not have enough history at this interval.' : 'This list is empty.')}</Empty>}</div>}
+      {!busy && st?.at && !view.length && <Empty title="Nothing matches right now">{blind ? `${blind === 'yield' ? 'Dividends are' : 'The strength of stocks is'} not available right now, because the market study did not load. Try again in a few minutes.` : rows.length ? 'Try another filter or interval.' : st.why || (st.total ? 'These symbols do not have enough history at this interval.' : 'This list is empty.')}</Empty>}</div>}
   </main>
 }
 

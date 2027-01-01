@@ -76,7 +76,7 @@ function Meter({ v, title }: { v: number; title: string }) {
   return <div className="meter"><div className="ml"><span>{title}</span><b className={ok ? tone(Math.abs(v) <= 0.1 ? 0 : v) : ''}>{ratingLabel(v)}</b></div><div className="mt" role="img" aria-label={`${title}: ${ratingLabel(v)}, ${ok ? v.toFixed(2) : 'not available'} on a scale from minus one to one`}><i /><i /><i /><i /><i />{ok && <u style={{ left: `${(v + 1) * 50}%` }} />}</div></div>
 }
 function AnalysisPanel() {
-  const r = useActive(1500), S = useStore.getState(), sym = useStore(s => activeCell(s).symbol), key = r?.bars.length ? `${r.cell.symbol}|${r.cell.interval}|${r.bars.length}|${r.bars[r.bars.length - 1].t}` : ''
+  const r = useActive(1500), S = useStore.getState(), sym = useStore(s => activeCell(s).symbol), key = r?.bars.length ? `${r.cell.symbol}|${r.cell.interval}|${r.bars.length}|${r.bars[r.bars.length - 1].t}|${r.bars[0].c}` : ''
   // Runs again when a bar closes, not on every tick.
   const a = useMemo((): Analysis | null => (r?.raw.length ? analyze(r.raw, p => r.chart?.fmt(p) ?? String(p)) : null), [key])
   const [mtf, setMtf] = useState<Record<string, number | null>>({}), replaying = useStore(s => s.replay.on)

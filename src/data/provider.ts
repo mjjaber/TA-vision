@@ -1,4 +1,4 @@
-import type { Bar } from '../engine/types'
+import type { Bar, Events } from '../engine/types'
 import type { Interval } from '../engine/intervals'
 
 export interface SymbolInfo { id: string; name: string; kind: string; exchange: string; /** found under another name people use */ alias?: boolean }
@@ -24,6 +24,8 @@ export interface Provider {
   /** How often to ask for quotes again, in milliseconds. */
   every: number
   search(q: string): Promise<SymbolInfo[]>
+  /** Dividends and share splits, oldest first. Without this, the source does not know them. */
+  events?(sym: string): Promise<Events>
   /** Time of the newest price known for a symbol. Prices can be minutes or hours older than the clock. */
   asOf?(sym: string): number | undefined
   /** Is everything that happened before `t` known? Without this, prices count as up to date. */

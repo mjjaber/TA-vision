@@ -4,7 +4,7 @@
  */
 import { deflateSync, inflateSync, strFromU8, strToU8 } from 'fflate'
 import type { Market } from '../engine/study'
-import type { Bar } from '../engine/types'
+import type { Bar, Events } from '../engine/types'
 import { plain, starts, core } from './names'
 import { FeedError, jitter, loop, type Provider, type Quote, type SymbolInfo, type Ticker } from './provider'
 
@@ -14,7 +14,7 @@ import { FeedError, jitter, loop, type Provider, type Quote, type SymbolInfo, ty
 export interface Row { s: string; n: string; /** Stock, Fund or Index */ k: string; /** sector */ c?: string; /** market value */ m?: number; p: number; /** percent since the previous close */ g: number; v?: number; h?: number; l?: number; /** last trade */ t: number; /** the session is over, so the newest bar is final */ z?: 1; /** history last collected in full */ f: number; /** these files were written at this time */ w?: number; /** edition of the format and of the way prices are read */ e?: number; /** last seen in the list of its sector, if it is missing there now */ u?: number }
 export interface Index { at: number; rows: Row[] }
 /** Which file holds which bars. Long daily histories are split, because most charts only need the recent part. */
-export const FILES = { '5m': 'm', '1h': 'h', '1D': 'd', old: 'y' } as const
+export const FILES = { '5m': 'm', '1h': 'h', '1D': 'd', old: 'y', events: 'e' } as const
 export type Part = keyof typeof FILES
 export const RECENT = 800
 export const fileOf = (sym: string, part: Part) => `${FILES[part]}/${sym.replace(/[^A-Z0-9.-]/g, c => `_${c.charCodeAt(0).toString(16)}`)}.bin`
@@ -31,6 +31,8 @@ export function pack(bars: Bar[], w?: number): Uint8Array {
   }
   return deflateSync(strToU8(JSON.stringify({ d, t, o, h, l, c, v, w })), { level: 9 })
 }
+export const packEvents = (e: Events): Uint8Array => deflateSync(strToU8(JSON.stringify(e)), { level: 9 })
+export const unpackEvents = (data: Uint8Array): Events => JSON.parse(strFromU8(inflateSync(data)))
 export const unpack = (data: Uint8Array): Bar[] => open(data).bars
 function open(data: Uint8Array): { bars: Bar[]; w?: number } {
   const x = JSON.parse(strFromU8(inflateSync(data))) as Record<'t' | 'o' | 'h' | 'l' | 'c' | 'v', number[]> & { d: number; w?: number }, k = 10 ** x.d
@@ -131,6 +133,11 @@ export const collected: Omit<Provider, 'id' | 'name'> & { list(id: string, n: nu
       } catch { st(false) }
       return jitter(REFRESH)
     }, keep, jitter(REFRESH))
+  },
+  async events(sym) {
+    const q = await row(sym), r = await fetch(`${at(fileOf(sym, 'events'))}?t=${Math.round(stamp(q) / 1000)}`, { signal: AbortSignal.timeout(20000) }).catch(e => { throw failed('The dividends', e) })
+    if (!r.ok) throw r.status === 404 ? new FeedError('Dividends and splits of this stock are not collected yet.', 'symbol') : failed('The dividends', new Error(`HTTP ${r.status}`))
+    return unpackEvents(new Uint8Array(await r.arrayBuffer()))
   },
   async quotes(syms) { const { by } = await index(); return syms.flatMap((s): Quote[] => { const q = by.get(s); return q ? [quote(q)] : [] }) },
   asOf: sym => got?.by.get(sym)?.t,
